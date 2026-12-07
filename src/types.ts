@@ -2,6 +2,7 @@ export type UserRole = 'CEO' | 'ADMIN' | 'SALES';
 
 export type PageKey =
   | 'dashboard'
+  | 'admin_analysis'
   | 'featured'
   | 'finished'
   | 'half_finished'
@@ -21,6 +22,11 @@ export const ALL_PAGE_DEFINITIONS: PageDefinition[] = [
     key: 'dashboard',
     label_ar: 'لوحة المتابعة التنفيذية',
     description_ar: 'مؤشرات الأداء وقيمة المحفظة وتقرير كفاءة المبيعات SQC',
+  },
+  {
+    key: 'admin_analysis',
+    label_ar: 'التحليلات الإدارية (أدمن فقط)',
+    description_ar: '13 جدول تحليلي: الدوبلكيت، الأخطاء، البروكر، إنذارات السحب، وسعر المتر',
   },
   {
     key: 'featured',
@@ -62,6 +68,7 @@ export const ALL_PAGE_DEFINITIONS: PageDefinition[] = [
 export const ROLE_DEFAULT_PAGES: Record<UserRole, PageKey[]> = {
   CEO: [
     'dashboard',
+    'admin_analysis',
     'featured',
     'finished',
     'half_finished',
@@ -72,6 +79,7 @@ export const ROLE_DEFAULT_PAGES: Record<UserRole, PageKey[]> = {
   ],
   ADMIN: [
     'dashboard',
+    'admin_analysis',
     'featured',
     'finished',
     'half_finished',

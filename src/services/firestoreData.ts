@@ -61,6 +61,7 @@ import {
 
 const VALID_PAGES: PageKey[] = [
   'dashboard',
+  'admin_analysis',
   'featured',
   'finished',
   'half_finished',
@@ -87,8 +88,12 @@ function sanitizeId(raw: string): string {
 }
 
 function sanitizePages(pages: PageKey[], role: UserRole): PageKey[] {
-  const filtered = pages.filter((p) => VALID_PAGES.includes(p));
-  const unique = Array.from(new Set(filtered)).slice(0, 8);
+  const filtered = pages.filter((p) => {
+    if (!VALID_PAGES.includes(p)) return false;
+    if (p === 'admin_analysis' && role === 'SALES') return false;
+    return true;
+  });
+  const unique = Array.from(new Set(filtered)).slice(0, 9);
   return unique.length > 0 ? unique : [...ROLE_DEFAULT_PAGES[role]];
 }
 
@@ -133,10 +138,14 @@ export async function resolveSignedInProfile(user: User): Promise<ProfileResolut
         return { status: 'UNAUTHORIZED', email, displayName };
       }
       const role: UserRole = isCeoEmail ? 'CEO' : (data.role as UserRole) || 'SALES';
-      const allowedPages = sanitizePages(
-        Array.isArray(data.allowed_pages) ? (data.allowed_pages as PageKey[]) : ROLE_DEFAULT_PAGES[role],
-        role
-      );
+      const rawPages = Array.isArray(data.allowed_pages)
+        ? (data.allowed_pages as PageKey[])
+        : ROLE_DEFAULT_PAGES[role];
+      const mergedPages =
+        (role === 'CEO' || role === 'ADMIN') && !rawPages.includes('admin_analysis')
+          ? ([...rawPages, 'admin_analysis'] as PageKey[])
+          : rawPages;
+      const allowedPages = sanitizePages(mergedPages, role);
       return {
         status: 'AUTHORIZED',
         profile: {

@@ -109,6 +109,7 @@ export function PermissionsTab({
 
   const toggleUserPage = (u: DemoUserProfile, pageKey: PageKey) => {
     if (isPrimaryCeo(u) && pageKey === 'permissions') return;
+    if (pageKey === 'admin_analysis' && getEffectiveRole(u) === 'SALES') return;
     const current = getEffectivePages(u);
     const exists = current.includes(pageKey);
     const next = exists ? current.filter((p) => p !== pageKey) : [...current, pageKey];
@@ -126,9 +127,14 @@ export function PermissionsTab({
   const handleSaveUser = async (u: DemoUserProfile) => {
     setSavingId(u.id);
     try {
+      const nextRole = getEffectiveRole(u);
+      const nextPages =
+        nextRole === 'SALES'
+          ? getEffectivePages(u).filter((p) => p !== 'admin_analysis')
+          : getEffectivePages(u);
       await onUpdateUser(u.id, {
-        role: getEffectiveRole(u),
-        allowed_pages: getEffectivePages(u),
+        role: nextRole,
+        allowed_pages: nextPages,
       });
       setDraftRoles((prev) => {
         const copy = { ...prev };
@@ -165,7 +171,8 @@ export function PermissionsTab({
         password: newPassword.trim() || undefined,
         role: newRole,
         title_ar: newTitle.trim(),
-        allowed_pages: newPages,
+        allowed_pages:
+          newRole === 'SALES' ? newPages.filter((p) => p !== 'admin_analysis') : newPages,
         responder_form_url: newResponderUrl.trim() || undefined,
       });
       setNewName('');
@@ -357,16 +364,25 @@ export function PermissionsTab({
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
                     {ALL_PAGE_DEFINITIONS.map((page) => {
-                      const checked = effPages.includes(page.key);
+                      const isAdminOnlyForSales =
+                        page.key === 'admin_analysis' && effRole === 'SALES';
+                      const checked = effPages.includes(page.key) && !isAdminOnlyForSales;
                       const isLockedPage =
-                        lockedForNonCeo || (primaryCeo && page.key === 'permissions');
+                        lockedForNonCeo ||
+                        (primaryCeo && page.key === 'permissions') ||
+                        isAdminOnlyForSales;
                       return (
                         <button
                           key={page.key}
                           type="button"
                           disabled={isLockedPage}
                           onClick={() => toggleUserPage(user, page.key)}
-                          className={`text-right p-3 rounded-lg border transition-colors flex items-start gap-2.5 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed ${
+                          title={
+                            isAdminOnlyForSales
+                              ? 'صفحة التحليلات الإدارية مخصصة للأدمن والمدير التنفيذي فقط'
+                              : undefined
+                          }
+                          className={`text-right p-3 rounded-lg border transition-colors flex items-start gap-2.5 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
                             checked
                               ? 'border-emerald-500/40 bg-emerald-500/10 text-slate-900 dark:text-white'
                               : 'border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-[#0F172A]/60 text-slate-500 dark:text-slate-400 hover:border-slate-300 dark:hover:border-slate-700'
@@ -386,7 +402,9 @@ export function PermissionsTab({
                               {page.label_ar}
                             </span>
                             <span className="block text-[11px] text-slate-500 dark:text-slate-400 line-clamp-1 mt-0.5">
-                              {page.description_ar}
+                              {isAdminOnlyForSales
+                                ? 'مقفول للسيلز — للأدمن والمدير التنفيذي فقط'
+                                : page.description_ar}
                             </span>
                           </span>
                         </button>
@@ -595,12 +613,16 @@ export function PermissionsTab({
                 </label>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   {ALL_PAGE_DEFINITIONS.map((page) => {
-                    const checked = newPages.includes(page.key);
+                    const isAdminOnlyForSales =
+                      page.key === 'admin_analysis' && newRole === 'SALES';
+                    const checked = newPages.includes(page.key) && !isAdminOnlyForSales;
                     return (
                       <button
                         key={page.key}
                         type="button"
+                        disabled={isAdminOnlyForSales}
                         onClick={() => {
+                          if (isAdminOnlyForSales) return;
                           setNewPages((prev) => {
                             if (prev.includes(page.key)) {
                               const next = prev.filter((p) => p !== page.key);
@@ -609,7 +631,7 @@ export function PermissionsTab({
                             return [...prev, page.key];
                           });
                         }}
-                        className={`text-right p-2.5 rounded-lg border text-xs font-bold flex items-center gap-2 cursor-pointer ${
+                        className={`text-right p-2.5 rounded-lg border text-xs font-bold flex items-center gap-2 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
                           checked
                             ? 'border-emerald-500/40 bg-emerald-500/10 text-slate-900 dark:text-white'
                             : 'border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400'
@@ -624,7 +646,10 @@ export function PermissionsTab({
                         >
                           {checked && <Check className="w-3 h-3" />}
                         </span>
-                        <span>{page.label_ar}</span>
+                        <span className="truncate">
+                          {page.label_ar}
+                          {isAdminOnlyForSales ? ' (أدمن فقط)' : ''}
+                        </span>
                       </button>
                     );
                   })}

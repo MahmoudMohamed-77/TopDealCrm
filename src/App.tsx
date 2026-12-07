@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { User } from 'firebase/auth';
 import {
+  BarChart3,
   Bell,
   Building2,
   CheckCircle2,
@@ -25,6 +26,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
+import { AdminAnalysisTab } from './components/AdminAnalysisTab';
 import { DashboardTab } from './components/DashboardTab';
 import { BuyerRequestModal, SellerUnitModal } from './components/IntakeModals';
 import { LeadsTab } from './components/LeadsTab';
@@ -221,11 +223,21 @@ export default function App() {
     realUser && effectiveUser && realUser.role === 'CEO' && effectiveUser.id !== realUser.id
   );
 
-  // Keep activeTab strictly within effectiveUser.allowed_pages
+  // Keep activeTab strictly within effectiveUser.allowed_pages (and block admin_analysis for SALES)
   useEffect(() => {
     if (!effectiveUser) return;
-    if (!effectiveUser.allowed_pages.includes(activeTab)) {
-      const firstAllowed = effectiveUser.allowed_pages[0] || 'featured';
+    const isAdminOnlyBlocked =
+      activeTab === 'admin_analysis' &&
+      effectiveUser.role !== 'CEO' &&
+      effectiveUser.role !== 'ADMIN';
+    if (isAdminOnlyBlocked || !effectiveUser.allowed_pages.includes(activeTab)) {
+      const firstAllowed =
+        effectiveUser.allowed_pages.find(
+          (p) =>
+            p !== 'admin_analysis' ||
+            effectiveUser.role === 'CEO' ||
+            effectiveUser.role === 'ADMIN'
+        ) || 'featured';
       setActiveTab(firstAllowed);
     }
   }, [effectiveUser, activeTab]);
@@ -236,14 +248,19 @@ export default function App() {
       if (!silent) setLoading(true);
       try {
         const pages = effectiveUser.allowed_pages;
+        const canAdminAnalysis =
+          (effectiveUser.role === 'CEO' || effectiveUser.role === 'ADMIN') &&
+          pages.includes('admin_analysis');
         const canUnits =
+          canAdminAnalysis ||
           pages.includes('dashboard') ||
           pages.includes('featured') ||
           pages.includes('finished') ||
           pages.includes('half_finished');
-        const canLeads = pages.includes('leads') || pages.includes('dashboard');
+        const canLeads = canAdminAnalysis || pages.includes('leads') || pages.includes('dashboard');
         const canPhone = pages.includes('phone_requests') || pages.includes('dashboard');
         const canMaster =
+          canAdminAnalysis ||
           pages.includes('master_db') ||
           pages.includes('featured') ||
           pages.includes('finished') ||
@@ -404,6 +421,16 @@ export default function App() {
       badge?: number;
     }> = [
       { id: 'dashboard', label: 'لوحة المتابعة', icon: LayoutDashboard },
+      ...(isExec
+        ? [
+            {
+              id: 'admin_analysis' as PageKey,
+              label: 'التحليلات الإدارية',
+              icon: BarChart3,
+              badge: 13,
+            },
+          ]
+        : []),
       { id: 'featured', label: 'وحدات مميزة', icon: Star, badge: featuredUnits.length },
       { id: 'finished', label: 'وحدات متشطبة', icon: Home, badge: finishedUnits.length },
       { id: 'half_finished', label: 'نصف تشطيب', icon: Hammer, badge: halfFinishedUnits.length },
@@ -427,7 +454,9 @@ export default function App() {
       },
     ];
 
-    return all.filter((item) => allowed.has(item.id));
+    return all.filter(
+      (item) => allowed.has(item.id) && (item.id !== 'admin_analysis' || isExec)
+    );
   }, [
     effectiveUser,
     featuredUnits.length,
@@ -1088,6 +1117,19 @@ export default function App() {
               }
             />
           )}
+
+          {activeTab === 'admin_analysis' &&
+            (effectiveUser.role === 'CEO' || effectiveUser.role === 'ADMIN') &&
+            effectiveUser.allowed_pages.includes('admin_analysis') && (
+              <AdminAnalysisTab
+                units={units}
+                allocations={masterDb?.allocations ?? []}
+                leads={leads}
+                loading={loading}
+                onSelectUnit={(u) => setSelectedUnitId(u.id)}
+                onToast={pushToast}
+              />
+            )}
 
           {activeTab === 'featured' && effectiveUser.allowed_pages.includes('featured') && (
             <PropertyCatalogTab
