@@ -1,0 +1,315 @@
+{
+  "entities": {
+    "TeamMember": {
+      "title": "TeamMember",
+      "description": "Authorized Top Deal team member account linked to a company Google email with RBAC role and page permissions.",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "display_name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "role": { "type": "string", "enum": ["CEO", "ADMIN", "SALES"] },
+        "sales_alias": { "type": "string", "maxLength": 80 },
+        "title_ar": { "type": "string", "maxLength": 140 },
+        "allowed_pages": { "type": "array", "description": "Permitted PageKey list (max 8 items)" },
+        "is_active": { "type": "boolean" },
+        "range_start": { "type": "number" },
+        "range_end": { "type": "number" },
+        "responder_form_url": { "type": "string", "maxLength": 500 },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "email",
+        "display_name",
+        "role",
+        "sales_alias",
+        "title_ar",
+        "allowed_pages",
+        "is_active",
+        "created_at",
+        "updated_at"
+      ]
+    },
+    "PropertyUnitPublic": {
+      "title": "PropertyUnitPublic",
+      "description": "Non-PII El Shorouk property listing visible to authorized team members. Owner phone numbers are strictly excluded and isolated in PrivateContact.",
+      "type": "object",
+      "properties": {
+        "numeric_id": { "type": "number" },
+        "code": { "type": "string", "minLength": 2, "maxLength": 40, "pattern": "^[A-Za-z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 2, "maxLength": 220 },
+        "unit_type": { "type": "string", "maxLength": 80 },
+        "location_category": { "type": "string", "enum": ["أحياء", "مناطق", "كمبوند", "إسكان"] },
+        "orientation": { "type": "string", "enum": ["أمامي", "خلفي"] },
+        "district": { "type": "string", "maxLength": 120 },
+        "finishing": { "type": "string", "enum": ["متشطب", "نصف تشطيب"] },
+        "is_featured": { "type": "boolean" },
+        "is_public_catalog": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["متاح", "إيقاف بيع", "مباع"] },
+        "price_rating": { "type": "string", "maxLength": 60 },
+        "area_sqm": { "type": "number" },
+        "floor": { "type": "string", "maxLength": 80 },
+        "rooms": { "type": "number" },
+        "bathrooms": { "type": "number" },
+        "price_egp": { "type": "number" },
+        "down_payment_egp": { "type": "number" },
+        "installment_years": { "type": "number" },
+        "utilities": { "type": "object" },
+        "public_notes": { "type": "string", "maxLength": 1500 },
+        "assigned_sales_email": { "type": "string", "maxLength": 160 },
+        "assigned_sales_name": { "type": "string", "maxLength": 120 },
+        "cover_image_url": { "type": "string", "maxLength": 500 },
+        "gallery_urls": { "type": "array" },
+        "created_by_email": { "type": "string", "maxLength": 160 },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "numeric_id",
+        "code",
+        "title",
+        "unit_type",
+        "location_category",
+        "orientation",
+        "district",
+        "finishing",
+        "is_featured",
+        "is_public_catalog",
+        "status",
+        "price_rating",
+        "area_sqm",
+        "floor",
+        "rooms",
+        "bathrooms",
+        "price_egp",
+        "down_payment_egp",
+        "installment_years",
+        "utilities",
+        "public_notes",
+        "assigned_sales_email",
+        "assigned_sales_name",
+        "cover_image_url",
+        "gallery_urls",
+        "created_by_email",
+        "created_at",
+        "updated_at"
+      ]
+    },
+    "UnitPrivateContact": {
+      "title": "UnitPrivateContact",
+      "description": "PII-isolated owner contact vault for a unit. Readable strictly by CEO, Admin, or an explicitly unlocked Sales agent.",
+      "type": "object",
+      "properties": {
+        "owner_name": { "type": "string", "maxLength": 140 },
+        "owner_phone": { "type": "string", "maxLength": 40 },
+        "private_admin_notes": { "type": "string", "maxLength": 1500 },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["owner_name", "owner_phone", "private_admin_notes", "updated_at"]
+    },
+    "PhoneAccessRequest": {
+      "title": "PhoneAccessRequest",
+      "description": "Sales agent request to unlock an isolated unit owner phone number, approved or rejected by CEO/Admin.",
+      "type": "object",
+      "properties": {
+        "numeric_id": { "type": "number" },
+        "request_code": { "type": "string", "maxLength": 40 },
+        "requested_by_uid": { "type": "string", "maxLength": 128 },
+        "requested_by_email": { "type": "string", "format": "email", "maxLength": 160 },
+        "requested_by_email_key": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "requested_by_name": { "type": "string", "maxLength": 120 },
+        "target_type": { "type": "string", "enum": ["UNIT", "LEAD"] },
+        "unit_id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "target_ref": { "type": "string", "maxLength": 40 },
+        "target_label": { "type": "string", "maxLength": 200 },
+        "reason": { "type": "string", "minLength": 4, "maxLength": 600 },
+        "status": { "type": "string", "enum": ["PENDING", "APPROVED", "REJECTED"] },
+        "decided_by_name": { "type": "string", "maxLength": 120 },
+        "created_at": { "type": "string", "format": "date-time" },
+        "decided_at": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "numeric_id",
+        "request_code",
+        "requested_by_uid",
+        "requested_by_email",
+        "requested_by_email_key",
+        "requested_by_name",
+        "target_type",
+        "unit_id",
+        "target_ref",
+        "target_label",
+        "reason",
+        "status",
+        "created_at"
+      ]
+    },
+    "UnitUnlockGrant": {
+      "title": "UnitUnlockGrant",
+      "description": "Admin-issued grant authorizing a specific Sales agent to read a single unit's private owner contact document.",
+      "type": "object",
+      "properties": {
+        "unit_id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sales_email": { "type": "string", "format": "email", "maxLength": 160 },
+        "sales_email_key": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "approved_by_name": { "type": "string", "maxLength": 120 },
+        "approved_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["unit_id", "sales_email", "sales_email_key", "approved_by_name", "approved_at"]
+    },
+    "LeadRecord": {
+      "title": "LeadRecord",
+      "description": "Client lead record directly distributed to a specific Sales agent (who can view the client phone) and visible to CEO/Admin.",
+      "type": "object",
+      "properties": {
+        "numeric_id": { "type": "number" },
+        "ref_code": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "client_name": { "type": "string", "minLength": 2, "maxLength": 140 },
+        "client_phone": { "type": "string", "minLength": 6, "maxLength": 40 },
+        "interest_district": { "type": "string", "maxLength": 120 },
+        "budget_egp": { "type": "number" },
+        "status": { "type": "string", "enum": ["جديد", "متابعة", "معاينة", "تم البيع"] },
+        "assigned_sales_email": { "type": "string", "format": "email", "maxLength": 160 },
+        "assigned_sales_name": { "type": "string", "maxLength": 120 },
+        "notes": { "type": "string", "maxLength": 1500 },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "numeric_id",
+        "ref_code",
+        "client_name",
+        "client_phone",
+        "interest_district",
+        "budget_egp",
+        "status",
+        "assigned_sales_email",
+        "assigned_sales_name",
+        "notes",
+        "created_at",
+        "updated_at"
+      ]
+    },
+    "SalesAllocation": {
+      "title": "SalesAllocation",
+      "description": "Numeric code range allocation (e.g. 801-850) and Google Form responder link from Admin Master Mother Database.",
+      "type": "object",
+      "properties": {
+        "sales_name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "report_label": { "type": "string", "maxLength": 120 },
+        "range_start": { "type": "number" },
+        "range_end": { "type": "number" },
+        "used_slots": { "type": "number" },
+        "connection_status": { "type": "string", "enum": ["Connected", "Not Connected"] },
+        "responder_form_url": { "type": "string", "maxLength": 500 },
+        "assigned_email": { "type": "string", "maxLength": 160 },
+        "is_active_range": { "type": "boolean" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "sales_name",
+        "report_label",
+        "range_start",
+        "range_end",
+        "used_slots",
+        "connection_status",
+        "responder_form_url",
+        "is_active_range",
+        "updated_at"
+      ]
+    },
+    "SalesForm": {
+      "title": "SalesForm",
+      "description": "Data registration form link or internal intake trigger assigned to a specific Sales member or ALL.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "minLength": 2, "maxLength": 180 },
+        "description": { "type": "string", "maxLength": 500 },
+        "mode": { "type": "string", "enum": ["GOOGLE_FORM", "INTERNAL_UNIT", "INTERNAL_LEAD"] },
+        "form_url": { "type": "string", "maxLength": 500 },
+        "assigned_user_email": { "type": "string", "maxLength": 160 },
+        "assigned_user_name": { "type": "string", "maxLength": 120 },
+        "created_by_name": { "type": "string", "maxLength": 120 },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "title",
+        "description",
+        "mode",
+        "assigned_user_email",
+        "assigned_user_name",
+        "created_by_name",
+        "created_at",
+        "updated_at"
+      ]
+    },
+    "MonthlyDashboard": {
+      "title": "MonthlyDashboard",
+      "description": "Fallback Master Data Center monthly dataset (Leads per sales + SQC report) persisted per Year-Month.",
+      "type": "object",
+      "properties": {
+        "month": { "type": "number" },
+        "year": { "type": "number" },
+        "leads_per_sales": { "type": "array" },
+        "sqc_report": { "type": "array" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["month", "year", "leads_per_sales", "sqc_report", "updated_at"]
+    },
+    "AppMeta": {
+      "title": "AppMeta",
+      "description": "Operational metadata sentinel for one-time database seeding and saved Google Sheet links.",
+      "type": "object",
+      "properties": {
+        "initialized": { "type": "boolean" },
+        "master_mother_sheet_url": { "type": "string", "maxLength": 500 },
+        "master_dashboard_sheet_url": { "type": "string", "maxLength": 500 },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["initialized", "updated_at"]
+    }
+  },
+  "firestore": {
+    "/team_members/{memberId}": {
+      "schema": { "$ref": "#/entities/TeamMember" },
+      "description": "Authorized team members keyed by sanitized lowercase Google email."
+    },
+    "/units/{unitId}": {
+      "schema": { "$ref": "#/entities/PropertyUnitPublic" },
+      "description": "Non-PII El Shorouk property units catalog."
+    },
+    "/units/{unitId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/UnitPrivateContact" },
+      "description": "Isolated PII owner contact vault (docId = 'contact') gated by Admin role or explicit UnitUnlockGrant."
+    },
+    "/phone_requests/{requestId}": {
+      "schema": { "$ref": "#/entities/PhoneAccessRequest" },
+      "description": "Unit owner phone unlock requests submitted by Sales and decided by CEO/Admin."
+    },
+    "/unit_unlocks/{unlockId}": {
+      "schema": { "$ref": "#/entities/UnitUnlockGrant" },
+      "description": "Explicit Admin-approved unlock grants (unlockId = unitId__salesEmailKey)."
+    },
+    "/leads/{leadId}": {
+      "schema": { "$ref": "#/entities/LeadRecord" },
+      "description": "Client leads distributed directly to individual Sales agents."
+    },
+    "/sales_allocations/{allocId}": {
+      "schema": { "$ref": "#/entities/SalesAllocation" },
+      "description": "Sales numeric code ranges (1-1400) and responder form links."
+    },
+    "/sales_forms/{formId}": {
+      "schema": { "$ref": "#/entities/SalesForm" },
+      "description": "Per-sales registration forms shown in the 1-click Data Registration launcher."
+    },
+    "/monthly_dashboards/{periodKey}": {
+      "schema": { "$ref": "#/entities/MonthlyDashboard" },
+      "description": "Monthly Master Data Center dashboard snapshots keyed by YYYY_MM."
+    },
+    "/app_meta/{metaId}": {
+      "schema": { "$ref": "#/entities/AppMeta" },
+      "description": "One-time database initialization sentinel and saved Master Sheet URLs."
+    }
+  }
+}

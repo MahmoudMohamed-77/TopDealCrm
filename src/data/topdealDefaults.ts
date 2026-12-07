@@ -1,0 +1,692 @@
+import type {
+  CodeMatrixEntry,
+  DemoUserProfile,
+  FinishingType,
+  Lead,
+  LeadsPerSalesRow,
+  LocationCategory,
+  OrientationType,
+  PrefixLegendItem,
+  PropertyUnit,
+  SalesRangeAllocation,
+  SqcReportRow,
+} from '../types';
+
+export const DEFAULT_RESPONDER_FORM_URL =
+  'https://docs.google.com/forms/d/e/1FAIpQLSeJLDzeVE_fBCmrzuPuLATTdf_j3-9TDUBzy2d94I0iq9vBPg/viewform?usp=sharing&ouid=100707890957697454037';
+
+export const IMG_LIVING = '/src/assets/images/shorouk_luxury_living_1796560041409.jpg';
+export const IMG_FACADE = '/src/assets/images/shorouk_compound_facade_1796560042065.jpg';
+export const IMG_VILLA = '/src/assets/images/shorouk_villa_pool_1796560044158.jpg';
+export const IMG_KITCHEN = '/src/assets/images/shorouk_modern_kitchen_1796560044361.jpg';
+export const IMG_MASTER = '/src/assets/images/shorouk_master_suite_1796560044184.jpg';
+export const IMG_HALF = '/src/assets/images/shorouk_halffinished_interior_1796560044876.jpg';
+
+export const TOP_DEAL_PREFIX_LEGEND: PrefixLegendItem[] = [
+  { letter: 'A', meaning_ar: 'أحياء', description: 'وحدات الأحياء السكنية في مدينة الشروق' },
+  { letter: 'F', meaning_ar: 'متشطب', description: 'تشطيب كامل / سوبر لوكس / ألترا لوكس' },
+  { letter: 'K', meaning_ar: 'كمبوند', description: 'البروج، سوديك إيست، المعادي فيو، دفينا' },
+  { letter: 'CO', meaning_ar: 'تجاري', description: 'محلات، مكاتب إدارية، عيادات' },
+  { letter: 'P', meaning_ar: 'عمارات', description: 'عمارات كاملة للبيع والاستثمار' },
+  { letter: 'G', meaning_ar: 'أراضي', description: 'قطع أراضي سكنية وتجارية بالشروق' },
+  { letter: 'V', meaning_ar: 'فيلا كاملة', description: 'فيلات مستقلة وتاون هاوس وتوين هاوس' },
+  { letter: 'H', meaning_ar: 'إسكان', description: 'وحدات الإسكان والمشاريع القومية' },
+  { letter: 'D', meaning_ar: 'دوبلكس', description: 'دوبلكسات أحياء، مناطق، أو كمبوندات' },
+];
+
+export const TOP_DEAL_CODE_MATRIX: CodeMatrixEntry[] = [
+  { group: 'أحياء', label_ar: 'أحياء - متشطب - أمامي', base_code: 'FA100000', example_mahmoud: 'FA100801', location_category: 'أحياء', unit_type: 'شقة سكنية', finishing: 'متشطب', orientation: 'أمامي' },
+  { group: 'أحياء', label_ar: 'أحياء - متشطب - خلفي', base_code: 'FA200000', example_mahmoud: 'FA200801', location_category: 'أحياء', unit_type: 'شقة سكنية', finishing: 'متشطب', orientation: 'خلفي' },
+  { group: 'أحياء', label_ar: 'أحياء - نصف تشطيب - أمامي', base_code: 'A100000', example_mahmoud: 'A100801', location_category: 'أحياء', unit_type: 'شقة سكنية', finishing: 'نصف تشطيب', orientation: 'أمامي' },
+  { group: 'أحياء', label_ar: 'أحياء - نصف تشطيب - خلفي', base_code: 'A200000', example_mahmoud: 'A200801', location_category: 'أحياء', unit_type: 'شقة سكنية', finishing: 'نصف تشطيب', orientation: 'خلفي' },
+  { group: 'مناطق', label_ar: 'مناطق - متشطب - أمامي', base_code: 'F100000', example_mahmoud: 'F100801', location_category: 'مناطق', unit_type: 'شقة سكنية', finishing: 'متشطب', orientation: 'أمامي' },
+  { group: 'مناطق', label_ar: 'مناطق - متشطب - خلفي', base_code: 'F200000', example_mahmoud: 'F200801', location_category: 'مناطق', unit_type: 'شقة سكنية', finishing: 'متشطب', orientation: 'خلفي' },
+  { group: 'مناطق', label_ar: 'مناطق - نصف تشطيب - أمامي', base_code: '100000', example_mahmoud: '100801', location_category: 'مناطق', unit_type: 'شقة سكنية', finishing: 'نصف تشطيب', orientation: 'أمامي' },
+  { group: 'مناطق', label_ar: 'مناطق - نصف تشطيب - خلفي', base_code: '200000', example_mahmoud: '200801', location_category: 'مناطق', unit_type: 'شقة سكنية', finishing: 'نصف تشطيب', orientation: 'خلفي' },
+  { group: 'كمبوندات', label_ar: 'كمبوندات - متشطب', base_code: 'KF300000', example_mahmoud: 'KF300801', location_category: 'كمبوند', unit_type: 'شقة سكنية', finishing: 'متشطب', orientation: 'أمامي' },
+  { group: 'كمبوندات', label_ar: 'كمبوندات - نصف تشطيب', base_code: 'K300000', example_mahmoud: 'K300801', location_category: 'كمبوند', unit_type: 'شقة سكنية', finishing: 'نصف تشطيب', orientation: 'أمامي' },
+  { group: 'كمبوندات دوبلكسات', label_ar: 'كمبوند - دوبلكس - متشطب', base_code: 'FDK400000', example_mahmoud: 'FDK400801', location_category: 'كمبوند', unit_type: 'دوبلكس', finishing: 'متشطب', orientation: 'أمامي' },
+  { group: 'كمبوندات دوبلكسات', label_ar: 'كمبوند - دوبلكس - نصف تشطيب', base_code: 'DK400000', example_mahmoud: 'DK400801', location_category: 'كمبوند', unit_type: 'دوبلكس', finishing: 'نصف تشطيب', orientation: 'أمامي' },
+  { group: 'دوبلكس أحياء', label_ar: 'دوبلكس أحياء - متشطب - أمامي', base_code: 'DFA500000', example_mahmoud: 'DFA500801', location_category: 'أحياء', unit_type: 'دوبلكس', finishing: 'متشطب', orientation: 'أمامي' },
+  { group: 'دوبلكس أحياء', label_ar: 'دوبلكس أحياء - متشطب - خلفي', base_code: 'DFA600000', example_mahmoud: 'DFA600801', location_category: 'أحياء', unit_type: 'دوبلكس', finishing: 'متشطب', orientation: 'خلفي' },
+  { group: 'دوبلكس أحياء', label_ar: 'دوبلكس أحياء - نصف تشطيب - أمامي', base_code: 'DA500000', example_mahmoud: 'DA500801', location_category: 'أحياء', unit_type: 'دوبلكس', finishing: 'نصف تشطيب', orientation: 'أمامي' },
+  { group: 'دوبلكس أحياء', label_ar: 'دوبلكس أحياء - نصف تشطيب - خلفي', base_code: 'DA600000', example_mahmoud: 'DA600801', location_category: 'أحياء', unit_type: 'دوبلكس', finishing: 'نصف تشطيب', orientation: 'خلفي' },
+  { group: 'دوبلكسات مناطق', label_ar: 'دوبلكس مناطق - متشطب - أمامي', base_code: 'DF700000', example_mahmoud: 'DF700801', location_category: 'مناطق', unit_type: 'دوبلكس', finishing: 'متشطب', orientation: 'أمامي' },
+  { group: 'دوبلكسات مناطق', label_ar: 'دوبلكس مناطق - متشطب - خلفي', base_code: 'DF800000', example_mahmoud: 'DF800801', location_category: 'مناطق', unit_type: 'دوبلكس', finishing: 'متشطب', orientation: 'خلفي' },
+  { group: 'دوبلكسات مناطق', label_ar: 'دوبلكس مناطق - نصف تشطيب - أمامي', base_code: 'D700000', example_mahmoud: 'D700801', location_category: 'مناطق', unit_type: 'دوبلكس', finishing: 'نصف تشطيب', orientation: 'أمامي' },
+  { group: 'دوبلكسات مناطق', label_ar: 'دوبلكس مناطق - نصف تشطيب - خلفي', base_code: 'D800000', example_mahmoud: 'D800801', location_category: 'مناطق', unit_type: 'دوبلكس', finishing: 'نصف تشطيب', orientation: 'خلفي' },
+  { group: 'تجاري وإسكان', label_ar: 'تجاري متشطب', base_code: 'COF100000', example_mahmoud: 'COF100801', location_category: 'مناطق', unit_type: 'تجاري', finishing: 'متشطب', orientation: 'أمامي' },
+  { group: 'تجاري وإسكان', label_ar: 'تجاري نصف تشطيب', base_code: 'CO100000', example_mahmoud: 'CO100801', location_category: 'مناطق', unit_type: 'تجاري', finishing: 'نصف تشطيب', orientation: 'أمامي' },
+  { group: 'تجاري وإسكان', label_ar: 'إسكان - متشطب', base_code: 'FH100000', example_mahmoud: 'FH100801', location_category: 'إسكان', unit_type: 'شقة سكنية', finishing: 'متشطب', orientation: 'أمامي' },
+  { group: 'تجاري وإسكان', label_ar: 'إسكان - نصف تشطيب', base_code: 'H100000', example_mahmoud: 'H100801', location_category: 'إسكان', unit_type: 'شقة سكنية', finishing: 'نصف تشطيب', orientation: 'أمامي' },
+  { group: 'عمارات وفيلات وأراضي', label_ar: 'فيلا متشطب', base_code: 'VF100000', example_mahmoud: 'VF100801', location_category: 'أحياء', unit_type: 'فيلا مستقلة', finishing: 'متشطب', orientation: 'أمامي' },
+  { group: 'عمارات وفيلات وأراضي', label_ar: 'فيلا نصف تشطيب', base_code: 'V100000', example_mahmoud: 'V100801', location_category: 'أحياء', unit_type: 'فيلا مستقلة', finishing: 'نصف تشطيب', orientation: 'أمامي' },
+  { group: 'عمارات وفيلات وأراضي', label_ar: 'عمارات', base_code: 'P100000', example_mahmoud: 'P100801', location_category: 'أحياء', unit_type: 'عمارة كاملة', finishing: 'نصف تشطيب', orientation: 'أمامي' },
+  { group: 'عمارات وفيلات وأراضي', label_ar: 'أراضي', base_code: 'G100000', example_mahmoud: 'G100801', location_category: 'أحياء', unit_type: 'أرض', finishing: 'نصف تشطيب', orientation: 'أمامي' },
+];
+
+export function generateTopDealUnitCode(params: {
+  locationCategory: LocationCategory;
+  unitType: string;
+  finishing: FinishingType;
+  orientation: OrientationType;
+  sequenceNumber: number;
+}): string {
+  const isFinished = params.finishing === 'متشطب';
+  const isBack = params.orientation === 'خلفي';
+  const type = params.unitType;
+
+  let prefix = '';
+  let baseBlock = 100000;
+
+  if (type === 'فيلا مستقلة' || type === 'تاون هاوس') {
+    prefix = isFinished ? 'VF' : 'V';
+  } else if (type === 'عمارة كاملة') {
+    prefix = 'P';
+  } else if (type === 'أرض') {
+    prefix = 'G';
+  } else if (type === 'تجاري') {
+    prefix = isFinished ? 'COF' : 'CO';
+  } else if (params.locationCategory === 'إسكان') {
+    prefix = isFinished ? 'FH' : 'H';
+  } else if (type === 'دوبلكس') {
+    if (params.locationCategory === 'كمبوند') {
+      prefix = isFinished ? 'FDK' : 'DK';
+      baseBlock = 400000;
+    } else if (params.locationCategory === 'أحياء') {
+      prefix = isFinished ? 'DFA' : 'DA';
+      baseBlock = isBack ? 600000 : 500000;
+    } else {
+      prefix = isFinished ? 'DF' : 'D';
+      baseBlock = isBack ? 800000 : 700000;
+    }
+  } else if (params.locationCategory === 'كمبوند') {
+    prefix = isFinished ? 'KF' : 'K';
+    baseBlock = 300000;
+  } else if (params.locationCategory === 'أحياء') {
+    prefix = isFinished ? 'FA' : 'A';
+    baseBlock = isBack ? 200000 : 100000;
+  } else {
+    prefix = isFinished ? 'F' : '';
+    baseBlock = isBack ? 200000 : 100000;
+  }
+
+  return `${prefix}${baseBlock + params.sequenceNumber}`;
+}
+
+export function createSeedTeamMembers(): Omit<DemoUserProfile, 'id' | 'username'>[] {
+  return [
+    {
+      email: 'topdealrealestate1@gmail.com',
+      display_name: 'م. عماد الهواري',
+      role: 'CEO',
+      sales_alias: 'CEO',
+      title_ar: 'المدير التنفيذي',
+      allowed_pages: [
+        'dashboard',
+        'featured',
+        'finished',
+        'half_finished',
+        'leads',
+        'phone_requests',
+        'master_db',
+        'permissions',
+      ],
+      is_active: true,
+    },
+    {
+      email: 'admin@topdeal.investments',
+      display_name: 'Mahmoud - Admin',
+      role: 'ADMIN',
+      sales_alias: 'Administration',
+      title_ar: 'مدير العمليات والبيانات',
+      allowed_pages: [
+        'dashboard',
+        'featured',
+        'finished',
+        'half_finished',
+        'leads',
+        'phone_requests',
+        'master_db',
+        'permissions',
+      ],
+      is_active: true,
+      range_start: 901,
+      range_end: 950,
+      responder_form_url: DEFAULT_RESPONDER_FORM_URL,
+    },
+    {
+      email: 'mahmoud@topdeal.investments',
+      display_name: 'Mahmoud Tawfik',
+      role: 'SALES',
+      sales_alias: 'Mahmoud Tawfik',
+      title_ar: 'استشاري مبيعات أول (نطاق 801–850)',
+      allowed_pages: ['featured', 'finished', 'half_finished', 'leads', 'phone_requests', 'master_db'],
+      is_active: true,
+      range_start: 801,
+      range_end: 850,
+      responder_form_url: DEFAULT_RESPONDER_FORM_URL,
+    },
+    {
+      email: 'ayman@topdeal.investments',
+      display_name: 'M.Ayman (محمد أيمن)',
+      role: 'SALES',
+      sales_alias: 'M.Ayman',
+      title_ar: 'استشاري مبيعات (نطاق 101–150)',
+      allowed_pages: ['featured', 'finished', 'leads', 'phone_requests', 'master_db'],
+      is_active: true,
+      range_start: 101,
+      range_end: 150,
+      responder_form_url: `${DEFAULT_RESPONDER_FORM_URL}&entry.sales=M.Ayman`,
+    },
+    {
+      email: 'saif@topdeal.investments',
+      display_name: 'م. سيف الدين (saif)',
+      role: 'SALES',
+      sales_alias: 'saif',
+      title_ar: 'قائد فريق مبيعات (نطاق 201–250)',
+      allowed_pages: ['featured', 'finished', 'half_finished', 'leads', 'phone_requests', 'master_db'],
+      is_active: true,
+      range_start: 201,
+      range_end: 250,
+      responder_form_url: `${DEFAULT_RESPONDER_FORM_URL}&entry.sales=saif`,
+    },
+  ];
+}
+
+export function createSeedSalesAllocations(): Array<SalesRangeAllocation & { assigned_email?: string }> {
+  const rows: Array<[string, string, number, number, 'Connected' | 'Not Connected', number, string?]> = [
+    ['shimaa taha', 'shimaa taha', 1, 50, 'Connected', 24],
+    ['Abdo Taha', 'Abdo Taha', 51, 100, 'Connected', 19],
+    ['M.Ayman', 'M.Ayman', 101, 150, 'Connected', 31, 'ayman@topdeal.investments'],
+    ['Badawy', 'Badawy', 151, 200, 'Connected', 22],
+    ['saif', 'saif', 201, 250, 'Connected', 38, 'saif@topdeal.investments'],
+    ['CO.', 'CO.', 251, 300, 'Connected', 14],
+    ['Farah Hammam', 'Farah Hammam', 301, 350, 'Connected', 27],
+    ['Hossam', 'Hossam', 351, 400, 'Connected', 18],
+    ['Nour', 'Nour', 401, 450, 'Not Connected', 4],
+    ['Kamel Alaa', 'Kamel Alaa', 451, 500, 'Connected', 21],
+    ['Shimaa', 'Shimaa', 501, 550, 'Connected', 16],
+    ['Mahmoud Maher', 'Mahmoud Maher', 551, 600, 'Connected', 25],
+    ['Ahmed desoky', 'Ahmed desoky', 601, 650, 'Connected', 20],
+    ['Muhra', 'Muhra', 651, 700, 'Not Connected', 0],
+    ['Jana Ahmed', 'Jana Ahmed', 701, 750, 'Not Connected', 6],
+    ['Spare 3', 'available', 751, 800, 'Not Connected', 0],
+    ['Mahmoud Tawfik', 'Mahmoud Tawfik', 801, 850, 'Connected', 29, 'mahmoud@topdeal.investments'],
+    ['Mohamed M', 'Mohamed M', 851, 900, 'Connected', 15],
+    ['Administration', 'Administration', 901, 950, 'Not Connected', 12, 'admin@topdeal.investments'],
+    ['spare', 'available', 951, 1000, 'Not Connected', 0],
+    ['Spare 4', 'Spare4', 1001, 1050, 'Not Connected', 0],
+    ['Adam', 'Adam', 1051, 1100, 'Connected', 17],
+    ['YOUSEF', 'YOUSEF', 1101, 1150, 'Connected', 23],
+    ['M.Ismail', 'M.Ismail', 1151, 1200, 'Connected', 19],
+    ['spare 5', 'available', 1201, 1250, 'Connected', 5],
+    ['spare (ola report)', 'ola report', 1251, 1300, 'Not Connected', 8],
+    ['spare 9', 'available', 1301, 1350, 'Not Connected', 0],
+    ['COLD DATA', 'available', 1351, 1400, 'Not Connected', 34],
+  ];
+
+  return rows.map(([name, report, start, end, status, used, assignedEmail]) => ({
+    id: `range_${start}_${end}`,
+    sales_name: name,
+    report_label: report,
+    range_start: start,
+    range_end: end,
+    used_slots: used,
+    connection_status: status,
+    responder_form_url:
+      name === 'Mahmoud Tawfik'
+        ? DEFAULT_RESPONDER_FORM_URL
+        : `${DEFAULT_RESPONDER_FORM_URL}&entry.sales=${encodeURIComponent(name)}`,
+    assigned_email: assignedEmail,
+  }));
+}
+
+export interface SeedUnitItem extends Omit<PropertyUnit, 'phone_unlocked' | 'phone_request_status'> {
+  doc_id: string;
+  assigned_sales_email: string;
+  owner_name: string;
+  owner_phone: string;
+  private_admin_notes: string;
+}
+
+export function createSeedUnits(): SeedUnitItem[] {
+  return [
+    {
+      doc_id: 'unit_kf300801',
+      id: 1,
+      code: 'KF300801',
+      title: 'شقة ألترا سوبر لوكس بفيو لاندسكيب مفتوح',
+      unit_type: 'شقة سكنية',
+      location_category: 'كمبوند',
+      orientation: 'أمامي',
+      district: 'كمبوند البروج',
+      finishing: 'متشطب',
+      is_featured: true,
+      status: 'متاح',
+      price_rating: 'سعر مميز',
+      area_sqm: 165,
+      floor: 'الدور الثاني',
+      rooms: 3,
+      bathrooms: 2,
+      price_egp: 6850000,
+      down_payment_egp: 4200000,
+      installment_years: 4,
+      utilities: { water: true, water_meter_type: 'عداد خاص', electricity: true, gas: true, elevator: true, garage: true },
+      public_notes: 'استلام فوري بالمرحلة الأولى فيو بحيرة صناعية وحدائق، تشطيب شركة إمكان مصر بالتكييفات والمطبخ.',
+      private_admin_notes: 'المالك جاد جداً ومستعد للتفاوض حتى 6.65 مليون كاش — عمولة 1.5% مؤكدة.',
+      owner_name: 'أ. طارق المنشاوي',
+      owner_phone: '01004589211',
+      assigned_sales_id: 'mahmoud_topdeal_investments',
+      assigned_sales_email: 'mahmoud@topdeal.investments',
+      assigned_sales_name: 'Mahmoud Tawfik',
+      cover_image_url: IMG_LIVING,
+      gallery_urls: [IMG_LIVING, IMG_KITCHEN, IMG_MASTER, IMG_FACADE],
+      created_at: '2026-11-28T10:15:00Z',
+    },
+    {
+      doc_id: 'unit_kf300201',
+      id: 2,
+      code: 'KF300201',
+      title: 'شقة كورنر بحري تطل على البوليفارد والحديقة المركزية',
+      unit_type: 'شقة سكنية',
+      location_category: 'كمبوند',
+      orientation: 'أمامي',
+      district: 'سوديك إيست',
+      finishing: 'متشطب',
+      is_featured: true,
+      status: 'متاح',
+      price_rating: 'سعر مميز',
+      area_sqm: 185,
+      floor: 'الدور الثالث',
+      rooms: 3,
+      bathrooms: 3,
+      price_egp: 8400000,
+      down_payment_egp: 5100000,
+      installment_years: 5,
+      utilities: { water: true, water_meter_type: 'عداد خاص', electricity: true, gas: true, elevator: true, garage: true },
+      public_notes: 'موقع مميز قريب من النادي الرياضي ومدخل طريق السويس، تشطيب حديث بأرضيات بورسلين إسباني.',
+      private_admin_notes: 'المفتاح موجود بمكتب توب ديل الشروق للمعاينات اليومية.',
+      owner_name: 'م. حازم الشربيني',
+      owner_phone: '01018874320',
+      assigned_sales_id: 'saif_topdeal_investments',
+      assigned_sales_email: 'saif@topdeal.investments',
+      assigned_sales_name: 'م. سيف الدين (saif)',
+      cover_image_url: IMG_FACADE,
+      gallery_urls: [IMG_FACADE, IMG_LIVING, IMG_MASTER, IMG_KITCHEN],
+      created_at: '2026-11-29T09:00:00Z',
+    },
+    {
+      doc_id: 'unit_vf100801',
+      id: 3,
+      code: 'VF100801',
+      title: 'تاون هاوس كورنر بحديقة خاصة وحمام سباحة',
+      unit_type: 'تاون هاوس',
+      location_category: 'كمبوند',
+      orientation: 'أمامي',
+      district: 'كمبوند دفينا',
+      finishing: 'متشطب',
+      is_featured: true,
+      status: 'متاح',
+      price_rating: 'سعر عادي (في المتوسط)',
+      area_sqm: 285,
+      floor: 'أرضي + أول + روف',
+      rooms: 4,
+      bathrooms: 4,
+      price_egp: 14900000,
+      down_payment_egp: 14900000,
+      installment_years: 0,
+      utilities: { water: true, water_meter_type: 'عداد خاص', electricity: true, gas: true, elevator: false, garage: true },
+      public_notes: 'مساحة أرض 340م وحديقة مزروعة بالكامل مع حمام سباحة خاص، مطبخ أمريكي مفتوح وتكييف مركزي.',
+      private_admin_notes: 'المالك مسافر دبي الأسبوع القادم ويفضل إنهاء التعاقد بتوكيل رسمي.',
+      owner_name: 'د. شريف عبدالمقصود',
+      owner_phone: '01223490811',
+      assigned_sales_id: 'mahmoud_topdeal_investments',
+      assigned_sales_email: 'mahmoud@topdeal.investments',
+      assigned_sales_name: 'Mahmoud Tawfik',
+      cover_image_url: IMG_VILLA,
+      gallery_urls: [IMG_VILLA, IMG_LIVING, IMG_KITCHEN, IMG_MASTER],
+      created_at: '2026-11-30T14:20:00Z',
+    },
+    {
+      doc_id: 'unit_kf300105',
+      id: 4,
+      code: 'KF300105',
+      title: 'شقة أرضي بحديقة خاصة 70م بتشطيب فندقي',
+      unit_type: 'شقة بحديقة',
+      location_category: 'كمبوند',
+      orientation: 'أمامي',
+      district: 'المعادي فيو',
+      finishing: 'متشطب',
+      is_featured: true,
+      status: 'متاح',
+      price_rating: 'سعر مميز',
+      area_sqm: 158,
+      floor: 'أرضي بحديقة',
+      rooms: 3,
+      bathrooms: 2,
+      price_egp: 5950000,
+      down_payment_egp: 3800000,
+      installment_years: 3,
+      utilities: { water: true, water_meter_type: 'عداد عمومي', electricity: true, gas: true, elevator: true, garage: true },
+      public_notes: 'مدخل خاص للحديقة، تطل على الممشى الرئيسي للمعادي فيو أمام مدينتي مباشرة.',
+      private_admin_notes: 'يوجد قسط صيانة مدفوع بالكامل والوديعة خالصة.',
+      owner_name: 'أ. نيفين الجندي',
+      owner_phone: '01119044521',
+      assigned_sales_id: 'ayman_topdeal_investments',
+      assigned_sales_email: 'ayman@topdeal.investments',
+      assigned_sales_name: 'M.Ayman (محمد أيمن)',
+      cover_image_url: IMG_KITCHEN,
+      gallery_urls: [IMG_KITCHEN, IMG_LIVING, IMG_FACADE, IMG_MASTER],
+      created_at: '2026-12-01T11:30:00Z',
+    },
+    {
+      doc_id: 'unit_fa100801',
+      id: 5,
+      code: 'FA100801',
+      title: 'شقة فاخرة بالحي السابع فيلات بحري صريح',
+      unit_type: 'شقة سكنية',
+      location_category: 'أحياء',
+      orientation: 'أمامي',
+      district: 'الحي السابع',
+      finishing: 'متشطب',
+      is_featured: true,
+      status: 'متاح',
+      price_rating: 'سعر مميز',
+      area_sqm: 210,
+      floor: 'الدور الأول علوي',
+      rooms: 3,
+      bathrooms: 3,
+      price_egp: 5400000,
+      down_payment_egp: 5400000,
+      installment_years: 0,
+      utilities: { water: true, water_meter_type: 'عداد خاص', electricity: true, gas: true, elevator: true, garage: true },
+      public_notes: 'عمارة كلاسيكية فخمة واجهة حجر هاشمي، خطوات من محور جمال عبدالناصر والجامعة البريطانية.',
+      private_admin_notes: 'أوراق التخصيص والتوكيلات سليمة ومراجعة قانونياً.',
+      owner_name: 'أ. خالد السعدني',
+      owner_phone: '01092234150',
+      assigned_sales_id: 'mahmoud_topdeal_investments',
+      assigned_sales_email: 'mahmoud@topdeal.investments',
+      assigned_sales_name: 'Mahmoud Tawfik',
+      cover_image_url: IMG_MASTER,
+      gallery_urls: [IMG_MASTER, IMG_LIVING, IMG_KITCHEN],
+      created_at: '2026-12-01T16:10:00Z',
+    },
+    {
+      doc_id: 'unit_k300802',
+      id: 6,
+      code: 'K300802',
+      title: 'شقة نصف تشطيب بالمرحلة الثانية كمبوند البروج',
+      unit_type: 'شقة سكنية',
+      location_category: 'كمبوند',
+      orientation: 'أمامي',
+      district: 'كمبوند البروج',
+      finishing: 'نصف تشطيب',
+      is_featured: true,
+      status: 'متاح',
+      price_rating: 'سعر مميز',
+      area_sqm: 170,
+      floor: 'الدور الثاني',
+      rooms: 3,
+      bathrooms: 2,
+      price_egp: 5600000,
+      down_payment_egp: 3400000,
+      installment_years: 5,
+      utilities: { water: true, water_meter_type: 'عداد عمومي', electricity: true, gas: false, elevator: true, garage: true },
+      public_notes: 'محارة وحلوق وأساسيات كهرباء وسباكة، فيو مباشر على الحديقة المركزية وبأقل من سعر الشركة الحالي.',
+      private_admin_notes: 'متبقي 2.2 مليون أقساط ربع سنوية مع المطور حتى 2030.',
+      owner_name: 'م. وليد الزيات',
+      owner_phone: '01099887766',
+      assigned_sales_id: 'mahmoud_topdeal_investments',
+      assigned_sales_email: 'mahmoud@topdeal.investments',
+      assigned_sales_name: 'Mahmoud Tawfik',
+      cover_image_url: IMG_HALF,
+      gallery_urls: [IMG_HALF, IMG_FACADE],
+      created_at: '2026-12-04T09:00:00Z',
+    },
+    {
+      doc_id: 'unit_dk400203',
+      id: 7,
+      code: 'DK400203',
+      title: 'دوبلكس بروف خاص نصف تشطيب في سوديك إيست',
+      unit_type: 'دوبلكس',
+      location_category: 'كمبوند',
+      orientation: 'أمامي',
+      district: 'سوديك إيست',
+      finishing: 'نصف تشطيب',
+      is_featured: true,
+      status: 'متاح',
+      price_rating: 'سعر عادي (في المتوسط)',
+      area_sqm: 225,
+      floor: 'الرابع + روف',
+      rooms: 3,
+      bathrooms: 3,
+      price_egp: 7850000,
+      down_payment_egp: 4900000,
+      installment_years: 4,
+      utilities: { water: true, water_meter_type: 'عداد خاص', electricity: true, gas: false, elevator: true, garage: true },
+      public_notes: 'استلام فوري نصف تشطيب مع روف خاص 65م ومظلة خشبية معتمدة، فيو بانورامي غير مجروح.',
+      private_admin_notes: 'التنازل في مقر شركة سوديك التجمع الخامس.',
+      owner_name: 'أ. رانيا المهدي',
+      owner_phone: '01007654128',
+      assigned_sales_id: 'saif_topdeal_investments',
+      assigned_sales_email: 'saif@topdeal.investments',
+      assigned_sales_name: 'م. سيف الدين (saif)',
+      cover_image_url: IMG_HALF,
+      gallery_urls: [IMG_HALF, IMG_FACADE, IMG_VILLA],
+      created_at: '2026-12-04T11:20:00Z',
+    },
+    {
+      doc_id: 'unit_a100801',
+      id: 8,
+      code: 'A100801',
+      title: 'شقة نصف تشطيب مساحة عائلية بالحي السابع أمامي',
+      unit_type: 'شقة سكنية',
+      location_category: 'أحياء',
+      orientation: 'أمامي',
+      district: 'الحي السابع',
+      finishing: 'نصف تشطيب',
+      is_featured: false,
+      status: 'متاح',
+      price_rating: 'سعر مميز',
+      area_sqm: 205,
+      floor: 'الدور الأول علوي',
+      rooms: 3,
+      bathrooms: 3,
+      price_egp: 4100000,
+      down_payment_egp: 2800000,
+      installment_years: 2,
+      utilities: { water: true, water_meter_type: 'عداد عمومي', electricity: true, gas: true, elevator: true, garage: true },
+      public_notes: 'عمارة حديثة واجهة مودرن ومدخل رخام مستورد، باب مصفح وألوميتال واجهات راكب بالفعل.',
+      private_admin_notes: 'يوجد تسهيلات مباشرة مع المطور لمدة سنتين بدون فوائد.',
+      owner_name: 'شركة النخيل للمقاولات (أ. سامح)',
+      owner_phone: '01122334455',
+      assigned_sales_id: 'mahmoud_topdeal_investments',
+      assigned_sales_email: 'mahmoud@topdeal.investments',
+      assigned_sales_name: 'Mahmoud Tawfik',
+      cover_image_url: IMG_HALF,
+      gallery_urls: [IMG_HALF, IMG_FACADE],
+      created_at: '2026-12-04T13:45:00Z',
+    },
+  ];
+}
+
+export interface SeedLeadItem extends Omit<Lead, 'phone_unlocked' | 'phone_request_status'> {
+  doc_id: string;
+  assigned_sales_email: string;
+  client_phone: string;
+}
+
+export function createSeedLeads(): SeedLeadItem[] {
+  return [
+    {
+      doc_id: 'lead_td_9041',
+      id: 1,
+      ref_code: 'TD-9041',
+      client_name: 'محمد أحمد عبدالرحمن',
+      client_phone: '01003459821',
+      interest_district: 'كمبوند البروج',
+      budget_egp: 7500000,
+      status: 'جديد',
+      assigned_sales_id: 'mahmoud_topdeal_investments',
+      assigned_sales_email: 'mahmoud@topdeal.investments',
+      assigned_sales_name: 'Mahmoud Tawfik',
+      notes: 'يبحث عن شقة 3 غرف متشطبة استلام فوري قريبة من المدارس الدولية (مرشح لوحدة KF300801).',
+      created_at: '2026-12-05T09:15:00Z',
+    },
+    {
+      doc_id: 'lead_td_8820',
+      id: 2,
+      ref_code: 'TD-8820',
+      client_name: 'كريم طارق الجبالي',
+      client_phone: '01009988776',
+      interest_district: 'سوديك إيست',
+      budget_egp: 12000000,
+      status: 'معاينة',
+      assigned_sales_id: 'mahmoud_topdeal_investments',
+      assigned_sales_email: 'mahmoud@topdeal.investments',
+      assigned_sales_name: 'Mahmoud Tawfik',
+      notes: 'معاينة مؤكدة يوم الخميس الساعة 3 عصراً — مهتم بشقة KF300201 ودوبلكس DK400203.',
+      created_at: '2026-12-04T14:30:00Z',
+    },
+    {
+      doc_id: 'lead_td_9104',
+      id: 3,
+      ref_code: 'TD-9104',
+      client_name: 'د. حسام الدين الشناوي',
+      client_phone: '01025678901',
+      interest_district: 'كمبوند دفينا',
+      budget_egp: 15500000,
+      status: 'معاينة',
+      assigned_sales_id: 'saif_topdeal_investments',
+      assigned_sales_email: 'saif@topdeal.investments',
+      assigned_sales_name: 'م. سيف الدين (saif)',
+      notes: 'عميل كاش يبحث عن تاون هاوس بحمام سباحة خاص — مرشح قوي لوحدة VF100801.',
+      created_at: '2026-12-05T11:45:00Z',
+    },
+    {
+      doc_id: 'lead_td_9112',
+      id: 4,
+      ref_code: 'TD-9112',
+      client_name: 'م. سارة العشري',
+      client_phone: '01228765432',
+      interest_district: 'المعادي فيو',
+      budget_egp: 6100000,
+      status: 'متابعة',
+      assigned_sales_id: 'ayman_topdeal_investments',
+      assigned_sales_email: 'ayman@topdeal.investments',
+      assigned_sales_name: 'M.Ayman (محمد أيمن)',
+      notes: 'تفضل دور أرضي بحديقة، تم إرسال صور وحدة KF300105 على الواتساب.',
+      created_at: '2026-12-04T16:20:00Z',
+    },
+    {
+      doc_id: 'lead_td_8955',
+      id: 5,
+      ref_code: 'TD-8955',
+      client_name: 'أ. وائل عبدالحميد',
+      client_phone: '01094561234',
+      interest_district: 'حي النادي',
+      budget_egp: 7400000,
+      status: 'معاينة',
+      assigned_sales_id: 'ayman_topdeal_investments',
+      assigned_sales_email: 'ayman@topdeal.investments',
+      assigned_sales_name: 'M.Ayman (محمد أيمن)',
+      notes: 'عضو بنادي هليوبوليس الشروق ويرغب في دوبلكس قريب من البوابة الرئيسية.',
+      created_at: '2026-12-02T10:10:00Z',
+    },
+    {
+      doc_id: 'lead_td_8740',
+      id: 6,
+      ref_code: 'TD-8740',
+      client_name: 'م. عمر الشاذلي',
+      client_phone: '01006543218',
+      interest_district: 'الحي الرابع',
+      budget_egp: 20000000,
+      status: 'تم البيع',
+      assigned_sales_id: 'saif_topdeal_investments',
+      assigned_sales_email: 'saif@topdeal.investments',
+      assigned_sales_name: 'م. سيف الدين (saif)',
+      notes: 'تم إغلاق التعاقد على وحدة الحي التاسع ويبحث حالياً عن فيلا استثمارية لعائلته.',
+      created_at: '2026-11-26T13:00:00Z',
+    },
+  ];
+}
+
+export interface MonthlyDashboardSeed {
+  month: number;
+  year: number;
+  leads_per_sales: LeadsPerSalesRow[];
+  sqc_report: SqcReportRow[];
+}
+
+export function createSeedMonthlyDashboards(): Record<string, MonthlyDashboardSeed> {
+  const dec2026Leads: LeadsPerSalesRow[] = [
+    { id: 'lps_adam', sales_name: 'ادم عصام', distributor_first_transfer: 0, distributor_transferred_to: 0, distributor_holding_now: 0, mother_base_clients: 0, mother_base_interested: 0, previews_visits: 2 },
+    { id: 'lps_shimaa', sales_name: 'شيماء', distributor_first_transfer: 0, distributor_transferred_to: 0, distributor_holding_now: 0, mother_base_clients: 1, mother_base_interested: 0, previews_visits: 2 },
+    { id: 'lps_farah', sales_name: 'فرح', distributor_first_transfer: 0, distributor_transferred_to: 0, distributor_holding_now: 0, mother_base_clients: 2, mother_base_interested: 2, previews_visits: 0 },
+    { id: 'lps_kamel', sales_name: 'كامل علاء', distributor_first_transfer: 0, distributor_transferred_to: 0, distributor_holding_now: 0, mother_base_clients: 0, mother_base_interested: 0, previews_visits: 1 },
+    { id: 'lps_maher', sales_name: 'ماهر', distributor_first_transfer: 1, distributor_transferred_to: 0, distributor_holding_now: 1, mother_base_clients: 0, mother_base_interested: 0, previews_visits: 0 },
+    { id: 'lps_ayman', sales_name: 'محمد ايمن', distributor_first_transfer: 0, distributor_transferred_to: 0, distributor_holding_now: 0, mother_base_clients: 6, mother_base_interested: 0, previews_visits: 6 },
+    { id: 'lps_mohamed_m', sales_name: 'محمد محمود', distributor_first_transfer: 0, distributor_transferred_to: 0, distributor_holding_now: 0, mother_base_clients: 0, mother_base_interested: 0, previews_visits: 1 },
+    { id: 'lps_mahmoud_tawfik', sales_name: 'محمود توفيق', distributor_first_transfer: 0, distributor_transferred_to: 0, distributor_holding_now: 0, mother_base_clients: 8, mother_base_interested: 8, previews_visits: 0 },
+    { id: 'lps_blank', sales_name: 'Blank / unknown name', distributor_first_transfer: 1, distributor_transferred_to: null, distributor_holding_now: 1, mother_base_clients: 0, mother_base_interested: 0, previews_visits: 0 },
+  ];
+
+  const dec2026Sqc: SqcReportRow[] = [
+    { id: 'sqc_shimaa_taha', sales_r: 'shimaa taha', sales_d: 'shimaa taha', ads: 0, data: null, clients: null, visits: null },
+    { id: 'sqc_abdo_taha', sales_r: 'Abdo Taha', sales_d: 'Abdo Taha', ads: 0, data: 2, clients: 16, visits: null },
+    { id: 'sqc_saif', sales_r: 'saif', sales_d: 'saif', ads: 115, data: 3, clients: 53, visits: 5 },
+    { id: 'sqc_youssef', sales_r: 'YOUSSEF', sales_d: 'YOUSSEF', ads: 0, data: 0, clients: 0, visits: 0 },
+    { id: 'sqc_farah', sales_r: 'Farah Hammam', sales_d: 'Farah Hammam', ads: 12, data: 9, clients: 24, visits: 8 },
+    { id: 'sqc_hossam', sales_r: 'Hossam', sales_d: 'Hossam', ads: 0, data: 2, clients: null, visits: null },
+    { id: 'sqc_kamel', sales_r: 'Kamel Alaa', sales_d: 'Kamel Alaa', ads: 116, data: 9, clients: null, visits: 8 },
+    { id: 'sqc_mohamed_m', sales_r: 'Mohamed M', sales_d: 'Mohamed M', ads: 17, data: 1, clients: 27, visits: 5 },
+    { id: 'sqc_mahmoud_maher', sales_r: 'Mahmoud Maher', sales_d: 'Mahmoud Maher', ads: 0, data: 5, clients: null, visits: null },
+    { id: 'sqc_ahmed_desoky', sales_r: 'Ahmed desoky', sales_d: 'Ahmed desoky', ads: 147, data: 17, clients: 12, visits: 2 },
+    { id: 'sqc_jana', sales_r: 'Jana Ahmed', sales_d: 'Jana Ahmed', ads: 9, data: 11, clients: 17, visits: null },
+    { id: 'sqc_mahmoud', sales_r: 'Mahmoud', sales_d: 'Mahmoud', ads: 216, data: 6, clients: 162, visits: 14 },
+    { id: 'sqc_spare_1', sales_r: 'Spare', sales_d: 'Spare', ads: 0, data: null, clients: null, visits: null },
+    { id: 'sqc_adam', sales_r: 'Adam', sales_d: 'Adam', ads: 130, data: 4, clients: 107, visits: 15 },
+    { id: 'sqc_muhra', sales_r: 'Muhra', sales_d: 'Muhra', ads: 0, data: 2, clients: 19, visits: null },
+    { id: 'sqc_shimaa', sales_r: 'Shimaa', sales_d: 'Shimaa', ads: 85, data: 12, clients: 33, visits: 5 },
+    { id: 'sqc_nour', sales_r: 'Nour', sales_d: 'Nour', ads: 0, data: 1, clients: null, visits: null },
+    { id: 'sqc_m_ahmed', sales_r: 'M.Ahmed', sales_d: 'M.Ahmed', ads: 0, data: null, clients: null, visits: null },
+    { id: 'sqc_m_ayman', sales_r: 'M.Ayman', sales_d: 'M.Ayman', ads: 88, data: 14, clients: 74, visits: 8 },
+    { id: 'sqc_spare_2', sales_r: 'spare', sales_d: 'spare', ads: 0, data: null, clients: null, visits: null, empty_label: 'فارغ' },
+  ];
+
+  const nov2026Leads: LeadsPerSalesRow[] = [
+    { id: 'lps_adam', sales_name: 'ادم عصام', distributor_first_transfer: 2, distributor_transferred_to: 1, distributor_holding_now: 1, mother_base_clients: 4, mother_base_interested: 3, previews_visits: 3 },
+    { id: 'lps_shimaa', sales_name: 'شيماء', distributor_first_transfer: 1, distributor_transferred_to: 0, distributor_holding_now: 1, mother_base_clients: 3, mother_base_interested: 2, previews_visits: 2 },
+    { id: 'lps_farah', sales_name: 'فرح', distributor_first_transfer: 2, distributor_transferred_to: 0, distributor_holding_now: 2, mother_base_clients: 5, mother_base_interested: 4, previews_visits: 1 },
+    { id: 'lps_kamel', sales_name: 'كامل علاء', distributor_first_transfer: 1, distributor_transferred_to: 0, distributor_holding_now: 1, mother_base_clients: 2, mother_base_interested: 1, previews_visits: 2 },
+    { id: 'lps_maher', sales_name: 'ماهر', distributor_first_transfer: 3, distributor_transferred_to: 1, distributor_holding_now: 2, mother_base_clients: 1, mother_base_interested: 1, previews_visits: 1 },
+    { id: 'lps_ayman', sales_name: 'محمد ايمن', distributor_first_transfer: 2, distributor_transferred_to: 0, distributor_holding_now: 2, mother_base_clients: 8, mother_base_interested: 5, previews_visits: 5 },
+    { id: 'lps_mohamed_m', sales_name: 'محمد محمود', distributor_first_transfer: 1, distributor_transferred_to: 0, distributor_holding_now: 1, mother_base_clients: 2, mother_base_interested: 1, previews_visits: 1 },
+    { id: 'lps_mahmoud_tawfik', sales_name: 'محمود توفيق', distributor_first_transfer: 3, distributor_transferred_to: 0, distributor_holding_now: 3, mother_base_clients: 11, mother_base_interested: 9, previews_visits: 4 },
+    { id: 'lps_blank', sales_name: 'Blank / unknown name', distributor_first_transfer: 0, distributor_transferred_to: null, distributor_holding_now: 0, mother_base_clients: 0, mother_base_interested: 0, previews_visits: 0 },
+  ];
+
+  const nov2026Sqc: SqcReportRow[] = [
+    { id: 'sqc_shimaa_taha', sales_r: 'shimaa taha', sales_d: 'shimaa taha', ads: 0, data: null, clients: null, visits: null },
+    { id: 'sqc_abdo_taha', sales_r: 'Abdo Taha', sales_d: 'Abdo Taha', ads: 0, data: null, clients: null, visits: null },
+    { id: 'sqc_saif', sales_r: 'saif', sales_d: 'saif', ads: 14, data: 2, clients: 5, visits: 2 },
+    { id: 'sqc_youssef', sales_r: 'YOUSSEF', sales_d: 'YOUSSEF', ads: 0, data: 0, clients: 0, visits: 0 },
+    { id: 'sqc_farah', sales_r: 'Farah Hammam', sales_d: 'Farah Hammam', ads: 6, data: 1, clients: 2, visits: 1 },
+    { id: 'sqc_hossam', sales_r: 'Hossam', sales_d: 'Hossam', ads: 0, data: 1, clients: null, visits: null },
+    { id: 'sqc_kamel', sales_r: 'Kamel Alaa', sales_d: 'Kamel Alaa', ads: 11, data: 2, clients: 2, visits: 1 },
+    { id: 'sqc_mohamed_m', sales_r: 'Mohamed M', sales_d: 'Mohamed M', ads: 4, data: 1, clients: 2, visits: 1 },
+    { id: 'sqc_mahmoud_maher', sales_r: 'Mahmoud Maher', sales_d: 'Mahmoud Maher', ads: 0, data: 1, clients: null, visits: null },
+    { id: 'sqc_ahmed_desoky', sales_r: 'Ahmed desoky', sales_d: 'Ahmed desoky', ads: 12, data: 3, clients: 2, visits: 1 },
+    { id: 'sqc_jana', sales_r: 'Jana Ahmed', sales_d: 'Jana Ahmed', ads: 3, data: 1, clients: 1, visits: null },
+    { id: 'sqc_mahmoud', sales_r: 'Mahmoud', sales_d: 'Mahmoud', ads: 18, data: 3, clients: 6, visits: 2 },
+    { id: 'sqc_adam', sales_r: 'Adam', sales_d: 'Adam', ads: 9, data: 1, clients: 4, visits: 2 },
+    { id: 'sqc_shimaa', sales_r: 'Shimaa', sales_d: 'Shimaa', ads: 7, data: 1, clients: 2, visits: 1 },
+    { id: 'sqc_m_ayman', sales_r: 'M.Ayman', sales_d: 'M.Ayman', ads: 8, data: 2, clients: 3, visits: 1 },
+  ];
+
+  return {
+    '2026_12': { month: 12, year: 2026, leads_per_sales: dec2026Leads, sqc_report: dec2026Sqc },
+    '2026_11': { month: 11, year: 2026, leads_per_sales: nov2026Leads, sqc_report: nov2026Sqc },
+  };
+}

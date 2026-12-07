@@ -1,0 +1,591 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net — default deny everything not explicitly permitted below
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Hardened Global Identity & Validation Primitives
+    // -------------------------------------------------------------------------
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isVerifiedUser() {
+      return request.auth != null
+        && request.auth.token.email is string
+        && request.auth.token.email.size() >= 5
+        && request.auth.token.email.size() <= 160
+        && (
+          request.auth.token.email_verified == true
+          || request.auth.token.firebase.sign_in_provider == 'password'
+        );
+    }
+
+    function myEmail() {
+      return request.auth.token.email.lower();
+    }
+
+    function myEmailKey() {
+      return request.auth.token.email.lower().replace('[^a-z0-9]', '_');
+    }
+
+    function isBootstrappedCeo() {
+      return isVerifiedUser() && myEmail() == 'topdealrealestate1@gmail.com';
+    }
+
+    function hasMemberDoc() {
+      return exists(/databases/$(database)/documents/team_members/$(myEmailKey()));
+    }
+
+    function myMemberData() {
+      return get(/databases/$(database)/documents/team_members/$(myEmailKey())).data;
+    }
+
+    function isActiveTeamMember() {
+      return isVerifiedUser() && (
+        isBootstrappedCeo() ||
+        (hasMemberDoc() && myMemberData().is_active == true)
+      );
+    }
+
+    function isAdminOrCeo() {
+      return isVerifiedUser() && (
+        isBootstrappedCeo() ||
+        (hasMemberDoc() && myMemberData().is_active == true && myMemberData().role in ['CEO', 'ADMIN'])
+      );
+    }
+
+    // -------------------------------------------------------------------------
+    // Entity Validation Blueprints (Anti-Update-Gap & Size Guards)
+    // -------------------------------------------------------------------------
+    function isValidTeamMember(data) {
+      return data.keys().hasAll([
+          'email', 'display_name', 'role', 'sales_alias', 'title_ar',
+          'allowed_pages', 'is_active', 'created_at', 'updated_at'
+        ])
+        && data.keys().hasOnly([
+          'email', 'display_name', 'role', 'sales_alias', 'title_ar',
+          'allowed_pages', 'is_active', 'range_start', 'range_end',
+          'responder_form_url', 'created_at', 'updated_at'
+        ])
+        && data.email is string && data.email.size() >= 5 && data.email.size() <= 160
+        && data.display_name is string && data.display_name.size() >= 1 && data.display_name.size() <= 120
+        && data.role in ['CEO', 'ADMIN', 'SALES']
+        && data.sales_alias is string && data.sales_alias.size() <= 80
+        && data.title_ar is string && data.title_ar.size() <= 140
+        && data.allowed_pages is list
+        && data.allowed_pages.size() >= 1
+        && data.allowed_pages.size() <= 8
+        && data.allowed_pages.hasOnly([
+          'dashboard', 'featured', 'finished', 'half_finished',
+          'leads', 'phone_requests', 'master_db', 'permissions'
+        ])
+        && data.is_active is bool
+        && (!('range_start' in data) || (data.range_start is number && data.range_start >= 0 && data.range_start <= 100000))
+        && (!('range_end' in data) || (data.range_end is number && data.range_end >= 0 && data.range_end <= 100000))
+        && (!('responder_form_url' in data) || (data.responder_form_url is string && data.responder_form_url.size() <= 500))
+        && data.created_at is timestamp
+        && data.updated_at is timestamp;
+    }
+
+    function isValidUnit(data) {
+      return data.keys().hasAll([
+          'numeric_id', 'code', 'title', 'unit_type', 'location_category', 'orientation',
+          'district', 'finishing', 'is_featured', 'is_public_catalog', 'status', 'price_rating',
+          'area_sqm', 'floor', 'rooms', 'bathrooms', 'price_egp', 'down_payment_egp',
+          'installment_years', 'utilities', 'public_notes', 'assigned_sales_email',
+          'assigned_sales_name', 'cover_image_url', 'gallery_urls', 'created_by_email',
+          'created_at', 'updated_at'
+        ])
+        && data.keys().hasOnly([
+          'numeric_id', 'code', 'title', 'unit_type', 'location_category', 'orientation',
+          'district', 'finishing', 'is_featured', 'is_public_catalog', 'status', 'price_rating',
+          'area_sqm', 'floor', 'rooms', 'bathrooms', 'price_egp', 'down_payment_egp',
+          'installment_years', 'utilities', 'public_notes', 'assigned_sales_email',
+          'assigned_sales_name', 'cover_image_url', 'gallery_urls', 'created_by_email',
+          'created_at', 'updated_at'
+        ])
+        && data.numeric_id is number && data.numeric_id >= 1
+        && data.code is string && data.code.size() >= 2 && data.code.size() <= 40
+        && data.title is string && data.title.size() >= 2 && data.title.size() <= 220
+        && data.unit_type is string && data.unit_type.size() >= 1 && data.unit_type.size() <= 80
+        && data.location_category in ['أحياء', 'مناطق', 'كمبوند', 'إسكان']
+        && data.orientation in ['أمامي', 'خلفي']
+        && data.district is string && data.district.size() >= 1 && data.district.size() <= 120
+        && data.finishing in ['متشطب', 'نصف تشطيب']
+        && data.is_featured is bool
+        && data.is_public_catalog == true
+        && data.status in ['متاح', 'إيقاف بيع', 'مباع']
+        && data.price_rating is string && data.price_rating.size() <= 60
+        && data.area_sqm is number && data.area_sqm >= 10 && data.area_sqm <= 50000
+        && data.floor is string && data.floor.size() <= 80
+        && data.rooms is number && data.rooms >= 0 && data.rooms <= 50
+        && data.bathrooms is number && data.bathrooms >= 0 && data.bathrooms <= 30
+        && data.price_egp is number && data.price_egp >= 0 && data.price_egp <= 1000000000
+        && data.down_payment_egp is number && data.down_payment_egp >= 0 && data.down_payment_egp <= 1000000000
+        && data.installment_years is number && data.installment_years >= 0 && data.installment_years <= 30
+        && data.utilities is map
+        && data.utilities.keys().hasAll(['water', 'electricity', 'gas', 'elevator', 'garage'])
+        && data.utilities.keys().hasOnly(['water', 'water_meter_type', 'electricity', 'gas', 'elevator', 'garage'])
+        && data.utilities.water is bool
+        && data.utilities.electricity is bool
+        && data.utilities.gas is bool
+        && data.utilities.elevator is bool
+        && data.utilities.garage is bool
+        && (!('water_meter_type' in data.utilities) || (data.utilities.water_meter_type is string && data.utilities.water_meter_type.size() <= 40))
+        && data.public_notes is string && data.public_notes.size() <= 1500
+        && data.assigned_sales_email is string && data.assigned_sales_email.size() <= 160
+        && data.assigned_sales_name is string && data.assigned_sales_name.size() <= 120
+        && data.cover_image_url is string && data.cover_image_url.size() <= 500
+        && data.gallery_urls is list && data.gallery_urls.size() <= 10
+        && (data.gallery_urls.size() == 0 || (data.gallery_urls[0] is string && data.gallery_urls[0].size() <= 500))
+        && data.created_by_email is string && data.created_by_email.size() <= 160
+        && data.created_at is timestamp
+        && data.updated_at is timestamp;
+    }
+
+    function isValidUnitPrivateContact(data) {
+      return data.keys().hasAll(['owner_name', 'owner_phone', 'private_admin_notes', 'updated_at'])
+        && data.keys().hasOnly(['owner_name', 'owner_phone', 'private_admin_notes', 'updated_at'])
+        && data.owner_name is string && data.owner_name.size() <= 140
+        && data.owner_phone is string && data.owner_phone.size() <= 40
+        && data.private_admin_notes is string && data.private_admin_notes.size() <= 1500
+        && data.updated_at is timestamp;
+    }
+
+    function isValidPhoneRequest(data) {
+      return data.keys().hasAll([
+          'numeric_id', 'request_code', 'requested_by_uid', 'requested_by_email',
+          'requested_by_email_key', 'requested_by_name', 'target_type', 'unit_id',
+          'target_ref', 'target_label', 'reason', 'status', 'created_at'
+        ])
+        && data.keys().hasOnly([
+          'numeric_id', 'request_code', 'requested_by_uid', 'requested_by_email',
+          'requested_by_email_key', 'requested_by_name', 'target_type', 'unit_id',
+          'target_ref', 'target_label', 'reason', 'status', 'decided_by_name',
+          'created_at', 'decided_at'
+        ])
+        && data.numeric_id is number && data.numeric_id >= 1
+        && data.request_code is string && data.request_code.size() >= 3 && data.request_code.size() <= 40
+        && data.requested_by_uid is string && data.requested_by_uid.size() >= 1 && data.requested_by_uid.size() <= 128
+        && data.requested_by_email is string && data.requested_by_email.size() >= 5 && data.requested_by_email.size() <= 160
+        && isValidId(data.requested_by_email_key)
+        && data.requested_by_name is string && data.requested_by_name.size() >= 1 && data.requested_by_name.size() <= 120
+        && data.target_type in ['UNIT', 'LEAD']
+        && isValidId(data.unit_id)
+        && data.target_ref is string && data.target_ref.size() >= 2 && data.target_ref.size() <= 40
+        && data.target_label is string && data.target_label.size() <= 200
+        && data.reason is string && data.reason.size() >= 4 && data.reason.size() <= 600
+        && data.status in ['PENDING', 'APPROVED', 'REJECTED']
+        && (!('decided_by_name' in data) || data.decided_by_name == null || (data.decided_by_name is string && data.decided_by_name.size() <= 120))
+        && data.created_at is timestamp
+        && (!('decided_at' in data) || data.decided_at == null || data.decided_at is timestamp);
+    }
+
+    function isValidUnitUnlock(data) {
+      return data.keys().hasAll(['unit_id', 'sales_email', 'sales_email_key', 'approved_by_name', 'approved_at'])
+        && data.keys().hasOnly(['unit_id', 'sales_email', 'sales_email_key', 'approved_by_name', 'approved_at'])
+        && isValidId(data.unit_id)
+        && data.sales_email is string && data.sales_email.size() >= 5 && data.sales_email.size() <= 160
+        && isValidId(data.sales_email_key)
+        && data.approved_by_name is string && data.approved_by_name.size() >= 1 && data.approved_by_name.size() <= 120
+        && data.approved_at is timestamp;
+    }
+
+    function isValidLead(data) {
+      return data.keys().hasAll([
+          'numeric_id', 'ref_code', 'client_name', 'client_phone', 'interest_district',
+          'budget_egp', 'status', 'assigned_sales_email', 'assigned_sales_name',
+          'notes', 'created_at', 'updated_at'
+        ])
+        && data.keys().hasOnly([
+          'numeric_id', 'ref_code', 'client_name', 'client_phone', 'interest_district',
+          'budget_egp', 'status', 'assigned_sales_email', 'assigned_sales_name',
+          'notes', 'created_at', 'updated_at'
+        ])
+        && data.numeric_id is number && data.numeric_id >= 1
+        && data.ref_code is string && data.ref_code.size() >= 2 && data.ref_code.size() <= 40
+        && data.client_name is string && data.client_name.size() >= 2 && data.client_name.size() <= 140
+        && data.client_phone is string && data.client_phone.size() >= 6 && data.client_phone.size() <= 40
+        && data.interest_district is string && data.interest_district.size() >= 1 && data.interest_district.size() <= 120
+        && data.budget_egp is number && data.budget_egp >= 0 && data.budget_egp <= 1000000000
+        && data.status in ['جديد', 'متابعة', 'معاينة', 'تم البيع']
+        && data.assigned_sales_email is string && data.assigned_sales_email.size() >= 5 && data.assigned_sales_email.size() <= 160
+        && data.assigned_sales_name is string && data.assigned_sales_name.size() >= 1 && data.assigned_sales_name.size() <= 120
+        && data.notes is string && data.notes.size() <= 1500
+        && data.created_at is timestamp
+        && data.updated_at is timestamp;
+    }
+
+    function isValidSalesAllocation(data) {
+      return data.keys().hasAll([
+          'sales_name', 'report_label', 'range_start', 'range_end', 'used_slots',
+          'connection_status', 'responder_form_url', 'is_active_range', 'updated_at'
+        ])
+        && data.keys().hasOnly([
+          'sales_name', 'report_label', 'range_start', 'range_end', 'used_slots',
+          'connection_status', 'responder_form_url', 'assigned_email', 'is_active_range', 'updated_at'
+        ])
+        && data.sales_name is string && data.sales_name.size() >= 1 && data.sales_name.size() <= 120
+        && data.report_label is string && data.report_label.size() <= 120
+        && data.range_start is number && data.range_start >= 1 && data.range_start <= 100000
+        && data.range_end is number && data.range_end >= data.range_start && data.range_end <= 100000
+        && data.used_slots is number && data.used_slots >= 0 && data.used_slots <= 10000
+        && data.connection_status in ['Connected', 'Not Connected']
+        && data.responder_form_url is string && data.responder_form_url.size() <= 500
+        && (!('assigned_email' in data) || (data.assigned_email is string && data.assigned_email.size() <= 160))
+        && data.is_active_range == true
+        && data.updated_at is timestamp;
+    }
+
+    function isValidSalesForm(data) {
+      return data.keys().hasAll([
+          'title', 'description', 'mode', 'assigned_user_email',
+          'assigned_user_name', 'created_by_name', 'created_at', 'updated_at'
+        ])
+        && data.keys().hasOnly([
+          'title', 'description', 'mode', 'form_url', 'assigned_user_email',
+          'assigned_user_name', 'created_by_name', 'created_at', 'updated_at'
+        ])
+        && data.title is string && data.title.size() >= 2 && data.title.size() <= 180
+        && data.description is string && data.description.size() <= 500
+        && data.mode in ['GOOGLE_FORM', 'INTERNAL_UNIT', 'INTERNAL_LEAD']
+        && (!('form_url' in data) || data.form_url == null || (data.form_url is string && data.form_url.size() <= 500))
+        && data.assigned_user_email is string && data.assigned_user_email.size() >= 3 && data.assigned_user_email.size() <= 160
+        && data.assigned_user_name is string && data.assigned_user_name.size() >= 1 && data.assigned_user_name.size() <= 120
+        && data.created_by_name is string && data.created_by_name.size() >= 1 && data.created_by_name.size() <= 120
+        && data.created_at is timestamp
+        && data.updated_at is timestamp;
+    }
+
+    function isValidMonthlyDashboard(data) {
+      return data.keys().hasAll(['month', 'year', 'leads_per_sales', 'sqc_report', 'updated_at'])
+        && data.keys().hasOnly(['month', 'year', 'leads_per_sales', 'sqc_report', 'updated_at'])
+        && data.month is number && data.month >= 1 && data.month <= 12
+        && data.year is number && data.year >= 2020 && data.year <= 2040
+        && data.leads_per_sales is list && data.leads_per_sales.size() <= 60
+        && (data.leads_per_sales.size() == 0 || data.leads_per_sales[0] is map)
+        && data.sqc_report is list && data.sqc_report.size() <= 60
+        && (data.sqc_report.size() == 0 || data.sqc_report[0] is map)
+        && data.updated_at is timestamp;
+    }
+
+    function isValidAppMeta(data) {
+      return data.keys().hasAll(['initialized', 'updated_at'])
+        && data.keys().hasOnly(['initialized', 'master_mother_sheet_url', 'master_dashboard_sheet_url', 'updated_at'])
+        && data.initialized is bool
+        && (!('master_mother_sheet_url' in data) || (data.master_mother_sheet_url is string && data.master_mother_sheet_url.size() <= 500))
+        && (!('master_dashboard_sheet_url' in data) || (data.master_dashboard_sheet_url is string && data.master_dashboard_sheet_url.size() <= 500))
+        && data.updated_at is timestamp;
+    }
+
+    // -------------------------------------------------------------------------
+    // 1. Team Directory & RBAC (/team_members/{memberId})
+    // -------------------------------------------------------------------------
+    match /team_members/{memberId} {
+      // PII Isolation: non-admins can ONLY get their own profile document; list is Admin/CEO only
+      allow get: if isVerifiedUser() && isValidId(memberId) && (memberId == myEmailKey() || isAdminOrCeo());
+      allow list: if isAdminOrCeo() && resource.data.role in ['CEO', 'ADMIN', 'SALES'];
+
+      allow create: if isAdminOrCeo()
+        && isValidId(memberId)
+        && isValidTeamMember(incoming())
+        && incoming().created_at == request.time
+        && incoming().updated_at == request.time;
+
+      allow update: if isAdminOrCeo()
+        && isValidId(memberId)
+        && isValidTeamMember(incoming())
+        && incoming().email == existing().email
+        && incoming().created_at == existing().created_at
+        && incoming().updated_at == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'display_name', 'role', 'sales_alias', 'title_ar', 'allowed_pages',
+          'is_active', 'range_start', 'range_end', 'responder_form_url', 'updated_at'
+        ]);
+
+      allow delete: if isBootstrappedCeo() && isValidId(memberId) && memberId != myEmailKey();
+    }
+
+    // -------------------------------------------------------------------------
+    // 2. Property Units Catalog (/units/{unitId}) & Private Owner Contact Vault
+    // -------------------------------------------------------------------------
+    match /units/{unitId} {
+      allow get: if isValidId(unitId) && isActiveTeamMember();
+      allow list: if isActiveTeamMember() && resource.data.is_public_catalog == true;
+
+      allow create: if isValidId(unitId)
+        && isValidUnit(incoming())
+        && incoming().created_at == request.time
+        && incoming().updated_at == request.time
+        && isActiveTeamMember()
+        && (isAdminOrCeo() || incoming().created_by_email == myEmail());
+
+      allow update: if isValidId(unitId)
+        && isValidUnit(incoming())
+        && incoming().created_at == existing().created_at
+        && incoming().created_by_email == existing().created_by_email
+        && incoming().updated_at == request.time
+        && isAdminOrCeo()
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'code', 'title', 'unit_type', 'location_category', 'orientation', 'district',
+          'finishing', 'is_featured', 'status', 'price_rating', 'area_sqm', 'floor',
+          'rooms', 'bathrooms', 'price_egp', 'down_payment_egp', 'installment_years',
+          'utilities', 'public_notes', 'assigned_sales_email', 'assigned_sales_name',
+          'cover_image_url', 'gallery_urls', 'updated_at'
+        ]);
+
+      allow delete: if isValidId(unitId) && isAdminOrCeo();
+
+      // PII-Isolated Private Contact Subcollection (owner_name, owner_phone, private_admin_notes)
+      match /private/{docId} {
+        allow get: if isValidId(unitId)
+          && docId == 'contact'
+          && isVerifiedUser()
+          && exists(/databases/$(database)/documents/units/$(unitId))
+          && (
+            isAdminOrCeo() ||
+            exists(/databases/$(database)/documents/unit_unlocks/$(unitId + '__' + myEmailKey()))
+          );
+
+        allow list: if false;
+
+        allow create: if isValidId(unitId)
+          && docId == 'contact'
+          && isValidUnitPrivateContact(incoming())
+          && incoming().updated_at == request.time
+          && isActiveTeamMember()
+          && existsAfter(/databases/$(database)/documents/units/$(unitId));
+
+        allow update: if isValidId(unitId)
+          && docId == 'contact'
+          && isValidUnitPrivateContact(incoming())
+          && incoming().updated_at == request.time
+          && isAdminOrCeo()
+          && exists(/databases/$(database)/documents/units/$(unitId))
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'owner_name', 'owner_phone', 'private_admin_notes', 'updated_at'
+          ]);
+
+        allow delete: if isValidId(unitId) && docId == 'contact' && isAdminOrCeo();
+      }
+    }
+
+    // -------------------------------------------------------------------------
+    // 3. Unit Phone Access Requests (/phone_requests/{requestId})
+    // -------------------------------------------------------------------------
+    match /phone_requests/{requestId} {
+      allow get: if isValidId(requestId)
+        && isVerifiedUser()
+        && (isAdminOrCeo() || resource.data.requested_by_email == myEmail());
+
+      allow list: if isVerifiedUser()
+        && (isAdminOrCeo() || resource.data.requested_by_email == myEmail());
+
+      allow create: if isValidId(requestId)
+        && isValidPhoneRequest(incoming())
+        && incoming().status == 'PENDING'
+        && incoming().created_at == request.time
+        && isActiveTeamMember()
+        && incoming().requested_by_uid == request.auth.uid
+        && incoming().requested_by_email == myEmail()
+        && incoming().requested_by_email_key == myEmailKey()
+        && exists(/databases/$(database)/documents/units/$(incoming().unit_id));
+
+      // Terminal State Locking + Atomicity Guarantee on APPROVED transition
+      allow update: if isValidId(requestId)
+        && isValidPhoneRequest(incoming())
+        && existing().status == 'PENDING'
+        && incoming().status in ['APPROVED', 'REJECTED']
+        && incoming().requested_by_uid == existing().requested_by_uid
+        && incoming().requested_by_email == existing().requested_by_email
+        && incoming().requested_by_email_key == existing().requested_by_email_key
+        && incoming().unit_id == existing().unit_id
+        && incoming().created_at == existing().created_at
+        && incoming().decided_at == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'decided_by_name', 'decided_at'])
+        && isAdminOrCeo()
+        && (
+          incoming().status == 'REJECTED' ||
+          existsAfter(/databases/$(database)/documents/unit_unlocks/$(existing().unit_id + '__' + existing().requested_by_email_key))
+        );
+
+      allow delete: if isValidId(requestId) && isAdminOrCeo();
+    }
+
+    // -------------------------------------------------------------------------
+    // 4. Admin-Approved Unit Unlock Grants (/unit_unlocks/{unlockId})
+    // -------------------------------------------------------------------------
+    match /unit_unlocks/{unlockId} {
+      allow get: if isValidId(unlockId)
+        && isVerifiedUser()
+        && (isAdminOrCeo() || resource.data.sales_email == myEmail());
+
+      allow list: if isVerifiedUser()
+        && (isAdminOrCeo() || resource.data.sales_email == myEmail());
+
+      allow create: if isValidId(unlockId)
+        && isValidUnitUnlock(incoming())
+        && unlockId == incoming().unit_id + '__' + incoming().sales_email_key
+        && incoming().approved_at == request.time
+        && isAdminOrCeo()
+        && exists(/databases/$(database)/documents/units/$(incoming().unit_id));
+
+      allow update: if false;
+      allow delete: if isValidId(unlockId) && isAdminOrCeo();
+    }
+
+    // -------------------------------------------------------------------------
+    // 5. Distributed Leads & Clients (/leads/{leadId})
+    //    Sales directly access client phones for leads assigned to them.
+    // -------------------------------------------------------------------------
+    match /leads/{leadId} {
+      allow get: if isValidId(leadId)
+        && isVerifiedUser()
+        && (isAdminOrCeo() || resource.data.assigned_sales_email == myEmail());
+
+      allow list: if isVerifiedUser()
+        && (isAdminOrCeo() || resource.data.assigned_sales_email == myEmail());
+
+      allow create: if isValidId(leadId)
+        && isValidLead(incoming())
+        && incoming().created_at == request.time
+        && incoming().updated_at == request.time
+        && isActiveTeamMember()
+        && (isAdminOrCeo() || incoming().assigned_sales_email == myEmail());
+
+      allow update: if isValidId(leadId)
+        && isValidLead(incoming())
+        && incoming().created_at == existing().created_at
+        && incoming().ref_code == existing().ref_code
+        && incoming().updated_at == request.time
+        && isVerifiedUser()
+        && (
+          (isAdminOrCeo() && incoming().diff(existing()).affectedKeys().hasOnly([
+            'client_name', 'client_phone', 'interest_district', 'budget_egp',
+            'status', 'assigned_sales_email', 'assigned_sales_name', 'notes', 'updated_at'
+          ])) ||
+          (existing().assigned_sales_email == myEmail()
+            && incoming().assigned_sales_email == existing().assigned_sales_email
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'notes', 'updated_at']))
+        );
+
+      allow delete: if isValidId(leadId) && isAdminOrCeo();
+    }
+
+    // -------------------------------------------------------------------------
+    // 6. Sales Code Range Allocations (/sales_allocations/{allocId})
+    // -------------------------------------------------------------------------
+    match /sales_allocations/{allocId} {
+      allow get: if isValidId(allocId) && isActiveTeamMember();
+      allow list: if isActiveTeamMember() && resource.data.is_active_range == true;
+
+      allow create: if isValidId(allocId)
+        && isValidSalesAllocation(incoming())
+        && incoming().updated_at == request.time
+        && isAdminOrCeo();
+
+      allow update: if isValidId(allocId)
+        && isValidSalesAllocation(incoming())
+        && incoming().updated_at == request.time
+        && isAdminOrCeo()
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'sales_name', 'report_label', 'range_start', 'range_end', 'used_slots',
+          'connection_status', 'responder_form_url', 'assigned_email', 'updated_at'
+        ]);
+
+      allow delete: if isValidId(allocId) && isAdminOrCeo();
+    }
+
+    // -------------------------------------------------------------------------
+    // 7. Sales Data Registration Forms (/sales_forms/{formId})
+    // -------------------------------------------------------------------------
+    match /sales_forms/{formId} {
+      allow get: if isValidId(formId)
+        && isActiveTeamMember()
+        && (isAdminOrCeo() || resource.data.assigned_user_email == 'ALL' || resource.data.assigned_user_email == myEmail());
+
+      allow list: if isActiveTeamMember()
+        && (isAdminOrCeo() || resource.data.assigned_user_email == 'ALL' || resource.data.assigned_user_email == myEmail());
+
+      allow create: if isValidId(formId)
+        && isValidSalesForm(incoming())
+        && incoming().created_at == request.time
+        && incoming().updated_at == request.time
+        && isAdminOrCeo();
+
+      allow update: if isValidId(formId)
+        && isValidSalesForm(incoming())
+        && incoming().created_at == existing().created_at
+        && incoming().updated_at == request.time
+        && isAdminOrCeo()
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'description', 'mode', 'form_url',
+          'assigned_user_email', 'assigned_user_name', 'updated_at'
+        ]);
+
+      allow delete: if isValidId(formId) && isAdminOrCeo();
+    }
+
+    // -------------------------------------------------------------------------
+    // 8. Monthly Master Data Center Dashboards (/monthly_dashboards/{periodKey})
+    // -------------------------------------------------------------------------
+    match /monthly_dashboards/{periodKey} {
+      allow get: if isValidId(periodKey) && isAdminOrCeo();
+      allow list: if isAdminOrCeo() && resource.data.year >= 2020;
+
+      allow create: if isValidId(periodKey)
+        && isValidMonthlyDashboard(incoming())
+        && incoming().updated_at == request.time
+        && isAdminOrCeo();
+
+      allow update: if isValidId(periodKey)
+        && isValidMonthlyDashboard(incoming())
+        && incoming().month == existing().month
+        && incoming().year == existing().year
+        && incoming().updated_at == request.time
+        && isAdminOrCeo()
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'leads_per_sales', 'sqc_report', 'updated_at'
+        ]);
+
+      allow delete: if isValidId(periodKey) && isAdminOrCeo();
+    }
+
+    // -------------------------------------------------------------------------
+    // 9. App Initialization & Saved Sheet Metadata (/app_meta/{metaId})
+    // -------------------------------------------------------------------------
+    match /app_meta/{metaId} {
+      allow get: if isValidId(metaId) && isActiveTeamMember();
+      allow list: if false;
+
+      allow create: if isValidId(metaId)
+        && isValidAppMeta(incoming())
+        && incoming().updated_at == request.time
+        && isAdminOrCeo();
+
+      allow update: if isValidId(metaId)
+        && isValidAppMeta(incoming())
+        && incoming().updated_at == request.time
+        && isAdminOrCeo()
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'initialized', 'master_mother_sheet_url', 'master_dashboard_sheet_url', 'updated_at'
+        ]);
+
+      allow delete: if false;
+    }
+  }
+}

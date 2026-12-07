@@ -1,0 +1,6 @@
+{
+  "name": "Top Deal Hub — توب ديل للاستثمار العقاري",
+  "description": "منصة إدارة العقارات والمبيعات التنفيذية لشركة توب ديل للاستثمار العقاري في مدينة الشروق",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
