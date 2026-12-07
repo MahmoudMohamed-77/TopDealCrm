@@ -607,3 +607,377 @@ export function computeAdminAnalysis(
     withdrawalDetailed,
   };
 }
+
+// ============================================================================
+// Analysis Control — Sheet-Tab Level Duplicates & Data Errors Audit Engine
+// Mirrors Admin Master Mother Database sheet tabs strictly for CEO & Admin
+// ============================================================================
+
+export type MasterSheetTabId =
+  | 'analysis_control'
+  | 'ahyaa_finished_front'
+  | 'manateq_finished_front'
+  | 'manateq_half_front'
+  | 'ahyaa_half_front'
+  | 'villa_finished'
+  | 'compounds_finished'
+  | 'compounds_duplex_finished'
+  | 'compounds_half'
+  | 'compounds_duplex_half'
+  | 'other_back_tabs';
+
+export interface MasterSheetTabDef {
+  id: MasterSheetTabId;
+  label: string;
+  shortLabel: string;
+  isControl?: boolean;
+}
+
+export const MASTER_SHEET_TABS: MasterSheetTabDef[] = [
+  { id: 'analysis_control', label: 'Analysis Control', shortLabel: 'Analysis Control', isControl: true },
+  { id: 'ahyaa_finished_front', label: 'احياء - متشطب - امامي', shortLabel: 'احياء - متشطب - امامي' },
+  { id: 'manateq_finished_front', label: 'مناطق - متشطب - امامي', shortLabel: 'مناطق - متشطب - امامي' },
+  { id: 'manateq_half_front', label: 'مناطق - نصف تشطيب - امامي', shortLabel: 'مناطق - نصف تشطيب - امامي' },
+  { id: 'ahyaa_half_front', label: 'احياء - نصف تشطيب - امامي', shortLabel: 'احياء - نصف تشطيب - امامي' },
+  { id: 'villa_finished', label: 'فيلا متشطب', shortLabel: 'فيلا متشطب' },
+  { id: 'compounds_finished', label: 'كمبوندات - متشطب', shortLabel: 'كمبوندات - متشطب' },
+  { id: 'compounds_duplex_finished', label: 'كمبوند - دوبليكس - متشطب', shortLabel: 'كمبوند - دوبليكس - متشطب' },
+  { id: 'compounds_half', label: 'كمبوندات - نصف تشطيب', shortLabel: 'كمبوندات - نصف تشطيب' },
+  { id: 'compounds_duplex_half', label: 'كمبوند - دوبليكس - نصف تشطيب', shortLabel: 'كمبوند - دوبليكس - نصف تشطيب' },
+  { id: 'other_back_tabs', label: 'خلفي / إسكان / أخرى', shortLabel: 'خلفي / أخرى' },
+];
+
+export interface UnitAuditItem {
+  unit: PropertyUnit;
+  sheetTabId: MasterSheetTabId;
+  sheetTabLabel: string;
+  isDuplicate: boolean;
+  duplicateReasons: string[];
+  duplicateLinkedUnits: PropertyUnit[];
+  hasErrors: boolean;
+  errorSeverity: 'عالي' | 'متوسط' | 'سليم';
+  errors: string[];
+  hasAnyIssue: boolean;
+  statusTag: 'دوبلكيت + خطأ' | 'دوبلكيت' | 'خطأ بيانات' | 'سليم';
+}
+
+export interface SheetTabAuditStats {
+  total: number;
+  duplicates: number;
+  errors: number;
+  issues: number;
+  clean: number;
+}
+
+export interface SheetAuditReport {
+  availableSalesNames: string[];
+  items: UnitAuditItem[];
+  duplicateGroups: DuplicateRow[];
+  tabStats: Record<MasterSheetTabId, SheetTabAuditStats>;
+  totals: SheetTabAuditStats;
+}
+
+export function classifyUnitSheetTab(unit: PropertyUnit): MasterSheetTabId {
+  const typeLower = (unit.unit_type || '').toLowerCase();
+  const codeUpper = (unit.code || '').toUpperCase();
+  const notesLower = (unit.private_admin_notes || '').toLowerCase();
+
+  // Respect explicit imported sheet tab hints when present
+  if (notesLower.includes('كمبوند') && (notesLower.includes('دوبليكس') || notesLower.includes('دوبلكس'))) {
+    return unit.finishing === 'نصف تشطيب' ? 'compounds_duplex_half' : 'compounds_duplex_finished';
+  }
+  if (notesLower.includes('فيلا')) {
+    return 'villa_finished';
+  }
+
+  const isVilla = typeLower.includes('فيلا') || codeUpper.startsWith('V');
+  const isDuplex =
+    typeLower.includes('دوبلكس') ||
+    typeLower.includes('دوبليكس') ||
+    codeUpper.startsWith('DK') ||
+    codeUpper.startsWith('FDK') ||
+    codeUpper.startsWith('D');
+
+  if (isVilla) {
+    return 'villa_finished';
+  }
+
+  if (unit.location_category === 'كمبوند') {
+    if (isDuplex) {
+      return unit.finishing === 'نصف تشطيب' ? 'compounds_duplex_half' : 'compounds_duplex_finished';
+    }
+    return unit.finishing === 'نصف تشطيب' ? 'compounds_half' : 'compounds_finished';
+  }
+
+  if (unit.location_category === 'أحياء' && unit.orientation === 'أمامي') {
+    return unit.finishing === 'نصف تشطيب' ? 'ahyaa_half_front' : 'ahyaa_finished_front';
+  }
+
+  if (unit.location_category === 'مناطق' && unit.orientation === 'أمامي') {
+    return unit.finishing === 'نصف تشطيب' ? 'manateq_half_front' : 'manateq_finished_front';
+  }
+
+  return 'other_back_tabs';
+}
+
+export function computeSheetAuditReport(
+  allUnits: PropertyUnit[],
+  allocations: SalesRangeAllocation[],
+  selectedSalesFilter: string
+): SheetAuditReport {
+  const salesNameSet = new Set<string>();
+  for (const u of allUnits) {
+    if (u.assigned_sales_name) salesNameSet.add(u.assigned_sales_name);
+  }
+  for (const a of allocations) {
+    if (a.sales_name) salesNameSet.add(a.sales_name);
+  }
+  const availableSalesNames = Array.from(salesNameSet).sort((a, b) => a.localeCompare(b));
+
+  // Build global duplicate maps across ALL units so cross-sales duplicates are always caught even when filtered!
+  const codeMap = new Map<string, PropertyUnit[]>();
+  const phoneMap = new Map<string, PropertyUnit[]>();
+  const specMap = new Map<string, PropertyUnit[]>();
+
+  for (const u of allUnits) {
+    const cleanCode = (u.code || '').trim().toUpperCase();
+    if (cleanCode) {
+      const arr = codeMap.get(cleanCode) || [];
+      arr.push(u);
+      codeMap.set(cleanCode, arr);
+    }
+
+    const phone = normalizePhone(u.owner_phone);
+    if (phone.length >= 8) {
+      const arr = phoneMap.get(phone) || [];
+      arr.push(u);
+      phoneMap.set(phone, arr);
+    }
+
+    if (u.area_sqm > 0 && u.price_egp > 0) {
+      const specKey = `${u.district.trim().toLowerCase()}|${u.area_sqm}|${u.floor.trim().toLowerCase()}|${u.price_egp}`;
+      const arr = specMap.get(specKey) || [];
+      arr.push(u);
+      specMap.set(specKey, arr);
+    }
+  }
+
+  const filterKey = selectedSalesFilter.trim().toLowerCase();
+  const visibleUnits =
+    filterKey && filterKey !== 'all'
+      ? allUnits.filter((u) => u.assigned_sales_name.toLowerCase() === filterKey)
+      : allUnits;
+
+  const tabLabelById = new Map<MasterSheetTabId, string>(
+    MASTER_SHEET_TABS.map((t) => [t.id, t.label])
+  );
+
+  const tabStats = {} as Record<MasterSheetTabId, SheetTabAuditStats>;
+  for (const t of MASTER_SHEET_TABS) {
+    tabStats[t.id] = { total: 0, duplicates: 0, errors: 0, issues: 0, clean: 0 };
+  }
+
+  const items: UnitAuditItem[] = [];
+
+  for (const u of visibleUnits) {
+    const sheetTabId = classifyUnitSheetTab(u);
+    const sheetTabLabel = tabLabelById.get(sheetTabId) || 'أخرى';
+
+    // Duplicate detection
+    const duplicateReasons: string[] = [];
+    const linkedMap = new Map<number, PropertyUnit>();
+
+    const cleanCode = (u.code || '').trim().toUpperCase();
+    const sameCode = cleanCode ? (codeMap.get(cleanCode) || []).filter((x) => x.id !== u.id) : [];
+    if (sameCode.length > 0) {
+      duplicateReasons.push(`تكرار كود الوحدة (${u.code})`);
+      for (const x of sameCode) linkedMap.set(x.id, x);
+    }
+
+    const phone = normalizePhone(u.owner_phone);
+    const samePhone = phone.length >= 8 ? (phoneMap.get(phone) || []).filter((x) => x.id !== u.id) : [];
+    if (samePhone.length > 0) {
+      const otherAgents = Array.from(
+        new Set(samePhone.map((x) => x.assigned_sales_name).filter((n) => n !== u.assigned_sales_name))
+      );
+      duplicateReasons.push(
+        otherAgents.length > 0
+          ? `تكرار رقم المالك مع سيلز آخر (${otherAgents.join('، ')})`
+          : `تكرار رقم المالك على ${samePhone.length + 1} وحدات`
+      );
+      for (const x of samePhone) linkedMap.set(x.id, x);
+    }
+
+    if (u.area_sqm > 0 && u.price_egp > 0) {
+      const specKey = `${u.district.trim().toLowerCase()}|${u.area_sqm}|${u.floor.trim().toLowerCase()}|${u.price_egp}`;
+      const sameSpec = (specMap.get(specKey) || []).filter((x) => x.id !== u.id);
+      if (sameSpec.length > 0) {
+        duplicateReasons.push('تطابق كامل في المنطقة والمساحة والدور والسعر');
+        for (const x of sameSpec) linkedMap.set(x.id, x);
+      }
+    }
+
+    // Data error detection
+    const errors: string[] = [];
+    if (!phone) {
+      errors.push('رقم المالك مفقود');
+    } else if (!isValidEgyptPhone(phone)) {
+      errors.push(`رقم المالك غير مكتمل أو خاطئ (${u.owner_phone})`);
+    }
+    if (!u.owner_name || u.owner_name.includes('غير مسجل') || u.owner_name.trim().length < 3) {
+      errors.push('اسم المالك غير واضح أو مفقود');
+    }
+    if (u.price_egp <= 0) {
+      errors.push('السعر يساوي صفر أو غير محدد');
+    } else if (u.area_sqm > 0 && u.price_egp / u.area_sqm < 4000) {
+      errors.push('سعر المتر غير منطقي (< 4,000 ج.م) — راجع الأصفار');
+    }
+    if (u.area_sqm < 35) {
+      errors.push('المساحة غير منطقية (< 35 م²)');
+    }
+    if (!u.code || u.code.trim().length < 3 || !/\d/.test(u.code)) {
+      errors.push('كود الوحدة غير مطابق لنظام التكويد');
+    } else {
+      // Check sales code range match when the agent has an assigned allocation
+      const alloc = allocations.find(
+        (a) => a.sales_name.toLowerCase() === (u.assigned_sales_name || '').toLowerCase()
+      );
+      const seqMatch = u.code.match(/(\d{3,4})$/);
+      if (alloc && seqMatch) {
+        const seq = Number(seqMatch[1]) % 1000;
+        if (seq > 0 && (seq < alloc.range_start || seq > alloc.range_end)) {
+          errors.push(
+            `الرقم التسلسلي (${seq}) خارج نطاق ${alloc.sales_name} (${alloc.range_start}–${alloc.range_end})`
+          );
+        }
+      }
+    }
+    if (!u.district || u.district.trim() === 'مدينة الشروق') {
+      errors.push('لم يتم تحديد الحي أو الكمبوند بدقة');
+    }
+    if (!u.floor || !u.floor.trim()) {
+      errors.push('الدور غير محدد');
+    }
+    if (!hasRealPhotos(u)) {
+      errors.push('صور الوحدة ناقصة');
+    }
+
+    const isDuplicate = duplicateReasons.length > 0;
+    const hasErrors = errors.length > 0;
+    const hasAnyIssue = isDuplicate || hasErrors;
+    const isHighError = !phone || !isValidEgyptPhone(phone) || u.price_egp <= 0 || sameCode.length > 0;
+    const errorSeverity: 'عالي' | 'متوسط' | 'سليم' = hasErrors
+      ? isHighError
+        ? 'عالي'
+        : 'متوسط'
+      : 'سليم';
+
+    const statusTag: UnitAuditItem['statusTag'] =
+      isDuplicate && hasErrors
+        ? 'دوبلكيت + خطأ'
+        : isDuplicate
+          ? 'دوبلكيت'
+          : hasErrors
+            ? 'خطأ بيانات'
+            : 'سليم';
+
+    items.push({
+      unit: u,
+      sheetTabId,
+      sheetTabLabel,
+      isDuplicate,
+      duplicateReasons,
+      duplicateLinkedUnits: Array.from(linkedMap.values()),
+      hasErrors,
+      errorSeverity,
+      errors,
+      hasAnyIssue,
+      statusTag,
+    });
+
+    // Update per-tab & overall Analysis Control counters
+    for (const targetKey of ['analysis_control', sheetTabId] as MasterSheetTabId[]) {
+      tabStats[targetKey].total++;
+      if (isDuplicate) tabStats[targetKey].duplicates++;
+      if (hasErrors) tabStats[targetKey].errors++;
+      if (hasAnyIssue) tabStats[targetKey].issues++;
+      else tabStats[targetKey].clean++;
+    }
+  }
+
+  // Sort issues first (دوبلكيت + خطأ -> دوبلكيت -> خطأ بيانات -> سليم)
+  const tagRank: Record<UnitAuditItem['statusTag'], number> = {
+    'دوبلكيت + خطأ': 0,
+    دوبلكيت: 1,
+    'خطأ بيانات': 2,
+    سليم: 3,
+  };
+  items.sort((a, b) => tagRank[a.statusTag] - tagRank[b.statusTag] || b.errors.length - a.errors.length);
+
+  // Build grouped duplicates list (including duplicate code groups)
+  const duplicateGroups: DuplicateRow[] = [];
+  const seenGroup = new Set<string>();
+  const visibleIds = new Set(visibleUnits.map((u) => u.id));
+
+  for (const [code, list] of codeMap.entries()) {
+    if (list.length < 2 || !list.some((u) => visibleIds.has(u.id))) continue;
+    const key = `code_${code}`;
+    seenGroup.add(list.map((u) => u.id).sort().join(','));
+    duplicateGroups.push({
+      groupKey: key,
+      matchReason: `تكرار كود الوحدة (${code})`,
+      ownerPhone: normalizePhone(list[0]?.owner_phone) || '—',
+      ownerName: list.find((u) => u.owner_name)?.owner_name || 'غير مسجل',
+      unitCount: list.length,
+      codes: list.map((u) => u.code),
+      districts: Array.from(new Set(list.map((u) => u.district))),
+      salesAgents: Array.from(new Set(list.map((u) => u.assigned_sales_name))),
+      units: list,
+    });
+  }
+
+  for (const [phone, list] of phoneMap.entries()) {
+    if (list.length < 2 || !list.some((u) => visibleIds.has(u.id))) continue;
+    const setId = list.map((u) => u.id).sort().join(',');
+    if (seenGroup.has(setId)) continue;
+    seenGroup.add(setId);
+    duplicateGroups.push({
+      groupKey: `phone_${phone}`,
+      matchReason: 'تكرار رقم المالك',
+      ownerPhone: phone,
+      ownerName: list.find((u) => u.owner_name)?.owner_name || 'غير مسجل',
+      unitCount: list.length,
+      codes: list.map((u) => u.code),
+      districts: Array.from(new Set(list.map((u) => u.district))),
+      salesAgents: Array.from(new Set(list.map((u) => u.assigned_sales_name))),
+      units: list,
+    });
+  }
+
+  for (const [specKey, list] of specMap.entries()) {
+    if (list.length < 2 || !list.some((u) => visibleIds.has(u.id))) continue;
+    const setId = list.map((u) => u.id).sort().join(',');
+    if (seenGroup.has(setId)) continue;
+    seenGroup.add(setId);
+    duplicateGroups.push({
+      groupKey: `spec_${specKey}`,
+      matchReason: 'تطابق المنطقة والمساحة والدور والسعر',
+      ownerPhone: normalizePhone(list[0]?.owner_phone) || '—',
+      ownerName: list[0]?.owner_name || 'غير مسجل',
+      unitCount: list.length,
+      codes: list.map((u) => u.code),
+      districts: Array.from(new Set(list.map((u) => u.district))),
+      salesAgents: Array.from(new Set(list.map((u) => u.assigned_sales_name))),
+      units: list,
+    });
+  }
+
+  return {
+    availableSalesNames,
+    items,
+    duplicateGroups,
+    tabStats,
+    totals: tabStats.analysis_control,
+  };
+}
+

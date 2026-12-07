@@ -107,9 +107,12 @@ export function PermissionsTab({
     return roleChanged || pagesChanged;
   };
 
+  const isAdminOnlyPage = (pageKey: PageKey) =>
+    pageKey === 'admin_analysis' || pageKey === 'admin_audit';
+
   const toggleUserPage = (u: DemoUserProfile, pageKey: PageKey) => {
     if (isPrimaryCeo(u) && pageKey === 'permissions') return;
-    if (pageKey === 'admin_analysis' && getEffectiveRole(u) === 'SALES') return;
+    if (isAdminOnlyPage(pageKey) && getEffectiveRole(u) === 'SALES') return;
     const current = getEffectivePages(u);
     const exists = current.includes(pageKey);
     const next = exists ? current.filter((p) => p !== pageKey) : [...current, pageKey];
@@ -130,7 +133,7 @@ export function PermissionsTab({
       const nextRole = getEffectiveRole(u);
       const nextPages =
         nextRole === 'SALES'
-          ? getEffectivePages(u).filter((p) => p !== 'admin_analysis')
+          ? getEffectivePages(u).filter((p) => !isAdminOnlyPage(p))
           : getEffectivePages(u);
       await onUpdateUser(u.id, {
         role: nextRole,
@@ -172,7 +175,7 @@ export function PermissionsTab({
         role: newRole,
         title_ar: newTitle.trim(),
         allowed_pages:
-          newRole === 'SALES' ? newPages.filter((p) => p !== 'admin_analysis') : newPages,
+          newRole === 'SALES' ? newPages.filter((p) => !isAdminOnlyPage(p)) : newPages,
         responder_form_url: newResponderUrl.trim() || undefined,
       });
       setNewName('');
@@ -365,7 +368,7 @@ export function PermissionsTab({
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
                     {ALL_PAGE_DEFINITIONS.map((page) => {
                       const isAdminOnlyForSales =
-                        page.key === 'admin_analysis' && effRole === 'SALES';
+                        isAdminOnlyPage(page.key) && effRole === 'SALES';
                       const checked = effPages.includes(page.key) && !isAdminOnlyForSales;
                       const isLockedPage =
                         lockedForNonCeo ||
@@ -614,7 +617,7 @@ export function PermissionsTab({
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   {ALL_PAGE_DEFINITIONS.map((page) => {
                     const isAdminOnlyForSales =
-                      page.key === 'admin_analysis' && newRole === 'SALES';
+                      isAdminOnlyPage(page.key) && newRole === 'SALES';
                     const checked = newPages.includes(page.key) && !isAdminOnlyForSales;
                     return (
                       <button

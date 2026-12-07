@@ -355,8 +355,9 @@ export async function readMasterMotherDatabaseSheet(
     }
   }
 
-  // 2. Parse real property units across inventory tabs (deduplicated by code, max 120 units per sync for quota efficiency)
-  const unitsByCode = new Map<string, SeedUnitItem>();
+  // 2. Parse real property units across inventory tabs (preserve duplicate codes with unique doc_ids so Admin Audit catches them; max 120 units per sync)
+  const units: SeedUnitItem[] = [];
+  const codeSeenCount = new Map<string, number>();
   let nextId = 100;
 
   for (const tab of workbook.tabs) {
@@ -366,16 +367,20 @@ export async function readMasterMotherDatabaseSheet(
     }
     const parsed = parseUnitsFromTab(tab, nextId, allocations);
     for (const u of parsed) {
+      if (units.length >= 120) break;
       const key = u.code.toUpperCase();
-      if (!unitsByCode.has(key) && unitsByCode.size < 120) {
-        unitsByCode.set(key, u);
-        nextId++;
-      }
+      const count = (codeSeenCount.get(key) || 0) + 1;
+      codeSeenCount.set(key, count);
+      const docId = count > 1 ? `${u.doc_id}_dup${count}` : u.doc_id;
+      units.push({
+        ...u,
+        doc_id: docId,
+        id: nextId++,
+      });
     }
   }
 
   // Update used_slots counts from imported units
-  const units = Array.from(unitsByCode.values());
   for (const alloc of allocations) {
     const matchedCount = units.filter((u) => u.assigned_sales_name === alloc.sales_name).length;
     if (matchedCount > 0) {

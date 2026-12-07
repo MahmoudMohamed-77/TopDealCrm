@@ -18,6 +18,7 @@ import {
   Moon,
   PlusCircle,
   Search,
+  ShieldAlert,
   ShieldCheck,
   Star,
   Sun,
@@ -27,6 +28,7 @@ import {
   X,
 } from 'lucide-react';
 import { AdminAnalysisTab } from './components/AdminAnalysisTab';
+import { AdminAuditTab } from './components/AdminAuditTab';
 import { DashboardTab } from './components/DashboardTab';
 import { BuyerRequestModal, SellerUnitModal } from './components/IntakeModals';
 import { LeadsTab } from './components/LeadsTab';
@@ -95,6 +97,7 @@ import type {
   UnitStatus,
   UserRole,
 } from './types';
+import { computeSheetAuditReport } from './utils/adminAnalysisEngine';
 
 interface ToastItem {
   id: number;
@@ -223,21 +226,15 @@ export default function App() {
     realUser && effectiveUser && realUser.role === 'CEO' && effectiveUser.id !== realUser.id
   );
 
-  // Keep activeTab strictly within effectiveUser.allowed_pages (and block admin_analysis for SALES)
+  // Keep activeTab strictly within effectiveUser.allowed_pages (and block admin-only tabs for SALES)
   useEffect(() => {
     if (!effectiveUser) return;
-    const isAdminOnlyBlocked =
-      activeTab === 'admin_analysis' &&
-      effectiveUser.role !== 'CEO' &&
-      effectiveUser.role !== 'ADMIN';
+    const isAdminOnlyTab = (p: PageKey) => p === 'admin_analysis' || p === 'admin_audit';
+    const isExec = effectiveUser.role === 'CEO' || effectiveUser.role === 'ADMIN';
+    const isAdminOnlyBlocked = isAdminOnlyTab(activeTab) && !isExec;
     if (isAdminOnlyBlocked || !effectiveUser.allowed_pages.includes(activeTab)) {
       const firstAllowed =
-        effectiveUser.allowed_pages.find(
-          (p) =>
-            p !== 'admin_analysis' ||
-            effectiveUser.role === 'CEO' ||
-            effectiveUser.role === 'ADMIN'
-        ) || 'featured';
+        effectiveUser.allowed_pages.find((p) => !isAdminOnlyTab(p) || isExec) || 'featured';
       setActiveTab(firstAllowed);
     }
   }, [effectiveUser, activeTab]);
@@ -248,19 +245,19 @@ export default function App() {
       if (!silent) setLoading(true);
       try {
         const pages = effectiveUser.allowed_pages;
-        const canAdminAnalysis =
-          (effectiveUser.role === 'CEO' || effectiveUser.role === 'ADMIN') &&
-          pages.includes('admin_analysis');
+        const isExec = effectiveUser.role === 'CEO' || effectiveUser.role === 'ADMIN';
+        const canAdminTools =
+          isExec && (pages.includes('admin_analysis') || pages.includes('admin_audit'));
         const canUnits =
-          canAdminAnalysis ||
+          canAdminTools ||
           pages.includes('dashboard') ||
           pages.includes('featured') ||
           pages.includes('finished') ||
           pages.includes('half_finished');
-        const canLeads = canAdminAnalysis || pages.includes('leads') || pages.includes('dashboard');
+        const canLeads = canAdminTools || pages.includes('leads') || pages.includes('dashboard');
         const canPhone = pages.includes('phone_requests') || pages.includes('dashboard');
         const canMaster =
-          canAdminAnalysis ||
+          canAdminTools ||
           pages.includes('master_db') ||
           pages.includes('featured') ||
           pages.includes('finished') ||
@@ -409,6 +406,13 @@ export default function App() {
     [units]
   );
 
+  const adminAuditIssueCount = useMemo(() => {
+    if (!effectiveUser || (effectiveUser.role !== 'CEO' && effectiveUser.role !== 'ADMIN')) {
+      return 0;
+    }
+    return computeSheetAuditReport(units, masterDb?.allocations ?? [], 'ALL').totals.issues;
+  }, [effectiveUser, units, masterDb?.allocations]);
+
   const navItems = useMemo(() => {
     if (!effectiveUser) return [];
     const allowed = new Set(effectiveUser.allowed_pages);
@@ -423,6 +427,12 @@ export default function App() {
       { id: 'dashboard', label: 'لوحة المتابعة', icon: LayoutDashboard },
       ...(isExec
         ? [
+            {
+              id: 'admin_audit' as PageKey,
+              label: 'الدوبلكيت والأخطاء',
+              icon: ShieldAlert,
+              badge: adminAuditIssueCount,
+            },
             {
               id: 'admin_analysis' as PageKey,
               label: 'التحليلات الإدارية',
@@ -455,10 +465,13 @@ export default function App() {
     ];
 
     return all.filter(
-      (item) => allowed.has(item.id) && (item.id !== 'admin_analysis' || isExec)
+      (item) =>
+        allowed.has(item.id) &&
+        ((item.id !== 'admin_analysis' && item.id !== 'admin_audit') || isExec)
     );
   }, [
     effectiveUser,
+    adminAuditIssueCount,
     featuredUnits.length,
     finishedUnits.length,
     halfFinishedUnits.length,
@@ -828,7 +841,8 @@ export default function App() {
         {navItems.map((item) => {
           const Icon = item.icon;
           const isActive = activeTab === item.id;
-          const isAlertBadge = item.id === 'phone_requests' && (item.badge ?? 0) > 0;
+          const isAlertBadge =
+            (item.id === 'phone_requests' || item.id === 'admin_audit') && (item.badge ?? 0) > 0;
           return (
             <button
               key={item.id}
@@ -1117,6 +1131,23 @@ export default function App() {
               }
             />
           )}
+
+          {activeTab === 'admin_audit' &&
+            (effectiveUser.role === 'CEO' || effectiveUser.role === 'ADMIN') &&
+            effectiveUser.allowed_pages.includes('admin_audit') && (
+              <AdminAuditTab
+                units={units}
+                allocations={masterDb?.allocations ?? []}
+                loading={loading}
+                onSelectUnit={(u) => setSelectedUnitId(u.id)}
+                onOpenIndexAnalysis={
+                  effectiveUser.allowed_pages.includes('admin_analysis')
+                    ? () => setActiveTab('admin_analysis')
+                    : undefined
+                }
+                onToast={pushToast}
+              />
+            )}
 
           {activeTab === 'admin_analysis' &&
             (effectiveUser.role === 'CEO' || effectiveUser.role === 'ADMIN') &&

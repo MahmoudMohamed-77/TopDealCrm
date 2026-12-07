@@ -88,12 +88,12 @@ service cloud.firestore {
         && data.title_ar is string && data.title_ar.size() <= 140
         && data.allowed_pages is list
         && data.allowed_pages.size() >= 1
-        && data.allowed_pages.size() <= 9
+        && data.allowed_pages.size() <= 10
         && data.allowed_pages.hasOnly([
-          'dashboard', 'admin_analysis', 'featured', 'finished', 'half_finished',
+          'dashboard', 'admin_audit', 'admin_analysis', 'featured', 'finished', 'half_finished',
           'leads', 'phone_requests', 'master_db', 'permissions'
         ])
-        && (data.role in ['CEO', 'ADMIN'] || !('admin_analysis' in data.allowed_pages))
+        && (data.role in ['CEO', 'ADMIN'] || (!('admin_analysis' in data.allowed_pages) && !('admin_audit' in data.allowed_pages)))
         && data.is_active is bool
         && (!('range_start' in data) || (data.range_start is number && data.range_start >= 0 && data.range_start <= 100000))
         && (!('range_end' in data) || (data.range_end is number && data.range_end >= 0 && data.range_end <= 100000))
