@@ -26,7 +26,10 @@ const sheetsProvider = new GoogleAuthProvider();
 for (const scope of SCOPES) {
   sheetsProvider.addScope(scope);
 }
-sheetsProvider.setCustomParameters({ prompt: 'select_account' });
+sheetsProvider.setCustomParameters({
+  prompt: 'consent select_account',
+  include_granted_scopes: 'true',
+});
 
 let isSigningIn = false;
 // Access token is cached strictly in memory (never localStorage or sessionStorage).

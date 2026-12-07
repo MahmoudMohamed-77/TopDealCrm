@@ -185,6 +185,16 @@ export interface UnitUtilities {
   garage: boolean;
 }
 
+export interface DriveMediaItem {
+  id: string;
+  name: string;
+  kind: 'image' | 'video';
+  url: string;
+  thumbnailUrl: string;
+  previewUrl: string;
+  webViewLink?: string;
+}
+
 export interface PropertyUnit {
   id: number;
   code: string;
@@ -217,7 +227,10 @@ export interface PropertyUnit {
   gallery_urls: string[];
   drive_folder_url?: string;
   drive_folder_id?: string;
+  drive_category_path?: string;
   drive_photo_ids?: string[];
+  drive_video_ids?: string[];
+  drive_media?: DriveMediaItem[];
   created_at: string;
 }
 

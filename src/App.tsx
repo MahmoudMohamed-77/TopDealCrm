@@ -102,6 +102,7 @@ import {
 import {
   clearDrivePhotoCaches,
   DEFAULT_DRIVE_PHOTOS_FOLDER_URL,
+  fetchPublicDriveCatalogFromServer,
   normalizeUnitCodeKey,
   scanTopDealDriveCatalog,
 } from './services/googleDrivePhotos';
@@ -248,6 +249,75 @@ export default function App() {
     return () => {
       active = false;
     };
+  }, []);
+
+  const loadPublicDriveCatalog = useCallback(
+    async (folderUrl: string, forceRefresh = false, silent = false) => {
+      const targetUrl = folderUrl.trim() || DEFAULT_DRIVE_PHOTOS_FOLDER_URL;
+      setDriveFolderUrl(targetUrl);
+      setSyncingDrive(true);
+      setDriveSyncStatus('جاري قراءة جميع أقسام مجلد Google Drive (ريسيل)...');
+      try {
+        const res = await fetchPublicDriveCatalogFromServer(targetUrl, forceRefresh);
+        const motherRecordByCode = new Map(
+          (motherSnapshot?.sharedAndFlaggedRecords ?? []).map((r) => [
+            normalizeUnitCodeKey(r.code),
+            r,
+          ])
+        );
+
+        const mapped: UnitWithDocId[] = res.units.map((du) => {
+          const rec = motherRecordByCode.get(normalizeUnitCodeKey(du.code));
+          const resolvedPhone = rec?.ownerPhone || du.owner_phone || null;
+          return {
+            ...du,
+            district: rec?.location || du.district,
+            area_sqm: rec?.areaSqm && rec.areaSqm > 0 ? rec.areaSqm : du.area_sqm,
+            price_egp: rec?.priceEgp && rec.priceEgp > 0 ? rec.priceEgp : du.price_egp,
+            floor: rec?.floor || du.floor,
+            owner_name: rec?.ownerName || du.owner_name,
+            owner_phone: resolvedPhone,
+            assigned_sales_name: rec?.salesName || du.assigned_sales_name,
+            phone_unlocked: Boolean(resolvedPhone),
+            phone_request_status: null,
+          };
+        });
+
+        if (mapped.length > 0) {
+          setDriveSyncedUnits(mapped);
+          setDriveSyncMeta({
+            folderName: res.rootFolderName,
+            totalUnits: mapped.length,
+            totalPhotos: 0,
+            mode: 'PUBLIC_DRIVE',
+            syncedAt: new Date().toISOString(),
+          });
+          if (!silent) {
+            pushToast(
+              `تم تحميل ${mapped.length} وحدة فعلية مباشرةً من Google Drive (${res.rootFolderName})`,
+              'success'
+            );
+          }
+        }
+      } catch (err) {
+        if (!silent) {
+          pushToast(
+            err instanceof Error ? err.message : 'تعذر قراءة مجلد Google Drive',
+            'error'
+          );
+        }
+      } finally {
+        setSyncingDrive(false);
+        setDriveSyncStatus('');
+      }
+    },
+    [motherSnapshot, pushToast]
+  );
+
+  // Auto-load exact real Google Drive units on initial page load (no click required!)
+  useEffect(() => {
+    loadPublicDriveCatalog(DEFAULT_DRIVE_PHOTOS_FOLDER_URL, false, true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const handleUploadMotherCsv = useCallback(
@@ -1787,7 +1857,7 @@ export default function App() {
           {activeTab === 'featured' && effectiveUser.allowed_pages.includes('featured') && (
             <PropertyCatalogTab
               title="الوحدات المميزة في مدينة الشروق"
-              subtitle="أقوى الفرص الحصرية الجاهزة للمعاينة في البروج، سوديك إيست، المعادي فيو، دفينا وأحياء الفيلات"
+              subtitle="أقوى الفرص الحصرية الجاهزة للمعاينة في الكمبوندات المتشطبة والفيلات من مجلد Google Drive"
               units={featuredUnits}
               loading={loading}
               activeRole={effectiveUser.role}
@@ -1797,6 +1867,7 @@ export default function App() {
               syncingDrive={syncingDrive}
               driveSyncStatus={driveSyncStatus}
               driveSyncMeta={driveSyncMeta}
+              onRefreshPublicDrive={(url) => loadPublicDriveCatalog(url, true, false)}
               onSyncGoogleDrive={handleSyncGoogleDriveCatalog}
               onSelectUnit={(u) => setSelectedUnitId(u.id)}
               onOpenSellerModal={() => setSellerModalOpen(true)}
@@ -1806,7 +1877,7 @@ export default function App() {
           {activeTab === 'finished' && effectiveUser.allowed_pages.includes('finished') && (
             <PropertyCatalogTab
               title="وحدات متشطبة — استلام فوري"
-              subtitle="شقق، دوبلكسات، وفيلات بتشطيب ألترا سوبر لوكس جاهزة للسكن في مدينة الشروق"
+              subtitle="جميع الوحدات المتشطبة (أحياء، مناطق، كمبوندات، دوبلكسات، فيلات، إسكان) بالصور والفيديوهات الفعلية من Drive"
               units={finishedUnits}
               loading={loading}
               activeRole={effectiveUser.role}
@@ -1816,6 +1887,7 @@ export default function App() {
               syncingDrive={syncingDrive}
               driveSyncStatus={driveSyncStatus}
               driveSyncMeta={driveSyncMeta}
+              onRefreshPublicDrive={(url) => loadPublicDriveCatalog(url, true, false)}
               onSyncGoogleDrive={handleSyncGoogleDriveCatalog}
               onSelectUnit={(u) => setSelectedUnitId(u.id)}
               onOpenSellerModal={() => setSellerModalOpen(true)}
@@ -1826,7 +1898,7 @@ export default function App() {
             effectiveUser.allowed_pages.includes('half_finished') && (
               <PropertyCatalogTab
                 title="وحدات نصف تشطيب — فرص استثمارية"
-                subtitle="وحدات نصف تشطيب بمساحات عائلية وتسهيلات سداد تنافسية للتشطيب على ذوق العميل"
+                subtitle="جميع وحدات نصف التشطيب (أحياء، مناطق، كمبوندات، دوبلكسات، فيلات، إسكان) بالصور والفيديوهات الفعلية من Drive"
                 units={halfFinishedUnits}
                 loading={loading}
                 activeRole={effectiveUser.role}
@@ -1836,6 +1908,7 @@ export default function App() {
                 syncingDrive={syncingDrive}
                 driveSyncStatus={driveSyncStatus}
                 driveSyncMeta={driveSyncMeta}
+                onRefreshPublicDrive={(url) => loadPublicDriveCatalog(url, true, false)}
                 onSyncGoogleDrive={handleSyncGoogleDriveCatalog}
                 onSelectUnit={(u) => setSelectedUnitId(u.id)}
                 onOpenSellerModal={() => setSellerModalOpen(true)}

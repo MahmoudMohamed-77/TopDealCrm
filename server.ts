@@ -45,6 +45,13 @@ import {
   createInitialMonthlyDashboards,
   type MonthlyDashboardDataset,
 } from './server/dashboardData.ts';
+import {
+  crawlPublicDriveCatalog,
+  DEFAULT_PUBLIC_DRIVE_FOLDER_ID,
+  fetchPublicDriveFolderMedia,
+  fetchPublicDriveMediaBatch,
+  sanitizeDriveFolderId,
+} from './server/drivePublicProxy.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -1317,6 +1324,53 @@ async function startServer() {
     };
 
     res.json(buildDashboardSummary(month, year));
+  });
+
+  // --- Public Google Drive Folder Crawler & Photos/Videos Media Proxy ---
+  app.get('/api/drive/public-catalog', async (req, res) => {
+    try {
+      const requested = String(req.query.folderId || req.query.url || '').trim();
+      const folderId = sanitizeDriveFolderId(requested) || DEFAULT_PUBLIC_DRIVE_FOLDER_ID;
+      const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+      const data = await crawlPublicDriveCatalog(folderId, forceRefresh);
+      res.json(data);
+    } catch (err) {
+      res.status(502).json({
+        error:
+          err instanceof Error
+            ? err.message
+            : 'تعذر قراءة مجلد Google Drive. تأكد من أن المجلد مشترك للقراءة أو سجل الدخول بحساب Google.',
+      });
+    }
+  });
+
+  app.get('/api/drive/public-folder-media/:folderId', async (req, res) => {
+    try {
+      const folderId = sanitizeDriveFolderId(req.params.folderId);
+      if (!folderId) {
+        res.status(400).json({ error: 'معرّف مجلد Google Drive غير صالح.' });
+        return;
+      }
+      const data = await fetchPublicDriveFolderMedia(folderId);
+      res.json(data);
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'تعذر تحميل الصور والفيديوهات من Google Drive.',
+      });
+    }
+  });
+
+  app.post('/api/drive/public-media-batch', async (req, res) => {
+    try {
+      const rawIds = Array.isArray(req.body?.folderIds) ? req.body.folderIds : [];
+      const folderIds = rawIds.map((x: unknown) => String(x || '')).slice(0, 24);
+      const results = await fetchPublicDriveMediaBatch(folderIds);
+      res.json({ results });
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'تعذر تحميل دفعة الوسائط من Google Drive.',
+      });
+    }
   });
 
   // Vite dev middleware or production static assets

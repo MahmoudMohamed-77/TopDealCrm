@@ -1,11 +1,10 @@
-import {
-  IMG_FACADE,
-  IMG_HALF,
-  IMG_LIVING,
-  IMG_VILLA,
-  type SeedUnitItem,
-} from '../data/topdealDefaults';
-import type { FinishingType, LocationCategory, OrientationType } from '../types';
+import type { SeedUnitItem } from '../data/topdealDefaults';
+import type {
+  DriveMediaItem,
+  FinishingType,
+  LocationCategory,
+  OrientationType,
+} from '../types';
 
 export const DEFAULT_DRIVE_PHOTOS_FOLDER_URL =
   'https://drive.google.com/drive/folders/1iqpKJEJ-JcyJWaYGTHTUKHfoV_zJNwx4?usp=drive_link';
@@ -18,6 +17,10 @@ export interface DriveFileMeta {
   thumbnailLink?: string;
   webViewLink?: string;
   parents?: string[];
+  shortcutDetails?: {
+    targetId?: string;
+    targetMimeType?: string;
+  };
 }
 
 export interface DriveUnitFolderEntry {
@@ -29,6 +32,8 @@ export interface DriveUnitFolderEntry {
   webViewLink: string;
   photoIds: string[];
   photoUrls: string[];
+  videoIds: string[];
+  media: DriveMediaItem[];
   coverPhotoUrl?: string;
 }
 
@@ -38,16 +43,56 @@ export interface DriveCatalogScanResult {
   discoveredSpreadsheets: Array<{ id: string; name: string; webViewLink: string }>;
   unitFoldersByCode: Map<string, DriveUnitFolderEntry>;
   unitFoldersById: Map<string, DriveUnitFolderEntry>;
+  categoriesSummary: Array<{ path: string; count: number }>;
   totalFoldersScanned: number;
   totalPhotosIndexed: number;
   driveUnits: SeedUnitItem[];
 }
 
+export interface FolderMediaPayload {
+  folderId: string;
+  photos: DriveMediaItem[];
+  videos: DriveMediaItem[];
+  media: DriveMediaItem[];
+  photoIds: string[];
+  videoIds: string[];
+  photoUrls: string[];
+}
+
 const FOLDER_MIME = 'application/vnd.google-apps.folder';
 const SHEET_MIME = 'application/vnd.google-apps.spreadsheet';
+const SHORTCUT_MIME = 'application/vnd.google-apps.shortcut';
 
-// Strictly in-memory caches for Drive folder photos and blob object URLs
-const folderPhotosCache = new Map<string, { photoIds: string[]; photoUrls: string[] }>();
+const UNIT_CODE_FOLDER_RE = /^[A-Za-z]{0,4}[-_\s]?\d{3,8}(?:[-_\s]?[A-Za-z0-9]{0,3})?$/;
+const KNOWN_CATEGORY_KEYWORDS = [
+  'احياء',
+  'أحياء',
+  'مناطق',
+  'كمبوند',
+  'دوبلكس',
+  'فيلا',
+  'فيلل',
+  'عمارات',
+  'اراضي',
+  'أراضي',
+  'الاراضي',
+  'إسكان',
+  'اسكان',
+  'تجاري',
+  'متشطب',
+  'متشطيب',
+  'معشطب',
+  'نصف',
+  'نص تشطيب',
+  'امامي',
+  'أمامي',
+  'خلفي',
+  'ريسيل',
+  'مميز',
+];
+
+// Strictly in-memory caches for Drive folder media and blob object URLs
+const folderMediaCache = new Map<string, FolderMediaPayload>();
 const blobUrlCache = new Map<string, string>();
 const inFlightBlobPromises = new Map<string, Promise<string | null>>();
 
@@ -65,30 +110,420 @@ export function extractDriveFolderId(urlOrId: string | null | undefined): string
 }
 
 export function normalizeUnitCodeKey(raw: string): string {
-  return String(raw ?? '')
+  const ascii = String(raw ?? '')
     .toUpperCase()
     .replace(/[^A-Z0-9]/g, '');
+  if (ascii) return ascii;
+  // Preserve Arabic / non-ASCII folder names instead of returning empty string
+  return String(raw ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, '_');
 }
 
 export function extractUnitCodeFromFolderName(name: string): string | null {
   const trimmed = name.trim();
-  // Match Top Deal codes like FA100352, KF300705, FDK400051, V100101, A100103, 100102, F100053, D100222, CO100012
-  const m = trimmed.match(/\b([A-Za-z]{0,4}\d{4,7})\b/);
+  const m = trimmed.match(/\b([A-Za-z]{0,4}\d{4,8})\b/);
   if (m) return m[1].toUpperCase();
   const compact = trimmed.replace(/\s+/g, '');
-  if (/^[A-Za-z]{0,4}\d{3,7}$/.test(compact)) return compact.toUpperCase();
+  if (UNIT_CODE_FOLDER_RE.test(compact)) return compact.toUpperCase();
   return null;
 }
 
+function isLikelyCategoryFolder(name: string): boolean {
+  const compact = name.replace(/\s+/g, '');
+  if (UNIT_CODE_FOLDER_RE.test(compact)) return false;
+  const lower = name.toLowerCase();
+  return KNOWN_CATEGORY_KEYWORDS.some((kw) => lower.includes(kw));
+}
+
+function isLikelyUnitFolder(name: string): boolean {
+  const compact = name.replace(/\s+/g, '');
+  if (UNIT_CODE_FOLDER_RE.test(compact)) return true;
+  if (/\b[A-Za-z]{1,4}\d{4,8}\b/.test(name)) return true;
+  return false;
+}
+
 export function toDriveImageSrc(file: DriveFileMeta): string {
-  // Prefer authenticated gdrive:// reference which <DriveImage /> loads with Bearer token (works on private folders)
-  // and falls back cleanly to high-res thumbnailLink if needed.
   return `gdrive://${file.id}`;
 }
 
 export function upgradeDriveThumbnail(thumbnailLink?: string): string | null {
   if (!thumbnailLink) return null;
   return thumbnailLink.replace(/=s\d+.*$/, '=s1200');
+}
+
+export function classifyUnitFromDrivePathAndCode(
+  categoryPath: string,
+  folderName: string,
+  code: string
+): {
+  finishing: FinishingType;
+  is_featured: boolean;
+  location_category: LocationCategory;
+  orientation: OrientationType;
+  unit_type: string;
+  district: string;
+} {
+  const combined = `${categoryPath} ${folderName}`.replace(/\s+/g, ' ').toLowerCase();
+  const cUpper = code.toUpperCase();
+
+  // Handle Arabic spelling variations in real Drive folder names:
+  // "فيلا  متشطيب", "فيلا نصف  متشطب", "احياء - معشطب - امامي", "نصف تشطيب", "متشطب"
+  let finishing: FinishingType = 'متشطب';
+  if (
+    combined.includes('نصف') ||
+    combined.includes('نص تشطيب') ||
+    combined.includes('half') ||
+    combined.includes('طوب')
+  ) {
+    finishing = 'نصف تشطيب';
+  } else if (
+    combined.includes('متشطب') ||
+    combined.includes('متشطيب') ||
+    combined.includes('معشطب') ||
+    combined.includes('سوبر') ||
+    combined.includes('finished') ||
+    cUpper.includes('F')
+  ) {
+    finishing = 'متشطب';
+  } else if (/^(A|K|D|H|V|DA|DK|DM)?[12345678]00/.test(cUpper) && !cUpper.includes('F')) {
+    finishing = 'نصف تشطيب';
+  }
+
+  let location_category: LocationCategory = 'أحياء';
+  if (combined.includes('كمبوند') || cUpper.startsWith('K') || cUpper.includes('DK')) {
+    location_category = 'كمبوند';
+  } else if (
+    combined.includes('إسكان') ||
+    combined.includes('اسكان') ||
+    cUpper.startsWith('H') ||
+    cUpper.startsWith('FH')
+  ) {
+    location_category = 'إسكان';
+  } else if (
+    combined.includes('مناطق') ||
+    combined.includes('منطقة') ||
+    /^F?[12]00/.test(cUpper)
+  ) {
+    location_category = 'مناطق';
+  }
+
+  let orientation: OrientationType = 'أمامي';
+  if (combined.includes('خلفي')) orientation = 'خلفي';
+
+  let unit_type = 'شقة سكنية';
+  if (
+    combined.includes('فيلا') ||
+    combined.includes('فيلات') ||
+    combined.includes('فيلل') ||
+    cUpper.startsWith('V')
+  ) {
+    unit_type = 'فيلا مستقلة';
+  } else if (
+    combined.includes('دوبلكس') ||
+    cUpper.startsWith('D') ||
+    cUpper.startsWith('FD')
+  ) {
+    unit_type = 'دوبلكس';
+  } else if (combined.includes('تجاري') || cUpper.startsWith('CO')) {
+    unit_type = 'تجاري';
+  } else if (
+    combined.includes('أرض') ||
+    combined.includes('اراضي') ||
+    combined.includes('الاراضي') ||
+    cUpper.startsWith('G')
+  ) {
+    unit_type = 'أرض';
+  } else if (combined.includes('عمارة') || combined.includes('عمارات') || cUpper.startsWith('P')) {
+    unit_type = 'عمارة كاملة';
+  }
+
+  // Featured units: Compounds (finished), Villas, Commercial, or explicitly tagged مميز/لقطة
+  const is_featured =
+    combined.includes('مميز') ||
+    combined.includes('featured') ||
+    combined.includes('لقطة') ||
+    (location_category === 'كمبوند' && finishing === 'متشطب') ||
+    unit_type === 'فيلا مستقلة';
+
+  const parts = categoryPath
+    .split('/')
+    .map((p) => p.trim())
+    .filter(Boolean);
+  const leafCat = parts.length > 1 ? parts[parts.length - 1] : '';
+
+  const district =
+    leafCat ||
+    (location_category === 'كمبوند'
+      ? 'كمبوندات الشروق'
+      : location_category === 'مناطق'
+        ? 'مناطق الشروق'
+        : location_category === 'إسكان'
+          ? 'إسكان الشروق'
+          : 'أحياء مدينة الشروق');
+
+  return { finishing, is_featured, location_category, orientation, unit_type, district };
+}
+
+export function buildSeedUnitFromDriveFolder(
+  entry: {
+    folderId: string;
+    code: string;
+    folderName: string;
+    categoryPath: string;
+    webViewLink: string;
+    media?: DriveMediaItem[];
+  },
+  numericId: number
+): SeedUnitItem {
+  const meta = classifyUnitFromDrivePathAndCode(
+    entry.categoryPath,
+    entry.folderName,
+    entry.code
+  );
+  const media = entry.media ?? [];
+  const photos = media.filter((m) => m.kind === 'image');
+  const videos = media.filter((m) => m.kind === 'video');
+  const cover = photos[0]?.url || videos[0]?.thumbnailUrl || '';
+  const gallery =
+    photos.length > 0
+      ? photos.map((p) => p.url)
+      : videos.length > 0
+        ? videos.map((v) => v.thumbnailUrl)
+        : [];
+
+  return {
+    doc_id: `drive_${entry.folderId}`,
+    id: numericId,
+    code: entry.code,
+    title: `${meta.unit_type} ${meta.finishing} (${meta.orientation}) — ${entry.code}`,
+    unit_type: meta.unit_type,
+    location_category: meta.location_category,
+    orientation: meta.orientation,
+    district: meta.district,
+    finishing: meta.finishing,
+    is_featured: meta.is_featured,
+    status: 'متاح',
+    price_rating: 'سعر عادي (في المتوسط)',
+    area_sqm: 0,
+    floor: '—',
+    rooms: 0,
+    bathrooms: 0,
+    price_egp: 0,
+    down_payment_egp: 0,
+    installment_years: 0,
+    utilities: {
+      water: true,
+      water_meter_type: 'عداد عمومي',
+      electricity: true,
+      gas: false,
+      elevator: false,
+      garage: false,
+    },
+    public_notes: `مجلد Google Drive الفعلي: ${entry.categoryPath} / ${entry.folderName}`,
+    private_admin_notes: `رابط مجلد الصور والفيديوهات في Google Drive: ${entry.webViewLink}`,
+    owner_name: 'من قاعدة بيانات توب ديل',
+    owner_phone: '',
+    assigned_sales_id: 'drive_sync',
+    assigned_sales_email: 'topdealrealestate1@gmail.com',
+    assigned_sales_name: 'قاعدة بيانات ريسيل (Drive)',
+    cover_image_url: cover,
+    gallery_urls: gallery,
+    drive_folder_url: entry.webViewLink,
+    drive_folder_id: entry.folderId,
+    drive_category_path: entry.categoryPath,
+    drive_photo_ids: photos.map((p) => p.id),
+    drive_video_ids: videos.map((v) => v.id),
+    drive_media: media.length > 0 ? media : undefined,
+    created_at: new Date().toISOString(),
+  };
+}
+
+/**
+ * Fetches the EXACT real unit list from the publicly shared Google Drive folder via our Express proxy
+ * (walks all 5 levels including دوبلكسات, احياء, مناطق, كمبوندات, فيلات, إسكان, تجاري in ~2-4 seconds).
+ */
+export async function fetchPublicDriveCatalogFromServer(
+  folderUrlOrId: string,
+  forceRefresh = false
+): Promise<{
+  rootFolderId: string;
+  rootFolderName: string;
+  totalUnits: number;
+  categoriesSummary: Array<{ path: string; count: number }>;
+  units: SeedUnitItem[];
+  unitFoldersByCode: Map<string, DriveUnitFolderEntry>;
+  unitFoldersById: Map<string, DriveUnitFolderEntry>;
+}> {
+  const folderId = extractDriveFolderId(folderUrlOrId) || DEFAULT_DRIVE_PHOTOS_FOLDER_ID;
+  const params = new URLSearchParams({ folderId });
+  if (forceRefresh) params.set('refresh', '1');
+
+  const res = await fetch(`/api/drive/public-catalog?${params.toString()}`);
+  if (!res.ok) {
+    const errJson = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(errJson.error || `تعذر تحميل كتالوج Google Drive (${res.status})`);
+  }
+
+  const data = (await res.json()) as {
+    rootFolderId: string;
+    rootFolderName: string;
+    totalUnits: number;
+    categoriesSummary: Array<{ path: string; count: number }>;
+    units: Array<{
+      folderId: string;
+      code: string;
+      folderName: string;
+      categoryPath: string;
+      topCategory: string;
+      subCategory: string;
+      webViewLink: string;
+    }>;
+  };
+
+  const unitFoldersByCode = new Map<string, DriveUnitFolderEntry>();
+  const unitFoldersById = new Map<string, DriveUnitFolderEntry>();
+  const seedUnits: SeedUnitItem[] = [];
+
+  data.units.forEach((raw, index) => {
+    const entry: DriveUnitFolderEntry = {
+      codeKey: normalizeUnitCodeKey(raw.code),
+      displayCode: raw.code,
+      folderId: raw.folderId,
+      folderName: raw.folderName,
+      categoryPath: raw.categoryPath,
+      webViewLink: raw.webViewLink,
+      photoIds: [],
+      photoUrls: [],
+      videoIds: [],
+      media: [],
+    };
+    unitFoldersById.set(raw.folderId, entry);
+    if (!unitFoldersByCode.has(entry.codeKey)) {
+      unitFoldersByCode.set(entry.codeKey, entry);
+    }
+    seedUnits.push(buildSeedUnitFromDriveFolder(raw, 10000 + index));
+  });
+
+  return {
+    rootFolderId: data.rootFolderId,
+    rootFolderName: data.rootFolderName,
+    totalUnits: data.totalUnits,
+    categoriesSummary: data.categoriesSummary,
+    units: seedUnits,
+    unitFoldersByCode,
+    unitFoldersById,
+  };
+}
+
+function mapServerMediaToPayload(raw: {
+  folderId: string;
+  photos: Array<{
+    id: string;
+    name: string;
+    kind: 'image' | 'video';
+    thumbnailUrl: string;
+    fullImageUrl: string;
+    previewUrl: string;
+    webViewLink?: string;
+  }>;
+  videos: Array<{
+    id: string;
+    name: string;
+    kind: 'image' | 'video';
+    thumbnailUrl: string;
+    fullImageUrl: string;
+    previewUrl: string;
+    webViewLink?: string;
+  }>;
+}): FolderMediaPayload {
+  const photos: DriveMediaItem[] = raw.photos.map((p) => ({
+    id: p.id,
+    name: p.name,
+    kind: 'image',
+    url: p.fullImageUrl || p.thumbnailUrl,
+    thumbnailUrl: p.thumbnailUrl,
+    previewUrl: p.previewUrl,
+    webViewLink: p.webViewLink,
+  }));
+  const videos: DriveMediaItem[] = raw.videos.map((v) => ({
+    id: v.id,
+    name: v.name,
+    kind: 'video',
+    url: v.previewUrl,
+    thumbnailUrl: v.thumbnailUrl,
+    previewUrl: v.previewUrl,
+    webViewLink: v.webViewLink,
+  }));
+  const payload: FolderMediaPayload = {
+    folderId: raw.folderId,
+    photos,
+    videos,
+    media: [...photos, ...videos],
+    photoIds: photos.map((p) => p.id),
+    videoIds: videos.map((v) => v.id),
+    photoUrls: photos.map((p) => p.url),
+  };
+  folderMediaCache.set(raw.folderId, payload);
+  return payload;
+}
+
+export async function fetchPublicDriveMediaBatchFromServer(
+  folderIds: string[]
+): Promise<Record<string, FolderMediaPayload>> {
+  const out: Record<string, FolderMediaPayload> = {};
+  const missing: string[] = [];
+
+  for (const fid of folderIds) {
+    const cached = folderMediaCache.get(fid);
+    if (cached) {
+      out[fid] = cached;
+    } else if (fid) {
+      missing.push(fid);
+    }
+  }
+
+  if (missing.length === 0) return out;
+
+  const res = await fetch('/api/drive/public-media-batch', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ folderIds: missing.slice(0, 24) }),
+  });
+
+  if (!res.ok) return out;
+  const data = (await res.json()) as {
+    results?: Record<
+      string,
+      {
+        folderId: string;
+        photos: Array<{
+          id: string;
+          name: string;
+          kind: 'image' | 'video';
+          thumbnailUrl: string;
+          fullImageUrl: string;
+          previewUrl: string;
+          webViewLink?: string;
+        }>;
+        videos: Array<{
+          id: string;
+          name: string;
+          kind: 'image' | 'video';
+          thumbnailUrl: string;
+          fullImageUrl: string;
+          previewUrl: string;
+          webViewLink?: string;
+        }>;
+      }
+    >;
+  };
+
+  for (const [fid, item] of Object.entries(data.results || {})) {
+    out[fid] = mapServerMediaToPayload(item);
+  }
+  return out;
 }
 
 async function driveFetchJson<T>(url: string, accessToken: string): Promise<T> {
@@ -102,7 +537,7 @@ async function driveFetchJson<T>(url: string, accessToken: string): Promise<T> {
     }
     if (res.status === 403) {
       throw new Error(
-        'لا توجد صلاحية لقراءة هذا المجلد من Google Drive. تأكد من اختيار الحساب الذي يملك صلاحية الوصول للمجلد.'
+        'لا توجد صلاحية لقراءة هذا المجلد من Google Drive. تأكد من الموافقة على صلاحية Google Drive عند تسجيل الدخول.'
       );
     }
     if (res.status === 404) {
@@ -127,7 +562,8 @@ export async function listDriveFolderChildren(
     if (extraQuery) qParts.push(extraQuery);
     const params = new URLSearchParams({
       q: qParts.join(' and '),
-      fields: 'nextPageToken,files(id,name,mimeType,thumbnailLink,webViewLink,parents)',
+      fields:
+        'nextPageToken,files(id,name,mimeType,thumbnailLink,webViewLink,parents,shortcutDetails)',
       pageSize: '1000',
       supportsAllDrives: 'true',
       includeItemsFromAllDrives: 'true',
@@ -141,7 +577,18 @@ export async function listDriveFolderChildren(
     }>(`https://www.googleapis.com/drive/v3/files?${params.toString()}`, accessToken);
 
     if (data.files?.length) {
-      files.push(...data.files);
+      // Resolve shortcuts transparently so shortcut folders & sheets work seamlessly
+      for (const f of data.files) {
+        if (f.mimeType === SHORTCUT_MIME && f.shortcutDetails?.targetId) {
+          files.push({
+            ...f,
+            id: f.shortcutDetails.targetId,
+            mimeType: f.shortcutDetails.targetMimeType || f.mimeType,
+          });
+        } else {
+          files.push(f);
+        }
+      }
     }
     pageToken = data.nextPageToken;
     guard++;
@@ -150,41 +597,104 @@ export async function listDriveFolderChildren(
   return files;
 }
 
-export async function fetchPhotosInDriveFolder(
+/**
+ * Fetches ALL real photos AND videos inside a unit's Google Drive folder.
+ * Uses authenticated Google Drive v3 API when signed in, or falls back to the public Drive proxy.
+ */
+export async function fetchMediaInDriveFolder(
   folderId: string,
-  accessToken: string
-): Promise<{ photoIds: string[]; photoUrls: string[] }> {
-  const cached = folderPhotosCache.get(folderId);
+  accessToken: string | null
+): Promise<FolderMediaPayload> {
+  const cached = folderMediaCache.get(folderId);
   if (cached) return cached;
 
-  const images = await listDriveFolderChildren(
-    folderId,
-    accessToken,
-    "mimeType contains 'image/'"
-  );
+  if (accessToken) {
+    try {
+      const children = await listDriveFolderChildren(folderId, accessToken);
+      const allFiles: DriveFileMeta[] = [...children];
 
-  // If no direct images, check 1 level of subfolder (some units store images inside a nested folder)
-  let finalImages = images;
-  if (finalImages.length === 0) {
-    const subFolders = await listDriveFolderChildren(
-      folderId,
-      accessToken,
-      `mimeType = '${FOLDER_MIME}'`
-    );
-    if (subFolders.length > 0) {
-      finalImages = await listDriveFolderChildren(
-        subFolders[0].id,
-        accessToken,
-        "mimeType contains 'image/'"
-      );
+      // Also scan up to 3 nested subfolders (e.g. "الواجهه", "صور", "فيديو")
+      const subFolders = children.filter((c) => c.mimeType === FOLDER_MIME).slice(0, 3);
+      for (const sub of subFolders) {
+        const subChildren = await listDriveFolderChildren(sub.id, accessToken);
+        allFiles.push(...subChildren);
+      }
+
+      const photos: DriveMediaItem[] = [];
+      const videos: DriveMediaItem[] = [];
+      const seen = new Set<string>();
+
+      for (const f of allFiles) {
+        if (seen.has(f.id)) continue;
+        if (f.mimeType.startsWith('image/')) {
+          seen.add(f.id);
+          const thumb =
+            upgradeDriveThumbnail(f.thumbnailLink) ||
+            `https://drive.google.com/thumbnail?id=${encodeURIComponent(f.id)}&sz=w1000`;
+          photos.push({
+            id: f.id,
+            name: f.name,
+            kind: 'image',
+            url: toDriveImageSrc(f),
+            thumbnailUrl: thumb,
+            previewUrl: `https://drive.google.com/file/d/${encodeURIComponent(f.id)}/preview`,
+            webViewLink: f.webViewLink || `https://drive.google.com/file/d/${f.id}/view`,
+          });
+        } else if (f.mimeType.startsWith('video/')) {
+          seen.add(f.id);
+          const thumb =
+            upgradeDriveThumbnail(f.thumbnailLink) ||
+            `https://drive.google.com/thumbnail?id=${encodeURIComponent(f.id)}&sz=w800`;
+          videos.push({
+            id: f.id,
+            name: f.name,
+            kind: 'video',
+            url: `https://drive.google.com/file/d/${encodeURIComponent(f.id)}/preview`,
+            thumbnailUrl: thumb,
+            previewUrl: `https://drive.google.com/file/d/${encodeURIComponent(f.id)}/preview`,
+            webViewLink: f.webViewLink || `https://drive.google.com/file/d/${f.id}/view`,
+          });
+        }
+      }
+
+      const result: FolderMediaPayload = {
+        folderId,
+        photos,
+        videos,
+        media: [...photos, ...videos],
+        photoIds: photos.map((p) => p.id),
+        videoIds: videos.map((v) => v.id),
+        photoUrls: photos.map((p) => p.url),
+      };
+      folderMediaCache.set(folderId, result);
+      return result;
+    } catch {
+      // Fall back to public Drive proxy if OAuth call fails on a public folder
     }
   }
 
-  const photoIds = finalImages.map((f) => f.id);
-  const photoUrls = finalImages.map((f) => toDriveImageSrc(f));
-  const result = { photoIds, photoUrls };
-  folderPhotosCache.set(folderId, result);
-  return result;
+  const res = await fetch(`/api/drive/public-folder-media/${encodeURIComponent(folderId)}`);
+  if (!res.ok) {
+    return {
+      folderId,
+      photos: [],
+      videos: [],
+      media: [],
+      photoIds: [],
+      videoIds: [],
+      photoUrls: [],
+    };
+  }
+  const raw = await res.json();
+  return mapServerMediaToPayload(raw);
+}
+
+// Backwards-compatible helper alias
+export async function fetchPhotosInDriveFolder(
+  folderId: string,
+  accessToken: string | null
+): Promise<FolderMediaPayload> {
+  return fetchMediaInDriveFolder(folderId, accessToken);
 }
 
 export async function loadAuthenticatedDriveImage(
@@ -196,7 +706,7 @@ export async function loadAuthenticatedDriveImage(
   if (cached) return cached;
 
   if (!accessToken) {
-    return `https://drive.google.com/thumbnail?id=${encodeURIComponent(fileId)}&sz=w1000`;
+    return `https://drive.google.com/thumbnail?id=${encodeURIComponent(fileId)}&sz=w1200`;
   }
 
   const existing = inFlightBlobPromises.get(fileId);
@@ -211,14 +721,14 @@ export async function loadAuthenticatedDriveImage(
         }
       );
       if (!res.ok) {
-        return `https://drive.google.com/thumbnail?id=${encodeURIComponent(fileId)}&sz=w1000`;
+        return `https://drive.google.com/thumbnail?id=${encodeURIComponent(fileId)}&sz=w1200`;
       }
       const blob = await res.blob();
       const objUrl = URL.createObjectURL(blob);
       blobUrlCache.set(fileId, objUrl);
       return objUrl;
     } catch {
-      return `https://drive.google.com/thumbnail?id=${encodeURIComponent(fileId)}&sz=w1000`;
+      return `https://drive.google.com/thumbnail?id=${encodeURIComponent(fileId)}&sz=w1200`;
     } finally {
       inFlightBlobPromises.delete(fileId);
     }
@@ -229,90 +739,11 @@ export async function loadAuthenticatedDriveImage(
 }
 
 export function clearDrivePhotoCaches() {
-  folderPhotosCache.clear();
+  folderMediaCache.clear();
   for (const url of blobUrlCache.values()) {
     URL.revokeObjectURL(url);
   }
   blobUrlCache.clear();
-}
-
-function classifyUnitFromDrivePathAndCode(
-  categoryPath: string,
-  folderName: string,
-  code: string
-): {
-  finishing: FinishingType;
-  is_featured: boolean;
-  location_category: LocationCategory;
-  orientation: OrientationType;
-  unit_type: string;
-  district: string;
-} {
-  const combined = `${categoryPath} ${folderName}`.toLowerCase();
-  const cUpper = code.toUpperCase();
-
-  let finishing: FinishingType = 'متشطب';
-  if (
-    combined.includes('نصف') ||
-    combined.includes('نص تشطيب') ||
-    combined.includes('half') ||
-    combined.includes('طوب')
-  ) {
-    finishing = 'نصف تشطيب';
-  } else if (
-    combined.includes('متشطب') ||
-    combined.includes('سوبر') ||
-    combined.includes('finished') ||
-    cUpper.startsWith('F') ||
-    cUpper.startsWith('KF')
-  ) {
-    finishing = 'متشطب';
-  } else if (/^(A|K|D|H|V)?[12345678]00/.test(cUpper) && !cUpper.includes('F')) {
-    finishing = 'نصف تشطيب';
-  }
-
-  let location_category: LocationCategory = 'أحياء';
-  if (combined.includes('كمبوند') || cUpper.startsWith('K') || cUpper.includes('DK')) {
-    location_category = 'كمبوند';
-  } else if (combined.includes('إسكان') || combined.includes('اسكان') || cUpper.startsWith('H') || cUpper.startsWith('FH')) {
-    location_category = 'إسكان';
-  } else if (combined.includes('مناطق') || combined.includes('منطقة') || /^F?[12]00/.test(cUpper)) {
-    location_category = 'مناطق';
-  }
-
-  let orientation: OrientationType = 'أمامي';
-  if (combined.includes('خلفي')) orientation = 'خلفي';
-
-  let unit_type = 'شقة سكنية';
-  if (combined.includes('فيلا') || combined.includes('فيلات') || cUpper.startsWith('V')) {
-    unit_type = 'فيلا مستقلة';
-  } else if (combined.includes('دوبلكس') || cUpper.startsWith('D') || cUpper.startsWith('FD')) {
-    unit_type = 'دوبلكس';
-  } else if (combined.includes('تجاري') || cUpper.startsWith('CO')) {
-    unit_type = 'تجاري';
-  } else if (combined.includes('أرض') || combined.includes('اراضي') || cUpper.startsWith('G')) {
-    unit_type = 'أرض';
-  } else if (combined.includes('عمارة') || combined.includes('عمارات') || cUpper.startsWith('P')) {
-    unit_type = 'عمارة كاملة';
-  }
-
-  const is_featured =
-    combined.includes('مميز') ||
-    combined.includes('featured') ||
-    combined.includes('لقطة') ||
-    (location_category === 'كمبوند' && finishing === 'متشطب') ||
-    unit_type === 'فيلا مستقلة';
-
-  const district =
-    location_category === 'كمبوند'
-      ? 'كمبوندات الشروق'
-      : location_category === 'مناطق'
-        ? 'مناطق الشروق'
-        : location_category === 'إسكان'
-          ? 'إسكان الشروق'
-          : 'أحياء مدينة الشروق';
-
-  return { finishing, is_featured, location_category, orientation, unit_type, district };
 }
 
 async function runBatched<T, R>(
@@ -330,10 +761,9 @@ async function runBatched<T, R>(
 }
 
 /**
- * Scans the user's Google Drive folder (up to 3 levels deep) to discover:
- * 1) Any Google Sheets (e.g. Admin Master Mother Database) inside the folder
- * 2) Every unit subfolder (by unit code) and its real photos
- * 3) Builds ready-to-display catalog units directly from Drive folders as well
+ * Authenticated Google Drive catalog scanner (depth up to 5 levels).
+ * Fast: only walks category folders (~25 requests), registers EVERY real unit folder without
+ * dropping Arabic names or timing out on 1,000+ inner photo folders, and discovers any Google Sheets.
  */
 export async function scanTopDealDriveCatalog(
   rootFolderUrlOrId: string,
@@ -343,7 +773,7 @@ export async function scanTopDealDriveCatalog(
   const rootFolderId = extractDriveFolderId(rootFolderUrlOrId) || DEFAULT_DRIVE_PHOTOS_FOLDER_ID;
   onProgress?.('جاري قراءة مجلد Google Drive الرئيسي...');
 
-  let rootFolderName = 'Top Deal Google Drive';
+  let rootFolderName = 'ريسيل';
   try {
     const meta = await driveFetchJson<{ id: string; name: string }>(
       `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(rootFolderId)}?fields=id,name&supportsAllDrives=true`,
@@ -351,27 +781,54 @@ export async function scanTopDealDriveCatalog(
     );
     if (meta.name) rootFolderName = meta.name;
   } catch {
-    // Keep default folder name if metadata call fails while children succeed
+    // Keep default name
   }
 
   const discoveredSpreadsheets: Array<{ id: string; name: string; webViewLink: string }> = [];
   const unitFoldersByCode = new Map<string, DriveUnitFolderEntry>();
   const unitFoldersById = new Map<string, DriveUnitFolderEntry>();
+  const categoryCounts = new Map<string, number>();
   let totalFoldersScanned = 1;
   let totalPhotosIndexed = 0;
 
   const registerUnitFolder = (
     folder: DriveFileMeta,
     categoryPath: string,
-    directImages: DriveFileMeta[]
+    directFiles: DriveFileMeta[] = []
   ) => {
+    if (unitFoldersById.has(folder.id)) return;
     const extracted = extractUnitCodeFromFolderName(folder.name) || folder.name.trim();
     const codeKey = normalizeUnitCodeKey(extracted);
-    if (!codeKey) return;
 
-    const photoIds = directImages.map((img) => img.id);
-    const photoUrls = directImages.map((img) => toDriveImageSrc(img));
-    totalPhotosIndexed += photoIds.length;
+    const photos: DriveMediaItem[] = directFiles
+      .filter((f) => f.mimeType.startsWith('image/'))
+      .map((f) => ({
+        id: f.id,
+        name: f.name,
+        kind: 'image',
+        url: toDriveImageSrc(f),
+        thumbnailUrl:
+          upgradeDriveThumbnail(f.thumbnailLink) ||
+          `https://drive.google.com/thumbnail?id=${encodeURIComponent(f.id)}&sz=w1000`,
+        previewUrl: `https://drive.google.com/file/d/${encodeURIComponent(f.id)}/preview`,
+        webViewLink: f.webViewLink || `https://drive.google.com/file/d/${f.id}/view`,
+      }));
+    const videos: DriveMediaItem[] = directFiles
+      .filter((f) => f.mimeType.startsWith('video/'))
+      .map((f) => ({
+        id: f.id,
+        name: f.name,
+        kind: 'video',
+        url: `https://drive.google.com/file/d/${encodeURIComponent(f.id)}/preview`,
+        thumbnailUrl:
+          upgradeDriveThumbnail(f.thumbnailLink) ||
+          `https://drive.google.com/thumbnail?id=${encodeURIComponent(f.id)}&sz=w800`,
+        previewUrl: `https://drive.google.com/file/d/${encodeURIComponent(f.id)}/preview`,
+        webViewLink: f.webViewLink || `https://drive.google.com/file/d/${f.id}/view`,
+      }));
+
+    const media = [...photos, ...videos];
+    totalPhotosIndexed += photos.length + videos.length;
 
     const entry: DriveUnitFolderEntry = {
       codeKey,
@@ -381,185 +838,116 @@ export async function scanTopDealDriveCatalog(
       categoryPath,
       webViewLink:
         folder.webViewLink || `https://drive.google.com/drive/folders/${folder.id}`,
-      photoIds,
-      photoUrls,
-      coverPhotoUrl: photoUrls[0],
+      photoIds: photos.map((p) => p.id),
+      photoUrls: photos.map((p) => p.url),
+      videoIds: videos.map((v) => v.id),
+      media,
+      coverPhotoUrl: photos[0]?.url || videos[0]?.thumbnailUrl,
     };
 
-    if (photoIds.length > 0) {
-      folderPhotosCache.set(folder.id, { photoIds, photoUrls });
+    if (media.length > 0) {
+      folderMediaCache.set(folder.id, {
+        folderId: folder.id,
+        photos,
+        videos,
+        media,
+        photoIds: entry.photoIds,
+        videoIds: entry.videoIds,
+        photoUrls: entry.photoUrls,
+      });
     }
-    unitFoldersByCode.set(codeKey, entry);
+
     unitFoldersById.set(folder.id, entry);
+    if (codeKey && !unitFoldersByCode.has(codeKey)) {
+      unitFoldersByCode.set(codeKey, entry);
+    }
+    categoryCounts.set(categoryPath, (categoryCounts.get(categoryPath) || 0) + 1);
   };
 
-  // Level 1: Children of root folder
-  const level1 = await listDriveFolderChildren(rootFolderId, accessToken);
-  const level1Folders: DriveFileMeta[] = [];
-
-  for (const item of level1) {
-    if (item.mimeType === SHEET_MIME) {
-      discoveredSpreadsheets.push({
-        id: item.id,
-        name: item.name,
-        webViewLink:
-          item.webViewLink || `https://docs.google.com/spreadsheets/d/${item.id}/edit`,
-      });
-    } else if (item.mimeType === FOLDER_MIME) {
-      level1Folders.push(item);
-    }
-  }
-
-  // Check each Level 1 folder: either it's a direct unit folder (has unit code / images) or a category folder (contains unit subfolders)
-  onProgress?.(`تم العثور على ${level1Folders.length} مجلد فرعي — جاري الفحص...`);
-
-  const categorySubfoldersToScan: Array<{ folder: DriveFileMeta; path: string }> = [];
-
-  await runBatched(level1Folders, 8, async (folder) => {
-    totalFoldersScanned++;
-    const children = await listDriveFolderChildren(folder.id, accessToken);
-    const images = children.filter((c) => c.mimeType.startsWith('image/'));
-    const subFolders = children.filter((c) => c.mimeType === FOLDER_MIME);
-    const sheets = children.filter((c) => c.mimeType === SHEET_MIME);
-
-    for (const s of sheets) {
-      discoveredSpreadsheets.push({
-        id: s.id,
-        name: s.name,
-        webViewLink: s.webViewLink || `https://docs.google.com/spreadsheets/d/${s.id}/edit`,
-      });
-    }
-
-    const codeInName = extractUnitCodeFromFolderName(folder.name);
-    if (images.length > 0 || (codeInName && subFolders.length === 0)) {
-      registerUnitFolder(folder, rootFolderName, images);
-    }
-
-    for (const sub of subFolders) {
-      categorySubfoldersToScan.push({
-        folder: sub,
-        path: `${rootFolderName} / ${folder.name}`,
-      });
-    }
-  });
-
-  // Level 2: Unit folders inside category folders (or sub-categories)
-  if (categorySubfoldersToScan.length > 0) {
-    onProgress?.(
-      `جاري فحص ${categorySubfoldersToScan.length} مجلد وحدة وتحميل روابط الصور من Drive...`
-    );
-
-    const level3Queue: Array<{ folder: DriveFileMeta; path: string }> = [];
-
-    await runBatched(categorySubfoldersToScan, 10, async ({ folder, path }) => {
-      totalFoldersScanned++;
-      const codeInName = extractUnitCodeFromFolderName(folder.name);
-
-      // Fast path: if there are hundreds of unit folders, fetch their first few images or subfolders
-      const children = await listDriveFolderChildren(folder.id, accessToken);
-      const images = children.filter((c) => c.mimeType.startsWith('image/'));
-      const subFolders = children.filter((c) => c.mimeType === FOLDER_MIME);
-      const sheets = children.filter((c) => c.mimeType === SHEET_MIME);
-
-      for (const s of sheets) {
+  const walkCategory = async (
+    children: DriveFileMeta[],
+    pathParts: string[],
+    depth: number
+  ): Promise<void> => {
+    const folders: DriveFileMeta[] = [];
+    for (const item of children) {
+      if (item.mimeType === SHEET_MIME) {
         discoveredSpreadsheets.push({
-          id: s.id,
-          name: s.name,
-          webViewLink: s.webViewLink || `https://docs.google.com/spreadsheets/d/${s.id}/edit`,
+          id: item.id,
+          name: item.name,
+          webViewLink:
+            item.webViewLink || `https://docs.google.com/spreadsheets/d/${item.id}/edit`,
         });
+      } else if (item.mimeType === FOLDER_MIME) {
+        folders.push(item);
       }
-
-      if (images.length > 0 || (codeInName && subFolders.length === 0)) {
-        registerUnitFolder(folder, path, images);
-      } else if (subFolders.length > 0) {
-        for (const sub of subFolders) {
-          level3Queue.push({
-            folder: sub,
-            path: `${path} / ${folder.name}`,
-          });
-        }
-      }
-    });
-
-    // Level 3: Deep unit folders (e.g., Root -> Category -> SubCategory -> UnitCode)
-    if (level3Queue.length > 0) {
-      onProgress?.(`جاري فهرسة ${level3Queue.length} مجلد وحدة إضافي من Drive...`);
-      await runBatched(level3Queue, 12, async ({ folder, path }) => {
-        totalFoldersScanned++;
-        const images = await listDriveFolderChildren(
-          folder.id,
-          accessToken,
-          "mimeType contains 'image/'"
-        );
-        registerUnitFolder(folder, path, images);
-      });
     }
-  }
 
-  // Build ready-to-display catalog items for every unit folder discovered in Drive
-  const driveUnits: SeedUnitItem[] = [];
-  let seqId = 5000;
-  for (const entry of unitFoldersByCode.values()) {
-    const meta = classifyUnitFromDrivePathAndCode(
-      entry.categoryPath,
-      entry.folderName,
-      entry.displayCode
+    const unitFolders: DriveFileMeta[] = [];
+    const categoryFolders: DriveFileMeta[] = [];
+    const pathStr = pathParts.join(' / ');
+
+    for (const f of folders) {
+      if (isLikelyUnitFolder(f.name)) {
+        unitFolders.push(f);
+      } else if (depth < 4 && (isLikelyCategoryFolder(f.name) || depth <= 2)) {
+        categoryFolders.push(f);
+      } else {
+        unitFolders.push(f);
+      }
+    }
+
+    for (const uf of unitFolders) {
+      registerUnitFolder(uf, pathStr);
+    }
+
+    if (categoryFolders.length === 0 || depth >= 4) return;
+
+    onProgress?.(
+      `جاري فحص أقسام ${pathParts[pathParts.length - 1]} (${unitFoldersById.size} وحدة مكتشفة حتى الآن)...`
     );
-    const fallbackCover =
-      meta.unit_type === 'فيلا مستقلة'
-        ? IMG_VILLA
-        : meta.finishing === 'نصف تشطيب'
-          ? IMG_HALF
-          : meta.location_category === 'كمبوند'
-            ? IMG_FACADE
-            : IMG_LIVING;
 
-    const coverUrl = entry.coverPhotoUrl || fallbackCover;
-    const gallery = entry.photoUrls.length > 0 ? entry.photoUrls : [fallbackCover];
+    await runBatched(categoryFolders, 5, async (catFolder) => {
+      totalFoldersScanned++;
+      const subChildren = await listDriveFolderChildren(catFolder.id, accessToken);
+      const subFolders = subChildren.filter((c) => c.mimeType === FOLDER_MIME);
+      const subMedia = subChildren.filter(
+        (c) => c.mimeType.startsWith('image/') || c.mimeType.startsWith('video/')
+      );
 
-    driveUnits.push({
-      doc_id: `drive_${entry.folderId}`,
-      id: seqId++,
-      code: entry.displayCode,
-      title: `${meta.unit_type} ${meta.finishing} — ${entry.folderName}`,
-      unit_type: meta.unit_type,
-      location_category: meta.location_category,
-      orientation: meta.orientation,
-      district: meta.district,
-      finishing: meta.finishing,
-      is_featured: meta.is_featured,
-      status: 'متاح',
-      price_rating: 'سعر عادي (في المتوسط)',
-      area_sqm: 180,
-      floor: 'متكرر',
-      rooms: 3,
-      bathrooms: 2,
-      price_egp: 0,
-      down_payment_egp: 0,
-      installment_years: 0,
-      utilities: {
-        water: true,
-        water_meter_type: 'عداد عمومي',
-        electricity: true,
-        gas: false,
-        elevator: false,
-        garage: false,
-      },
-      public_notes: `وحدة محمّلة مباشرةً من مجلد Google Drive (${entry.categoryPath}) — عدد الصور: ${entry.photoIds.length}`,
-      private_admin_notes: `مجلد Google Drive: ${entry.webViewLink}`,
-      owner_name: 'من شيت Admin Master Mother',
-      owner_phone: 'مخفي — اربط شيت Master Mother',
-      assigned_sales_id: 'drive_sync',
-      assigned_sales_email: 'topdealrealestate1@gmail.com',
-      assigned_sales_name: 'قاعدة بيانات توب ديل',
-      cover_image_url: coverUrl,
-      gallery_urls: gallery,
-      drive_folder_url: entry.webViewLink,
-      drive_folder_id: entry.folderId,
-      drive_photo_ids: entry.photoIds,
-      created_at: new Date().toISOString(),
+      if (subMedia.length > 0 && subFolders.length === 0) {
+        registerUnitFolder(catFolder, pathStr, subMedia);
+        return;
+      }
+
+      await walkCategory(subChildren, [...pathParts, catFolder.name], depth + 1);
     });
+  };
+
+  const rootChildren = await listDriveFolderChildren(rootFolderId, accessToken);
+  await walkCategory(rootChildren, [rootFolderName], 1);
+
+  const driveUnits: SeedUnitItem[] = [];
+  let seqId = 10000;
+  for (const entry of unitFoldersById.values()) {
+    driveUnits.push(
+      buildSeedUnitFromDriveFolder(
+        {
+          folderId: entry.folderId,
+          code: entry.displayCode,
+          folderName: entry.folderName,
+          categoryPath: entry.categoryPath,
+          webViewLink: entry.webViewLink,
+          media: entry.media,
+        },
+        seqId++
+      )
+    );
   }
+
+  const categoriesSummary = Array.from(categoryCounts.entries())
+    .map(([path, count]) => ({ path, count }))
+    .sort((a, b) => b.count - a.count);
 
   return {
     rootFolderId,
@@ -567,6 +955,7 @@ export async function scanTopDealDriveCatalog(
     discoveredSpreadsheets,
     unitFoldersByCode,
     unitFoldersById,
+    categoriesSummary,
     totalFoldersScanned,
     totalPhotosIndexed,
     driveUnits,

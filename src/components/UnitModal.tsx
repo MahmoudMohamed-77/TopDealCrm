@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
+  ArrowUpDown,
   Building2,
   Camera,
   Car,
@@ -10,24 +11,26 @@ import {
   Copy,
   Droplets,
   ExternalLink,
+  Film,
   Flame,
+  ImageOff,
   Loader2,
   Lock,
   MessageCircle,
   Phone,
+  Play,
   ShieldAlert,
   Star,
   Unlock,
   X,
   Zap,
-  ArrowUpDown,
 } from 'lucide-react';
 import { getCachedGoogleAccessToken } from '../services/googleAuth';
 import {
   extractDriveFolderId,
-  fetchPhotosInDriveFolder,
+  fetchMediaInDriveFolder,
 } from '../services/googleDrivePhotos';
-import type { PropertyUnit, UnitStatus, UserRole } from '../types';
+import type { DriveMediaItem, PropertyUnit, UnitStatus, UserRole } from '../types';
 import { buildWhatsAppUnitPitch, formatEgp } from '../utils/format';
 import { DriveImage } from './DriveImage';
 
@@ -51,13 +54,14 @@ export function UnitModal({
   onUpdateUnit,
   onToast,
 }: UnitModalProps) {
-  const [activePhotoIndex, setActivePhotoIndex] = useState(0);
+  const [activeMediaIndex, setActiveMediaIndex] = useState(0);
+  const [mediaTab, setMediaTab] = useState<'all' | 'image' | 'video'>('all');
   const [reason, setReason] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [copiedWhatsApp, setCopiedWhatsApp] = useState(false);
   const [copiedPhone, setCopiedPhone] = useState(false);
-  const [driveGalleryUrls, setDriveGalleryUrls] = useState<string[] | null>(null);
-  const [loadingDrivePhotos, setLoadingDrivePhotos] = useState(false);
+  const [fetchedMedia, setFetchedMedia] = useState<DriveMediaItem[] | null>(null);
+  const [loadingDriveMedia, setLoadingDriveMedia] = useState(false);
 
   const unitDriveFolderId = useMemo(
     () => unit?.drive_folder_id || extractDriveFolderId(unit?.drive_folder_url) || null,
@@ -65,39 +69,35 @@ export function UnitModal({
   );
 
   useEffect(() => {
-    setActivePhotoIndex(0);
+    setActiveMediaIndex(0);
+    setMediaTab('all');
     setReason('');
     setCopiedWhatsApp(false);
     setCopiedPhone(false);
-    setDriveGalleryUrls(null);
-    setLoadingDrivePhotos(false);
-  }, [unit?.id]);
+    setFetchedMedia(unit?.drive_media && unit.drive_media.length > 0 ? unit.drive_media : null);
+    setLoadingDriveMedia(false);
+  }, [unit?.id, unit?.drive_media]);
 
-  // Lazy-load ALL real photos from the unit's Google Drive folder whenever signed in
+  // Load ALL real photos & videos from the unit's Google Drive folder (works both publicly and with OAuth)
   useEffect(() => {
     if (!unit || !unitDriveFolderId) return;
-    const token = getCachedGoogleAccessToken();
-    if (!token) return;
-
-    // If unit already has multiple Drive photos loaded, keep them; otherwise fetch full folder
-    const alreadyHasDrivePhotos = unit.gallery_urls.some((u) => u.startsWith('gdrive://'));
-    if (alreadyHasDrivePhotos && unit.gallery_urls.length > 1) return;
+    if (unit.drive_media && unit.drive_media.length > 0) return;
 
     let active = true;
-    setLoadingDrivePhotos(true);
-    fetchPhotosInDriveFolder(unitDriveFolderId, token)
+    const token = getCachedGoogleAccessToken();
+    setLoadingDriveMedia(true);
+
+    fetchMediaInDriveFolder(unitDriveFolderId, token)
       .then((res) => {
         if (!active) return;
-        if (res.photoUrls.length > 0) {
-          setDriveGalleryUrls(res.photoUrls);
-          setActivePhotoIndex(0);
-        }
+        setFetchedMedia(res.media);
+        setActiveMediaIndex(0);
       })
       .catch(() => {
-        // Keep fallback cover silently if folder is inaccessible
+        if (active) setFetchedMedia([]);
       })
       .finally(() => {
-        if (active) setLoadingDrivePhotos(false);
+        if (active) setLoadingDriveMedia(false);
       });
 
     return () => {
@@ -114,20 +114,60 @@ export function UnitModal({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [unit, onClose]);
 
+  const allMediaItems = useMemo<DriveMediaItem[]>(() => {
+    if (!unit) return [];
+    if (fetchedMedia && fetchedMedia.length > 0) return fetchedMedia;
+    if (unit.drive_media && unit.drive_media.length > 0) return unit.drive_media;
+    const urls =
+      unit.gallery_urls.length > 0
+        ? unit.gallery_urls
+        : unit.cover_image_url
+          ? [unit.cover_image_url]
+          : [];
+    return urls.map((u, idx) => ({
+      id: `local_${idx}`,
+      name: `صورة ${idx + 1}`,
+      kind: 'image',
+      url: u,
+      thumbnailUrl: u,
+      previewUrl: u,
+    }));
+  }, [unit, fetchedMedia]);
+
+  const photoCount = useMemo(
+    () => allMediaItems.filter((m) => m.kind === 'image').length,
+    [allMediaItems]
+  );
+  const videoCount = useMemo(
+    () => allMediaItems.filter((m) => m.kind === 'video').length,
+    [allMediaItems]
+  );
+
+  const visibleMedia = useMemo(() => {
+    if (mediaTab === 'image') return allMediaItems.filter((m) => m.kind === 'image');
+    if (mediaTab === 'video') return allMediaItems.filter((m) => m.kind === 'video');
+    return allMediaItems;
+  }, [allMediaItems, mediaTab]);
+
+  useEffect(() => {
+    setActiveMediaIndex(0);
+  }, [mediaTab]);
+
   if (!unit) return null;
 
-  const basePhotos = unit.gallery_urls.length > 0 ? unit.gallery_urls : [unit.cover_image_url];
-  const photos = driveGalleryUrls && driveGalleryUrls.length > 0 ? driveGalleryUrls : basePhotos;
-  const currentPhoto = photos[Math.min(activePhotoIndex, photos.length - 1)];
+  const currentItem = visibleMedia[Math.min(activeMediaIndex, Math.max(0, visibleMedia.length - 1))];
   const driveFolderHref =
     unit.drive_folder_url ||
     (unitDriveFolderId ? `https://drive.google.com/drive/folders/${unitDriveFolderId}` : null);
 
   const handleCopyWhatsApp = async () => {
     try {
-      await navigator.clipboard.writeText(buildWhatsAppUnitPitch(unit));
+      const pitch = driveFolderHref
+        ? `${buildWhatsAppUnitPitch(unit)}\n\nرابط الصور والفيديوهات (Google Drive):\n${driveFolderHref}`
+        : buildWhatsAppUnitPitch(unit);
+      await navigator.clipboard.writeText(pitch);
       setCopiedWhatsApp(true);
-      onToast('تم نسخ تفاصيل الوحدة جاهزة للإرسال عبر واتساب', 'success');
+      onToast('تم نسخ تفاصيل الوحدة + رابط Drive جاهزة للإرسال عبر واتساب', 'success');
       setTimeout(() => setCopiedWhatsApp(false), 2200);
     } catch {
       onToast('تعذر النسخ التلقائي — يرجى النسخ يدوياً', 'error');
@@ -190,7 +230,7 @@ export function UnitModal({
         {/* Top Modal Header */}
         <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex items-start justify-between gap-4 shrink-0 bg-slate-50/80 dark:bg-[#1E293B]/60">
           <div className="min-w-0">
-            <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+            <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
               <span>تفاصيل الوحدة</span>
               <span aria-hidden="true">·</span>
               <span className="font-mono-tabular text-[#D4AF37] font-bold">{unit.code}</span>
@@ -198,6 +238,12 @@ export function UnitModal({
               <span>{unit.unit_type}</span>
               <span aria-hidden="true">·</span>
               <span>{unit.finishing}</span>
+              {unit.drive_category_path && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="truncate">{unit.drive_category_path}</span>
+                </>
+              )}
             </div>
             <h2
               id="unit-modal-title"
@@ -249,24 +295,46 @@ export function UnitModal({
 
         {/* Scrollable Content */}
         <div className="p-6 overflow-y-auto space-y-6">
-          {/* Photo Gallery Lightbox */}
+          {/* Unified Real Photos & Videos Gallery Lightbox */}
           <div className="space-y-3">
-            <div className="relative aspect-[16/9] rounded-xl overflow-hidden bg-slate-200 dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
-              <DriveImage
-                src={currentPhoto}
-                alt={`${unit.title} - صورة ${activePhotoIndex + 1}`}
-                className="w-full h-full object-cover"
-              />
-              <div className="absolute bottom-3 left-3 flex items-center gap-2">
-                <span className="px-2.5 py-1 rounded-md bg-slate-950/75 text-white text-xs font-mono-tabular">
-                  {activePhotoIndex + 1} / {photos.length}
-                </span>
-                {loadingDrivePhotos && (
-                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-slate-950/80 text-[#D4AF37] text-xs font-bold">
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    <span>جاري تحميل صور Drive...</span>
-                  </span>
-                )}
+            {/* Media Filter Bar & Drive Link */}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setMediaTab('all')}
+                  className={`px-3 py-1.5 rounded-lg font-bold border transition-colors cursor-pointer ${
+                    mediaTab === 'all'
+                      ? 'bg-[#D4AF37] text-[#0F172A] border-[#D4AF37]'
+                      : 'border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:border-[#D4AF37]'
+                  }`}
+                >
+                  الكل ({allMediaItems.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMediaTab('image')}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-bold border transition-colors cursor-pointer ${
+                    mediaTab === 'image'
+                      ? 'bg-[#D4AF37] text-[#0F172A] border-[#D4AF37]'
+                      : 'border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:border-[#D4AF37]'
+                  }`}
+                >
+                  <Camera className="w-3.5 h-3.5" />
+                  <span>صور ({photoCount})</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMediaTab('video')}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-bold border transition-colors cursor-pointer ${
+                    mediaTab === 'video'
+                      ? 'bg-rose-600 text-white border-rose-600'
+                      : 'border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:border-rose-500'
+                  }`}
+                >
+                  <Film className="w-3.5 h-3.5" />
+                  <span>فيديوهات ({videoCount})</span>
+                </button>
               </div>
 
               {driveFolderHref && (
@@ -274,21 +342,82 @@ export function UnitModal({
                   href={driveFolderHref}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="absolute top-3 left-3 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-950/75 hover:bg-slate-950 text-white text-xs font-bold backdrop-blur-sm transition-colors"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 dark:bg-slate-800 hover:bg-slate-800 dark:hover:bg-slate-700 text-white text-xs font-bold transition-colors"
                 >
                   <Camera className="w-3.5 h-3.5 text-[#D4AF37]" />
-                  <span>فتح مجلد الصور في Google Drive</span>
+                  <span>فتح مجلد Google Drive</span>
                   <ExternalLink className="w-3 h-3 opacity-80" />
                 </a>
               )}
+            </div>
 
-              {photos.length > 1 && (
+            {/* Main Viewer Stage */}
+            <div className="relative aspect-[16/9] rounded-xl overflow-hidden bg-slate-950 border border-slate-200 dark:border-slate-800">
+              {loadingDriveMedia && visibleMedia.length === 0 ? (
+                <div className="w-full h-full flex flex-col items-center justify-center text-slate-300 gap-2">
+                  <Loader2 className="w-8 h-8 text-[#D4AF37] animate-spin" />
+                  <span className="text-sm font-bold">
+                    جاري تحميل الصور والفيديوهات الحقيقية من Google Drive...
+                  </span>
+                </div>
+              ) : !currentItem ? (
+                <div className="w-full h-full flex flex-col items-center justify-center text-slate-400 gap-2 p-6 text-center">
+                  <ImageOff className="w-10 h-10 text-slate-500" />
+                  <div className="text-sm font-bold text-slate-200">
+                    لا توجد {mediaTab === 'video' ? 'فيديوهات' : 'صور'} داخل هذا القسم في مجلد
+                    Drive
+                  </div>
+                  {driveFolderHref && (
+                    <a
+                      href={driveFolderHref}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="mt-1 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#D4AF37] text-[#0F172A] text-xs font-extrabold"
+                    >
+                      <span>فتح المجلد على Google Drive</span>
+                      <ExternalLink className="w-3.5 h-3.5" />
+                    </a>
+                  )}
+                </div>
+              ) : currentItem.kind === 'video' ? (
+                <iframe
+                  key={currentItem.id}
+                  src={currentItem.previewUrl}
+                  title={currentItem.name}
+                  allow="autoplay; fullscreen"
+                  allowFullScreen
+                  className="w-full h-full border-0 bg-black"
+                />
+              ) : (
+                <DriveImage
+                  key={currentItem.id}
+                  src={currentItem.url}
+                  alt={`${unit.code} - ${currentItem.name}`}
+                  className="w-full h-full object-contain bg-slate-950"
+                />
+              )}
+
+              {currentItem && (
+                <div className="absolute bottom-3 left-3 flex items-center gap-2 pointer-events-none">
+                  <span className="px-2.5 py-1 rounded-md bg-slate-950/80 text-white text-xs font-mono-tabular">
+                    {activeMediaIndex + 1} / {visibleMedia.length}
+                  </span>
+                  <span className="px-2.5 py-1 rounded-md bg-slate-950/80 text-slate-200 text-xs max-w-[220px] truncate">
+                    {currentItem.kind === 'video' ? '🎬 ' : '📷 '}
+                    {currentItem.name}
+                  </span>
+                </div>
+              )}
+
+              {visibleMedia.length > 1 && currentItem?.kind !== 'video' && (
                 <>
                   <button
                     type="button"
-                    aria-label="الصورة السابقة"
+                    aria-label="السابق"
                     onClick={() =>
-                      setActivePhotoIndex((prev) => (prev - 1 + photos.length) % photos.length)
+                      setActiveMediaIndex(
+                        (prev) => (prev - 1 + visibleMedia.length) % visibleMedia.length
+                      )
                     }
                     className="absolute right-3 top-1/2 -translate-y-1/2 w-10 h-10 rounded-full bg-slate-950/65 text-white hover:bg-slate-950 flex items-center justify-center transition-colors cursor-pointer"
                   >
@@ -296,8 +425,10 @@ export function UnitModal({
                   </button>
                   <button
                     type="button"
-                    aria-label="الصورة التالية"
-                    onClick={() => setActivePhotoIndex((prev) => (prev + 1) % photos.length)}
+                    aria-label="التالي"
+                    onClick={() =>
+                      setActiveMediaIndex((prev) => (prev + 1) % visibleMedia.length)
+                    }
                     className="absolute left-3 top-1/2 -translate-y-1/2 w-10 h-10 rounded-full bg-slate-950/65 text-white hover:bg-slate-950 flex items-center justify-center transition-colors cursor-pointer"
                   >
                     <ChevronLeft className="w-5 h-5" />
@@ -306,24 +437,33 @@ export function UnitModal({
               )}
             </div>
 
-            {photos.length > 1 && (
+            {/* Unified Photos + Videos Thumbnails Strip */}
+            {visibleMedia.length > 1 && (
               <div className="flex items-center gap-2 overflow-x-auto pb-1">
-                {photos.map((url, idx) => (
+                {visibleMedia.map((item, idx) => (
                   <button
-                    key={`${url}-${idx}`}
+                    key={`${item.id}-${idx}`}
                     type="button"
-                    onClick={() => setActivePhotoIndex(idx)}
-                    className={`relative w-20 h-14 rounded-lg overflow-hidden shrink-0 border-2 transition-all cursor-pointer ${
-                      idx === activePhotoIndex
+                    onClick={() => setActiveMediaIndex(idx)}
+                    title={item.name}
+                    className={`relative w-24 h-16 rounded-lg overflow-hidden shrink-0 border-2 transition-all cursor-pointer bg-slate-900 ${
+                      idx === activeMediaIndex
                         ? 'border-[#D4AF37]'
-                        : 'border-transparent opacity-65 hover:opacity-100'
+                        : 'border-transparent opacity-70 hover:opacity-100'
                     }`}
                   >
                     <DriveImage
-                      src={url}
-                      alt={`معاينة ${idx + 1}`}
+                      src={item.thumbnailUrl}
+                      alt={item.name}
                       className="w-full h-full object-cover"
                     />
+                    {item.kind === 'video' && (
+                      <div className="absolute inset-0 bg-slate-950/45 flex items-center justify-center">
+                        <div className="w-7 h-7 rounded-full bg-rose-600/95 text-white flex items-center justify-center shadow">
+                          <Play className="w-3.5 h-3.5 fill-current mr-0.5" />
+                        </div>
+                      </div>
+                    )}
                   </button>
                 ))}
               </div>
@@ -335,25 +475,25 @@ export function UnitModal({
             <div>
               <div className="text-xs text-slate-500 dark:text-slate-400">السعر الإجمالي</div>
               <div className="text-lg font-extrabold text-[#D4AF37] font-mono-tabular mt-0.5">
-                {formatEgp(unit.price_egp)}
+                {unit.price_egp > 0 ? formatEgp(unit.price_egp) : 'يُحدد من الشيت'}
               </div>
             </div>
             <div>
               <div className="text-xs text-slate-500 dark:text-slate-400">المساحة</div>
               <div className="text-base font-bold text-slate-900 dark:text-white font-mono-tabular mt-0.5">
-                {unit.area_sqm} م²
+                {unit.area_sqm > 0 ? `${unit.area_sqm} م²` : '—'}
               </div>
             </div>
             <div>
               <div className="text-xs text-slate-500 dark:text-slate-400">التقسيم</div>
               <div className="text-base font-bold text-slate-900 dark:text-white mt-0.5">
-                {unit.rooms} غرف + {unit.bathrooms} حمام
+                {unit.rooms > 0 ? `${unit.rooms} غرف + ${unit.bathrooms} حمام` : unit.unit_type}
               </div>
             </div>
             <div>
-              <div className="text-xs text-slate-500 dark:text-slate-400">الدور</div>
+              <div className="text-xs text-slate-500 dark:text-slate-400">الدور / الاتجاه</div>
               <div className="text-base font-bold text-slate-900 dark:text-white mt-0.5">
-                {unit.floor}
+                {unit.floor !== '—' ? unit.floor : unit.orientation}
               </div>
             </div>
           </div>
@@ -417,12 +557,12 @@ export function UnitModal({
             {copiedWhatsApp ? (
               <>
                 <Check className="w-4 h-4" />
-                <span>تم نسخ تفاصيل الوحدة بنجاح للواتساب</span>
+                <span>تم نسخ تفاصيل الوحدة ورابط الصور للواتساب</span>
               </>
             ) : (
               <>
                 <MessageCircle className="w-4 h-4" />
-                <span>نسخ تفاصيل الوحدة للواتساب</span>
+                <span>نسخ تفاصيل الوحدة ورابط Drive للواتساب</span>
               </>
             )}
           </button>
@@ -434,7 +574,7 @@ export function UnitModal({
                 <ShieldAlert className="w-4 h-4" />
                 <span>ملاحظات إدارية سرية (تظهر للمدير التنفيذي والأدمن فقط)</span>
               </div>
-              <p className="text-sm text-slate-700 dark:text-slate-200">
+              <p className="text-sm text-slate-700 dark:text-slate-200 break-all">
                 {unit.private_admin_notes}
               </p>
             </div>
