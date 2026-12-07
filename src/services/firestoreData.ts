@@ -1362,16 +1362,32 @@ export async function fetchMonthlyDashboardFromFirestore(
       );
     }
 
-    // Fallback cleanly to local default templates if this month hasn't been saved in Firestore yet
+    // Fallback cleanly: use exact seed if available, otherwise return clean zeroed rows for unsaved months
     const defaults = createSeedMonthlyDashboards();
-    const fallback = defaults[periodKey] || defaults['2026_12'];
-    return buildSummaryFromRows(
-      month,
-      year,
-      fallback.leads_per_sales,
-      fallback.sqc_report,
-      counts
-    );
+    const paddedKey = `${year}_${String(month).padStart(2, '0')}`;
+    const exactSeed = defaults[paddedKey] || defaults[periodKey];
+    const baseTemplate = defaults['2026_12'];
+    const fallbackLeads = exactSeed
+      ? exactSeed.leads_per_sales
+      : baseTemplate.leads_per_sales.map((r) => ({
+          ...r,
+          distributor_first_transfer: 0,
+          distributor_transferred_to: r.distributor_transferred_to === null ? null : 0,
+          distributor_holding_now: 0,
+          mother_base_clients: 0,
+          mother_base_interested: 0,
+          previews_visits: 0,
+        }));
+    const fallbackSqc = exactSeed
+      ? exactSeed.sqc_report
+      : baseTemplate.sqc_report.map((r) => ({
+          ...r,
+          ads: 0,
+          data: 0,
+          clients: 0,
+          visits: 0,
+        }));
+    return buildSummaryFromRows(month, year, fallbackLeads, fallbackSqc, counts);
   } catch (error) {
     handleFirestoreError(error, OperationType.GET, `monthly_dashboards/${periodKey}`);
   }

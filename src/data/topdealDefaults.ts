@@ -124,6 +124,8 @@ export function createSeedTeamMembers(): Omit<DemoUserProfile, 'id' | 'username'
       title_ar: 'المدير التنفيذي',
       allowed_pages: [
         'dashboard',
+        'admin_audit',
+        'admin_analysis',
         'featured',
         'finished',
         'half_finished',
@@ -142,6 +144,8 @@ export function createSeedTeamMembers(): Omit<DemoUserProfile, 'id' | 'username'
       title_ar: 'مدير العمليات والبيانات',
       allowed_pages: [
         'dashboard',
+        'admin_audit',
+        'admin_analysis',
         'featured',
         'finished',
         'half_finished',
@@ -690,3 +694,204 @@ export function createSeedMonthlyDashboards(): Record<string, MonthlyDashboardSe
     '2026_11': { month: 11, year: 2026, leads_per_sales: nov2026Leads, sqc_report: nov2026Sqc },
   };
 }
+
+export function buildLocalPreviewDashboard(
+  month: number,
+  year: number,
+  counts: {
+    pending_phone_requests: number;
+    total_units: number;
+    available_units: number;
+    featured_units: number;
+    total_leads: number;
+  }
+) {
+  const all = createSeedMonthlyDashboards();
+  const key = `${year}_${String(month).padStart(2, '0')}`;
+  const exactSeed = all[key];
+  const baseTemplate = all['2026_12'];
+  const leads_per_sales = exactSeed
+    ? exactSeed.leads_per_sales
+    : baseTemplate.leads_per_sales.map((r) => ({
+        ...r,
+        distributor_first_transfer: 0,
+        distributor_transferred_to: r.distributor_transferred_to === null ? null : 0,
+        distributor_holding_now: 0,
+        mother_base_clients: 0,
+        mother_base_interested: 0,
+        previews_visits: 0,
+      }));
+  const sqc_report = exactSeed
+    ? exactSeed.sqc_report
+    : baseTemplate.sqc_report.map((r) => ({
+        ...r,
+        ads: 0,
+        data: 0,
+        clients: 0,
+        visits: 0,
+      }));
+
+  const leads_totals = {
+    distributor_first_transfer: leads_per_sales.reduce((s, r) => s + r.distributor_first_transfer, 0),
+    distributor_transferred_to: leads_per_sales.reduce(
+      (s, r) => s + (r.distributor_transferred_to ?? 0),
+      0
+    ),
+    distributor_holding_now: leads_per_sales.reduce((s, r) => s + r.distributor_holding_now, 0),
+    mother_base_clients: leads_per_sales.reduce((s, r) => s + r.mother_base_clients, 0),
+    mother_base_interested: leads_per_sales.reduce((s, r) => s + r.mother_base_interested, 0),
+    previews_visits: leads_per_sales.reduce((s, r) => s + r.previews_visits, 0),
+  };
+
+  const sqc_totals = {
+    ads: sqc_report.reduce((s, r) => s + r.ads, 0),
+    data: sqc_report.reduce((s, r) => s + (r.data ?? 0), 0),
+    clients: sqc_report.reduce((s, r) => s + (r.clients ?? 0), 0),
+    visits: sqc_report.reduce((s, r) => s + (r.visits ?? 0), 0),
+  };
+
+  return {
+    month,
+    year,
+    available_years: [2025, 2026, 2027],
+    distributor_leads: leads_totals.distributor_first_transfer,
+    mother_base_clients: leads_totals.mother_base_clients,
+    previews: leads_totals.previews_visits,
+    sqc_ads: sqc_totals.ads,
+    sqc_data: sqc_totals.data,
+    sqc_clients: sqc_totals.clients,
+    sqc_visits: sqc_totals.visits,
+    pending_phone_requests: counts.pending_phone_requests,
+    total_units: counts.total_units,
+    available_units: counts.available_units,
+    featured_units: counts.featured_units,
+    total_leads: counts.total_leads,
+    leads_per_sales,
+    leads_totals,
+    sqc_report,
+    sqc_totals,
+  };
+}
+
+export function createLocalPreviewAuditExtras(): SeedUnitItem[] {
+  return [
+    {
+      doc_id: 'preview_dup_phone_ahyaa',
+      id: 901,
+      code: 'FA100118',
+      title: 'شقة 185م² متشطب — الحي الثامن (نموذج دوبلكيت رقم مالك)',
+      unit_type: 'شقة سكنية',
+      location_category: 'أحياء',
+      orientation: 'أمامي',
+      district: 'الحي الثامن',
+      finishing: 'متشطب',
+      is_featured: false,
+      status: 'متاح',
+      price_rating: 'سعر عادي (في المتوسط)',
+      area_sqm: 185,
+      floor: 'الثالث',
+      rooms: 3,
+      bathrooms: 2,
+      price_egp: 3950000,
+      down_payment_egp: 3950000,
+      installment_years: 0,
+      utilities: {
+        water: true,
+        water_meter_type: 'عداد خاص',
+        electricity: true,
+        gas: true,
+        elevator: true,
+        garage: true,
+      },
+      public_notes: 'شقة أمامية بالحي الثامن — نموذج لمعاينة كشف الدوبلكيت مع سيلز آخر.',
+      private_admin_notes: 'نفس رقم المالك مسجل لدى أكثر من سيلز (داتا مشتركة + بروكر محتمل).',
+      owner_name: 'م. حاتم عبد الرحمن',
+      owner_phone: '01001234567',
+      assigned_sales_id: 'range_101_150',
+      assigned_sales_email: 'ayman@topdeal.investments',
+      assigned_sales_name: 'M.Ayman',
+      cover_image_url: IMG_LIVING,
+      gallery_urls: [IMG_LIVING, IMG_KITCHEN],
+      created_at: '2026-10-15T10:00:00Z',
+    },
+    {
+      doc_id: 'preview_err_manateq',
+      id: 902,
+      code: '100849',
+      title: 'شقة 160م² نصف تشطيب — المنطقة الرابعة (نموذج أخطاء بيانات)',
+      unit_type: 'شقة سكنية',
+      location_category: 'مناطق',
+      orientation: 'أمامي',
+      district: 'المنطقة الرابعة',
+      finishing: 'نصف تشطيب',
+      is_featured: false,
+      status: 'متاح',
+      price_rating: 'سعر مميز',
+      area_sqm: 160,
+      floor: '',
+      rooms: 3,
+      bathrooms: 2,
+      price_egp: 350000,
+      down_payment_egp: 350000,
+      installment_years: 0,
+      utilities: {
+        water: true,
+        water_meter_type: 'عداد عمومي',
+        electricity: true,
+        gas: false,
+        elevator: false,
+        garage: false,
+      },
+      public_notes: 'وحدة نصف تشطيب بالمنطقة الرابعة تحتاج مراجعة السعر والرقم.',
+      private_admin_notes: 'ملاحظة: الرقم ناقص رقمين والسعر ناقص صفر وصورها ناقصة.',
+      owner_name: 'غير مسجل',
+      owner_phone: '010998877',
+      assigned_sales_id: 'range_201_250',
+      assigned_sales_email: 'saif@topdeal.investments',
+      assigned_sales_name: 'saif',
+      cover_image_url: IMG_HALF,
+      gallery_urls: [IMG_HALF],
+      created_at: '2026-10-10T09:00:00Z',
+    },
+    {
+      doc_id: 'preview_dup_code_compound',
+      id: 903,
+      code: 'KF300801',
+      title: 'شقة 175م² متشطب — كمبوند البروج (نموذج تكرار كود)',
+      unit_type: 'شقة سكنية',
+      location_category: 'كمبوند',
+      orientation: 'أمامي',
+      district: 'كمبوند البروج',
+      finishing: 'متشطب',
+      is_featured: true,
+      status: 'متاح',
+      price_rating: 'سعر عادي (في المتوسط)',
+      area_sqm: 175,
+      floor: 'الثاني',
+      rooms: 3,
+      bathrooms: 2,
+      price_egp: 7900000,
+      down_payment_egp: 7900000,
+      installment_years: 0,
+      utilities: {
+        water: true,
+        water_meter_type: 'عداد خاص',
+        electricity: true,
+        gas: true,
+        elevator: true,
+        garage: true,
+      },
+      public_notes: 'نموذج لمعاينة اكتشاف تكرار كود الوحدة KF300801 داخل تبويب كمبوندات - متشطب.',
+      private_admin_notes: 'تكرار كود KF300801 + صور ناقصة.',
+      owner_name: 'أ. شريف المنصور',
+      owner_phone: '01122334455',
+      assigned_sales_id: 'range_301_350',
+      assigned_sales_email: 'mahmoud@topdeal.investments',
+      assigned_sales_name: 'Farah Hammam',
+      cover_image_url: IMG_FACADE,
+      gallery_urls: [IMG_FACADE],
+      created_at: '2026-11-01T12:00:00Z',
+    },
+  ];
+}
+

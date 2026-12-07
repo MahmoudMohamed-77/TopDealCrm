@@ -1,10 +1,12 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowUpLeft,
   BarChart3,
   Calendar,
   Check,
+  Database,
   FileSpreadsheet,
+  Filter,
   KeyRound,
   LogOut,
   Pencil,
@@ -12,6 +14,7 @@ import {
   Search,
   SlidersHorizontal,
   Table2,
+  Upload,
   Users,
   X,
 } from 'lucide-react';
@@ -39,7 +42,18 @@ import {
   type LoadedMasterWorkbook,
   type SheetTabMapping,
 } from '../services/googleSheetsMaster';
-import type { DashboardSummary, SqcReportRow, UserRole } from '../types';
+import type {
+  DashboardSummary,
+  Lead,
+  LeadsPerSalesRow,
+  PropertyUnit,
+  SqcReportRow,
+  UserRole,
+} from '../types';
+import {
+  normalizeAgentKey,
+  type AdminMotherSnapshot,
+} from '../utils/adminMotherCsvParser';
 
 interface DashboardTabProps {
   summary: DashboardSummary | null;
@@ -47,6 +61,10 @@ interface DashboardTabProps {
   selectedMonth: number;
   selectedYear: number;
   loading: boolean;
+  motherSnapshot?: AdminMotherSnapshot | null;
+  leads?: Lead[];
+  units?: PropertyUnit[];
+  onUploadMotherCsv?: (file: File) => Promise<void>;
   onChangePeriod: (month: number, year: number) => void;
   onUpdateSqcRow: (payload: {
     month: number;
@@ -86,6 +104,10 @@ export function DashboardTab({
   selectedMonth,
   selectedYear,
   loading,
+  motherSnapshot = null,
+  leads = [],
+  units = [],
+  onUploadMotherCsv,
   onChangePeriod,
   onUpdateSqcRow,
   onNavigateTab,
@@ -96,6 +118,10 @@ export function DashboardTab({
   const [leadsChartMetric, setLeadsChartMetric] =
     useState<LeadsChartMetric>('distributor_holding_now');
   const [sqcSearch, setSqcSearch] = useState('');
+  const [selectedSalesFilter, setSelectedSalesFilter] = useState<string>('ALL');
+  const [syncLiveMother, setSyncLiveMother] = useState<boolean>(true);
+  const [uploadingCsv, setUploadingCsv] = useState(false);
+  const csvInputRef = useRef<HTMLInputElement | null>(null);
   const [editingRowId, setEditingRowId] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState({ ads: '0', data: '', clients: '', visits: '' });
   const [savingRow, setSavingRow] = useState(false);
@@ -202,16 +228,212 @@ export function DashboardTab({
     if (!workbook) return null;
     return computeMasterDashboardFromWorkbook(workbook, tabMapping, selectedMonth, selectedYear, {
       pending_phone_requests: summary?.pending_phone_requests ?? 0,
-      total_units: summary?.total_units ?? 0,
-      available_units: summary?.available_units ?? 0,
-      featured_units: summary?.featured_units ?? 0,
-      total_leads: summary?.total_leads ?? 0,
+      total_units: motherSnapshot?.totalCompanyUnits ?? summary?.total_units ?? units.length,
+      available_units: summary?.available_units ?? units.filter((u) => u.status === 'متاح').length,
+      featured_units: summary?.featured_units ?? units.filter((u) => u.is_featured).length,
+      total_leads: leads.length || summary?.total_leads || 0,
     });
-  }, [workbook, tabMapping, selectedMonth, selectedYear, summary]);
+  }, [workbook, tabMapping, selectedMonth, selectedYear, summary, motherSnapshot, units, leads.length]);
 
-  const activeSummary = liveComputed?.summary ?? summary;
   const isLiveSheetMode = Boolean(liveComputed);
-  const canEdit = (activeRole === 'CEO' || activeRole === 'ADMIN') && !isLiveSheetMode;
+
+  // Dynamically sync Dashboard KPIs, SQC Data, and Leads with Admin Master Mother Database + live CRM leads/units + Sales filter
+  const { activeSummary, availableSalesFilterNames } = useMemo(() => {
+    const base = liveComputed?.summary ?? summary;
+    if (!base) {
+      return { activeSummary: null, availableSalesFilterNames: [] as string[] };
+    }
+
+    let nextLeadsRows: LeadsPerSalesRow[] = base.leads_per_sales.map((r) => ({ ...r }));
+    let nextSqcRows: SqcReportRow[] = base.sqc_report.map((r) => ({ ...r }));
+
+    if (!isLiveSheetMode && syncLiveMother) {
+      // 1. Sync SQC Data column dynamically with real Admin Master Mother Database (1,010 units across 23 sales agents)
+      if (motherSnapshot && motherSnapshot.salesCounts.length > 0) {
+        const motherByKey = new Map(
+          motherSnapshot.salesCounts.map((s) => [normalizeAgentKey(s.salesName), s])
+        );
+        const matchedKeys = new Set<string>();
+
+        nextSqcRows = nextSqcRows
+          .filter((r) => normalizeAgentKey(r.sales_r) !== 'spare')
+          .map((row) => {
+            const key = normalizeAgentKey(row.sales_r);
+            const m = motherByKey.get(key);
+            if (!m) return row;
+            matchedKeys.add(key);
+            return {
+              ...row,
+              data: m.activeUnits,
+            };
+          });
+
+        // Include remaining real agents from Admin Master Mother Database not in the static SQC list
+        for (const m of motherSnapshot.salesCounts) {
+          const key = normalizeAgentKey(m.salesName);
+          if (matchedKeys.has(key) || m.activeUnits <= 0) continue;
+          nextSqcRows.push({
+            id: `mother_${key.replace(/\s+/g, '_')}`,
+            sales_r: m.salesName,
+            sales_d: m.salesName,
+            ads: 0,
+            data: m.activeUnits,
+            clients: null,
+            visits: null,
+          });
+        }
+      }
+
+      // 2. Sync live CRM leads (created/updated in selected month or live added leads) into Leads per sales & KPIs
+      if (leads.length > 0) {
+        const liveByKey = new Map<
+          string,
+          { displayName: string; total: number; holding: number; interested: number; previews: number }
+        >();
+
+        for (const lead of leads) {
+          const dt = new Date(lead.created_at);
+          const matchesSelectedPeriod =
+            !Number.isNaN(dt.getTime()) &&
+            dt.getMonth() + 1 === selectedMonth &&
+            dt.getFullYear() === selectedYear;
+          // In Dec 2026 (default live workspace month), include all current CRM leads; in other months, filter by month/year
+          if (!matchesSelectedPeriod && !(selectedMonth === 12 && selectedYear === 2026)) {
+            continue;
+          }
+          const rawName = lead.assigned_sales_name || 'غير محدد';
+          const key = normalizeAgentKey(rawName);
+          const entry = liveByKey.get(key) || {
+            displayName: rawName,
+            total: 0,
+            holding: 0,
+            interested: 0,
+            previews: 0,
+          };
+          entry.total += 1;
+          if (lead.status === 'جديد') entry.holding += 1;
+          if (lead.status === 'متابعة' || lead.status === 'معاينة') entry.interested += 1;
+          if (lead.status === 'معاينة' || lead.status === 'تم البيع') entry.previews += 1;
+          liveByKey.set(key, entry);
+        }
+
+        const matchedLeadKeys = new Set<string>();
+        nextLeadsRows = nextLeadsRows.map((row) => {
+          const key = normalizeAgentKey(row.sales_name);
+          const live = liveByKey.get(key);
+          if (!live) return row;
+          matchedLeadKeys.add(key);
+          return {
+            ...row,
+            distributor_first_transfer: Math.max(row.distributor_first_transfer, live.holding),
+            distributor_holding_now: Math.max(row.distributor_holding_now, live.holding),
+            mother_base_clients: Math.max(row.mother_base_clients, live.total),
+            mother_base_interested: Math.max(row.mother_base_interested, live.interested),
+            previews_visits: Math.max(row.previews_visits, live.previews),
+          };
+        });
+
+        for (const [key, live] of liveByKey.entries()) {
+          if (matchedLeadKeys.has(key)) continue;
+          nextLeadsRows.push({
+            id: `live_lps_${key.replace(/\s+/g, '_')}`,
+            sales_name: live.displayName,
+            distributor_first_transfer: live.holding,
+            distributor_transferred_to: 0,
+            distributor_holding_now: live.holding,
+            mother_base_clients: live.total,
+            mother_base_interested: live.interested,
+            previews_visits: live.previews,
+          });
+        }
+      }
+    }
+
+    // Build Sales Filter dropdown options from all agents present in SQC / Admin Mother / Leads
+    const salesOptionMap = new Map<string, string>();
+    for (const r of nextSqcRows) {
+      const k = normalizeAgentKey(r.sales_r);
+      if (k && k !== 'spare' && !salesOptionMap.has(k)) salesOptionMap.set(k, r.sales_r);
+    }
+    for (const r of nextLeadsRows) {
+      if (r.sales_name === 'Blank / unknown name') continue;
+      const k = normalizeAgentKey(r.sales_name);
+      if (k && !salesOptionMap.has(k)) salesOptionMap.set(k, r.sales_name);
+    }
+    const availableSalesFilterNames = Array.from(salesOptionMap.values());
+
+    // 3. Apply Sales Filter dynamically across KPIs, Tables, and Charts
+    if (selectedSalesFilter !== 'ALL') {
+      const targetKey = normalizeAgentKey(selectedSalesFilter);
+      nextLeadsRows = nextLeadsRows.filter(
+        (r) => normalizeAgentKey(r.sales_name) === targetKey
+      );
+      nextSqcRows = nextSqcRows.filter((r) => normalizeAgentKey(r.sales_r) === targetKey);
+    }
+
+    const leads_totals = {
+      distributor_first_transfer: nextLeadsRows.reduce((s, r) => s + r.distributor_first_transfer, 0),
+      distributor_transferred_to: nextLeadsRows.reduce(
+        (s, r) => s + (r.distributor_transferred_to ?? 0),
+        0
+      ),
+      distributor_holding_now: nextLeadsRows.reduce((s, r) => s + r.distributor_holding_now, 0),
+      mother_base_clients: nextLeadsRows.reduce((s, r) => s + r.mother_base_clients, 0),
+      mother_base_interested: nextLeadsRows.reduce((s, r) => s + r.mother_base_interested, 0),
+      previews_visits: nextLeadsRows.reduce((s, r) => s + r.previews_visits, 0),
+    };
+
+    const sqc_totals = {
+      ads: nextSqcRows.reduce((s, r) => s + r.ads, 0),
+      data: nextSqcRows.reduce((s, r) => s + (r.data ?? 0), 0),
+      clients: nextSqcRows.reduce((s, r) => s + (r.clients ?? 0), 0),
+      visits: nextSqcRows.reduce((s, r) => s + (r.visits ?? 0), 0),
+    };
+
+    const computedSummary: DashboardSummary = {
+      ...base,
+      distributor_leads: leads_totals.distributor_first_transfer,
+      mother_base_clients: leads_totals.mother_base_clients,
+      previews: leads_totals.previews_visits,
+      sqc_ads: sqc_totals.ads,
+      sqc_data: sqc_totals.data,
+      sqc_clients: sqc_totals.clients,
+      sqc_visits: sqc_totals.visits,
+      total_units: motherSnapshot?.totalCompanyUnits ?? base.total_units,
+      total_leads: leads.length || base.total_leads,
+      leads_per_sales: nextLeadsRows,
+      leads_totals,
+      sqc_report: nextSqcRows,
+      sqc_totals,
+    };
+
+    return { activeSummary: computedSummary, availableSalesFilterNames };
+  }, [
+    liveComputed,
+    summary,
+    isLiveSheetMode,
+    syncLiveMother,
+    motherSnapshot,
+    leads,
+    selectedMonth,
+    selectedYear,
+    selectedSalesFilter,
+  ]);
+
+  const canEdit =
+    (activeRole === 'CEO' || activeRole === 'ADMIN') && !isLiveSheetMode && !syncLiveMother;
+
+  const handleUploadCsvFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file || !onUploadMotherCsv) return;
+    setUploadingCsv(true);
+    try {
+      await onUploadMotherCsv(file);
+    } finally {
+      setUploadingCsv(false);
+      e.target.value = '';
+    }
+  };
 
   const leadsChartData = useMemo(() => {
     if (!activeSummary) return [];
@@ -275,8 +497,8 @@ export function DashboardTab({
   if ((loading && !activeSummary) || !activeSummary) {
     return (
       <div className="space-y-6">
-        <div className="grid grid-cols-2 sm:grid-cols-4 xl:grid-cols-7 gap-3">
-          {[1, 2, 3, 4, 5, 6, 7].map((n) => (
+        <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-3">
+          {[1, 2, 3, 4, 5, 6].map((n) => (
             <div
               key={n}
               className="h-24 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#1E293B] animate-pulse"
@@ -301,12 +523,6 @@ export function DashboardTab({
       sub: 'عملاء القاعدة الأم',
       value: activeSummary.mother_base_clients,
       accent: 'text-slate-900 dark:text-white',
-    },
-    {
-      label: 'Previews',
-      sub: 'المعاينات',
-      value: activeSummary.previews,
-      accent: 'text-emerald-600 dark:text-emerald-400',
     },
     {
       label: 'SQC Ads',
@@ -342,18 +558,68 @@ export function DashboardTab({
 
   return (
     <div className="space-y-7">
-      {/* Executive Header + Month / Year Filter Strip */}
-      <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#1E293B] p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+      {/* Executive Header + Month / Year / Sales Filter Strip */}
+      <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#1E293B] p-5 flex flex-col xl:flex-row xl:items-center justify-between gap-4">
         <div>
           <p className="text-xs font-bold text-[#9c7d1d] dark:text-[#D4AF37] mb-1">
-            {workbook ? `${workbook.spreadsheetTitle} · Live Google Sheets` : 'Master Data Center — Dashboard'}
+            {workbook
+              ? `${workbook.spreadsheetTitle} · Live Google Sheets`
+              : syncLiveMother && motherSnapshot
+                ? `متزامن حياً مع ${motherSnapshot.sourceName} (${motherSnapshot.totalCompanyUnits.toLocaleString('en-US')} وحدة) + CRM`
+                : 'Master Data Center — Monthly SQC Report'}
           </p>
           <h1 className="text-2xl font-extrabold text-slate-900 dark:text-white tracking-tight">
             لوحة المتابعة التنفيذية وتقرير SQC الشهري
           </h1>
         </div>
 
-        <div className="flex flex-wrap items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2.5">
+          {/* Dynamic Live Sync Mode Toggle */}
+          {!isLiveSheetMode && (
+            <div className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800">
+              <button
+                type="button"
+                onClick={() => setSyncLiveMother(true)}
+                className={`px-2.5 py-1.5 rounded-md text-xs font-extrabold cursor-pointer transition-colors whitespace-nowrap ${
+                  syncLiveMother
+                    ? 'bg-[#D4AF37] text-[#0F172A]'
+                    : 'text-slate-600 dark:text-slate-300'
+                }`}
+              >
+                تزامن حي مع Admin Mother
+              </button>
+              <button
+                type="button"
+                onClick={() => setSyncLiveMother(false)}
+                className={`px-2.5 py-1.5 rounded-md text-xs font-extrabold cursor-pointer transition-colors whitespace-nowrap ${
+                  !syncLiveMother
+                    ? 'bg-[#D4AF37] text-[#0F172A]'
+                    : 'text-slate-600 dark:text-slate-300'
+                }`}
+              >
+                تعديل SQC يدوياً
+              </button>
+            </div>
+          )}
+
+          {/* Sales Agent Dynamic Filter */}
+          <div className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#0F172A] px-2.5 py-1.5">
+            <Filter className="w-3.5 h-3.5 text-[#D4AF37] shrink-0" />
+            <select
+              aria-label="تصفية لوحة المتابعة حسب السيلز"
+              value={selectedSalesFilter}
+              onChange={(e) => setSelectedSalesFilter(e.target.value)}
+              className="bg-transparent text-xs font-extrabold text-slate-900 dark:text-white focus:outline-none"
+            >
+              <option value="ALL">كل السيلز ({availableSalesFilterNames.length})</option>
+              {availableSalesFilterNames.map((name) => (
+                <option key={name} value={name}>
+                  {name}
+                </option>
+              ))}
+            </select>
+          </div>
+
           {/* Month / Year Selectors matching Master Data Center */}
           <div className="inline-flex items-center gap-2 rounded-lg border border-[#D4AF37]/40 bg-[#D4AF37]/10 px-3 py-1.5">
             <Calendar className="w-4 h-4 text-[#9c7d1d] dark:text-[#D4AF37] shrink-0" />
@@ -414,6 +680,118 @@ export function DashboardTab({
           )}
         </div>
       </div>
+
+      {/* Live Admin Master Mother Database Executive Strip (Admin & CEO) */}
+      {motherSnapshot && (activeRole === 'CEO' || activeRole === 'ADMIN') && (
+        <section className="rounded-xl border border-[#D4AF37]/35 bg-white dark:bg-[#1E293B] p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-xs font-extrabold text-slate-900 dark:text-white">
+              <Database className="w-4 h-4 text-[#D4AF37]" />
+              <span>
+                مؤشرات Admin Master Mother Database الحية (تتحدث تلقائياً مع تحديث الشيت أو CSV)
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {onUploadMotherCsv && (
+                <>
+                  <input
+                    ref={csvInputRef}
+                    type="file"
+                    accept=".csv,text/csv"
+                    onChange={handleUploadCsvFile}
+                    className="hidden"
+                  />
+                  <button
+                    type="button"
+                    disabled={uploadingCsv}
+                    onClick={() => csvInputRef.current?.click()}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#D4AF37] hover:bg-[#c5a02e] text-[#0F172A] text-xs font-extrabold cursor-pointer disabled:opacity-60"
+                  >
+                    <Upload className="w-3.5 h-3.5" />
+                    <span>{uploadingCsv ? 'جاري التحديث...' : 'تحديث CSV (Admin Mother)'}</span>
+                  </button>
+                </>
+              )}
+              <button
+                type="button"
+                onClick={() => onNavigateTab('admin_analysis')}
+                className="text-xs font-extrabold text-[#9c7d1d] dark:text-[#D4AF37] hover:underline cursor-pointer"
+              >
+                فتح التحليلات الإدارية (13 جدول) ←
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+            <button
+              type="button"
+              onClick={() => onNavigateTab('admin_analysis')}
+              className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0F172A] hover:border-[#D4AF37] p-3 text-right transition-colors cursor-pointer"
+            >
+              <div className="text-[11px] font-bold text-slate-500 dark:text-slate-400">
+                إجمالي وحدات Admin Mother
+              </div>
+              <div className="text-xl font-extrabold font-mono-tabular text-[#9c7d1d] dark:text-[#D4AF37] mt-0.5">
+                {motherSnapshot.totalCompanyUnits.toLocaleString('en-US')}
+              </div>
+              <div className="text-[10px] text-slate-500 mt-0.5">
+                {motherSnapshot.salesCounts.length} سيلز · {motherSnapshot.companyUnitsMatrix.flat.length} تبويب
+              </div>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onNavigateTab('admin_audit')}
+              className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0F172A] hover:border-rose-500 p-3 text-right transition-colors cursor-pointer"
+            >
+              <div className="text-[11px] font-bold text-slate-500 dark:text-slate-400">
+                الدوبلكيت والأخطاء والأدوار
+              </div>
+              <div className="text-xl font-extrabold font-mono-tabular text-rose-600 dark:text-rose-400 mt-0.5">
+                {motherSnapshot.duplicatesMatrix.total} / {motherSnapshot.dataErrorsMatrix.total} /{' '}
+                {motherSnapshot.floorReviewMatrix.total}
+              </div>
+              <div className="text-[10px] text-slate-500 mt-0.5">
+                دوبلكيت · أخطاء بيانات · مراجعة أدوار
+              </div>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onNavigateTab('admin_analysis')}
+              className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0F172A] hover:border-amber-500 p-3 text-right transition-colors cursor-pointer"
+            >
+              <div className="text-[11px] font-bold text-slate-500 dark:text-slate-400">
+                إنذارات السحب والمتابعة
+              </div>
+              <div className="text-xl font-extrabold font-mono-tabular text-amber-600 dark:text-amber-400 mt-0.5">
+                {motherSnapshot.withdrawalDetailedMatrix.grandTotal} /{' '}
+                {motherSnapshot.followUpDetailedMatrix.grandTotal}
+              </div>
+              <div className="text-[10px] text-slate-500 mt-0.5">
+                إنذار سحب · وحدة متابعة
+              </div>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onNavigateTab('admin_analysis')}
+              className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0F172A] hover:border-sky-500 p-3 text-right transition-colors cursor-pointer"
+            >
+              <div className="text-[11px] font-bold text-slate-500 dark:text-slate-400">
+                بدون صور · بروكر · شير
+              </div>
+              <div className="text-xl font-extrabold font-mono-tabular text-sky-600 dark:text-sky-400 mt-0.5">
+                {motherSnapshot.missingPhotosMatrix.total} / {motherSnapshot.brokersMatrix.total} /{' '}
+                {motherSnapshot.sharedAndFlaggedRecords.length}
+              </div>
+              <div className="text-[10px] text-slate-500 mt-0.5">
+                وحدة بدون صور · بروكر · داتا مشتركة
+              </div>
+            </button>
+          </div>
+        </section>
+      )}
 
       {/* Live Google Sheets Master Data Center Connector */}
       <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#1E293B] p-4 space-y-3">
@@ -557,8 +935,8 @@ export function DashboardTab({
         )}
       </section>
 
-      {/* Exact 7-Column Master Data Center KPI Strip */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 xl:grid-cols-7 gap-3">
+      {/* 6-Column Master Data Center KPI Strip */}
+      <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-3">
         {kpiCards.map((card) => (
           <div
             key={card.label}

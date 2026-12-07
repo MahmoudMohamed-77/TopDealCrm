@@ -18,6 +18,10 @@ import {
   fetchMasterWorkbookFromGoogleSheets,
   type LoadedSheetTab,
 } from './googleSheetsMaster';
+import {
+  parseAdminMotherAnalysisRows,
+  type AdminMotherSnapshot,
+} from '../utils/adminMotherCsvParser';
 
 function norm(v: unknown): string {
   return String(v ?? '')
@@ -327,6 +331,7 @@ export interface ParsedMasterMotherWorkbook {
   tabsScanned: number;
   allocations: Array<SalesRangeAllocation & { assigned_email?: string }>;
   units: SeedUnitItem[];
+  motherSnapshot?: AdminMotherSnapshot;
 }
 
 export async function readMasterMotherDatabaseSheet(
@@ -388,10 +393,22 @@ export async function readMasterMotherDatabaseSheet(
     }
   }
 
+  // Parse live Analysis Control tab into AdminMotherSnapshot when present
+  const analysisTab = workbook.tabs.find((t) =>
+    t.title.toLowerCase().includes('analysis')
+  );
+  const motherSnapshot = analysisTab
+    ? parseAdminMotherAnalysisRows(
+        analysisTab.rows.map((r) => r.map((c) => String(c ?? ''))),
+        `${workbook.spreadsheetTitle} — ${analysisTab.title}`
+      )
+    : undefined;
+
   return {
     spreadsheetTitle: workbook.spreadsheetTitle,
     tabsScanned: workbook.tabs.length,
     allocations,
     units,
+    motherSnapshot,
   };
 }

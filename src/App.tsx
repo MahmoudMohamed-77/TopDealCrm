@@ -40,6 +40,22 @@ import { PropertyCatalogTab } from './components/PropertyCatalogTab';
 import { AddSalesFormModal, RegisterDataLauncherModal } from './components/SalesFormsModal';
 import { TopDealLogo } from './components/TopDealLogo';
 import { UnitModal } from './components/UnitModal';
+import {
+  buildLocalPreviewDashboard,
+  createLocalPreviewAuditExtras,
+  createSeedLeads,
+  createSeedSalesAllocations,
+  createSeedTeamMembers,
+  createSeedUnits,
+  DEFAULT_RESPONDER_FORM_URL,
+  generateTopDealUnitCode,
+  IMG_FACADE,
+  IMG_HALF,
+  IMG_LIVING,
+  IMG_VILLA,
+  TOP_DEAL_CODE_MATRIX,
+  TOP_DEAL_PREFIX_LEGEND,
+} from './data/topdealDefaults';
 import { testFirestoreConnection } from './services/firebaseClient';
 import {
   createLeadInFirestore,
@@ -98,6 +114,15 @@ import type {
   UserRole,
 } from './types';
 import { computeSheetAuditReport } from './utils/adminAnalysisEngine';
+import {
+  parseAdminMotherAnalysisCsv,
+  type AdminMotherSnapshot,
+} from './utils/adminMotherCsvParser';
+
+const DEFAULT_ADMIN_MOTHER_CSV_URL =
+  '/assets/aistudio/Admin_Master_Mother_Database_-_Top_Deal_d384e72b';
+const ADMIN_MOTHER_CSV_STORAGE_KEY = 'topdeal_admin_mother_csv_v1';
+const ADMIN_MOTHER_SOURCE_STORAGE_KEY = 'topdeal_admin_mother_source_v1';
 
 interface ToastItem {
   id: number;
@@ -109,6 +134,7 @@ export default function App() {
   const [darkMode, setDarkMode] = useState(true);
   const [authReady, setAuthReady] = useState(false);
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [showLoginScreen, setShowLoginScreen] = useState(false);
   const [realUser, setRealUser] = useState<DemoUserProfile | null>(null);
   const [unauthorizedAccount, setUnauthorizedAccount] = useState<{
     email: string;
@@ -124,7 +150,7 @@ export default function App() {
   const [initializingDb, setInitializingDb] = useState(false);
 
   const [teamUsers, setTeamUsers] = useState<DemoUserProfile[]>([]);
-  const [activeTab, setActiveTab] = useState<PageKey>('dashboard');
+  const [activeTab, setActiveTab] = useState<PageKey>('admin_analysis');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const [units, setUnits] = useState<UnitWithDocId[]>([]);
@@ -135,6 +161,7 @@ export default function App() {
   const [dashboardMonth, setDashboardMonth] = useState(12);
   const [dashboardYear, setDashboardYear] = useState(2026);
   const [masterDb, setMasterDb] = useState<MasterDatabasePayload | null>(null);
+  const [motherSnapshot, setMotherSnapshot] = useState<AdminMotherSnapshot | null>(null);
   const [salesForms, setSalesForms] = useState<SalesFormItem[]>([]);
   const [loading, setLoading] = useState(false);
 
@@ -169,16 +196,170 @@ export default function App() {
     testFirestoreConnection().catch(() => {});
   }, []);
 
-  // Unified Company Google Sign-In listener (Firebase Auth + read-only Sheets scope)
+  // Load real Admin Master Mother Database Analysis Control data (localStorage override or bundled CSV)
+  useEffect(() => {
+    let active = true;
+    const loadMotherCsv = async () => {
+      try {
+        const cachedCsv = localStorage.getItem(ADMIN_MOTHER_CSV_STORAGE_KEY);
+        const cachedSource =
+          localStorage.getItem(ADMIN_MOTHER_SOURCE_STORAGE_KEY) ||
+          'Admin Master Mother Database - Top Deal';
+        if (cachedCsv) {
+          const parsed = parseAdminMotherAnalysisCsv(cachedCsv, cachedSource);
+          if (active && parsed.totalCompanyUnits > 0) {
+            setMotherSnapshot(parsed);
+            return;
+          }
+        }
+      } catch {
+        // Ignore storage access errors and fall back to bundled CSV
+      }
+
+      try {
+        const res = await fetch(DEFAULT_ADMIN_MOTHER_CSV_URL);
+        if (!res.ok) return;
+        const csvText = await res.text();
+        if (!active || !csvText.trim()) return;
+        const parsed = parseAdminMotherAnalysisCsv(
+          csvText,
+          'Admin Master Mother Database - Top Deal'
+        );
+        if (active) setMotherSnapshot(parsed);
+      } catch {
+        // Keep fallback live computation if CSV fetch fails
+      }
+    };
+    loadMotherCsv();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleUploadMotherCsv = useCallback(
+    async (file: File) => {
+      try {
+        const text = await file.text();
+        const parsed = parseAdminMotherAnalysisCsv(text, file.name);
+        if (parsed.companyUnitsMatrix.flat.length === 0 && parsed.salesCounts.length === 0) {
+          throw new Error(
+            'تعذر قراءة جداول Analysis Control من الملف. تأكد من تصدير تبويب Analysis Control بصيغة CSV من Admin Master Mother Database.'
+          );
+        }
+        setMotherSnapshot(parsed);
+        try {
+          localStorage.setItem(ADMIN_MOTHER_CSV_STORAGE_KEY, text);
+          localStorage.setItem(ADMIN_MOTHER_SOURCE_STORAGE_KEY, file.name);
+        } catch {
+          // Ignore quota error for very large CSV files
+        }
+        pushToast(
+          `تم تحديث التحليلات الإدارية من "${file.name}" (${parsed.totalCompanyUnits} وحدة · ${parsed.duplicatesMatrix.total} دوبلكيت · ${parsed.dataErrorsMatrix.total} أخطاء)`,
+          'success'
+        );
+      } catch (err) {
+        pushToast(
+          err instanceof Error ? err.message : 'تعذر قراءة ملف Admin Master Mother CSV',
+          'error'
+        );
+      }
+    },
+    [pushToast]
+  );
+
+  const loadLocalPreviewWorkspace = useCallback(() => {
+    const members: DemoUserProfile[] = createSeedTeamMembers().map((m) => ({
+      ...m,
+      id: m.email.toLowerCase().replace(/[^a-z0-9]/g, '_'),
+      username: m.email.split('@')[0],
+    }));
+    const ceoProfile = members[0];
+    const seedUnits: UnitWithDocId[] = [...createSeedUnits(), ...createLocalPreviewAuditExtras()].map(
+      (u) => ({
+        ...u,
+        phone_unlocked: true,
+        phone_request_status: null,
+      })
+    );
+    const seedLeads: LeadWithDocId[] = createSeedLeads().map((l) => ({
+      ...l,
+      phone_unlocked: true,
+      phone_request_status: null,
+    }));
+    const seedAllocations = createSeedSalesAllocations();
+    const seedForms: SalesFormItem[] = [
+      {
+        id: 'preview_form_master',
+        title: 'فورم تسجيل بيانات الوحدات — الشروق (Google Form)',
+        description: 'النموذج الرسمي لإدخال الوحدات الجديدة في قاعدة بيانات Admin Master Mother Database.',
+        mode: 'GOOGLE_FORM',
+        form_url: DEFAULT_RESPONDER_FORM_URL,
+        assigned_user_id: 'ALL',
+        assigned_user_name: 'جميع فريق المبيعات',
+        created_by_name: ceoProfile.display_name,
+        created_at: new Date().toISOString(),
+      },
+    ];
+    const seedPhoneRequests: PhoneRequestWithDocId[] = [
+      {
+        doc_id: 'preview_req_1',
+        id: 1,
+        request_code: 'PR-1001',
+        requested_by_id: 'mahmoud_topdeal_investments',
+        requested_by_email: 'mahmoud@topdeal.investments',
+        requested_by_email_key: 'mahmoud_topdeal_investments',
+        requested_by_name: 'Mahmoud Tawfik',
+        target_type: 'UNIT',
+        unit_id: seedUnits[0]?.doc_id || 'unit_1',
+        target_ref: seedUnits[0]?.code || 'KF300801',
+        target_label: `${seedUnits[0]?.code || 'KF300801'} — ${seedUnits[0]?.district || 'كمبوند البروج'}`,
+        reason: 'عميل جاد يطلب معاينة اليوم الساعة 4 عصراً.',
+        status: 'PENDING',
+        decided_by_name: null,
+        created_at: new Date().toISOString(),
+        decided_at: null,
+      },
+    ];
+
+    setRealUser(ceoProfile);
+    setTeamUsers(members);
+    setUnits(seedUnits);
+    setLeads(seedLeads);
+    setPhoneRequests(seedPhoneRequests);
+    setPendingCount(1);
+    setSalesForms(seedForms);
+    setMasterDb({
+      allocations: seedAllocations,
+      prefix_legend: TOP_DEAL_PREFIX_LEGEND,
+      code_matrix: TOP_DEAL_CODE_MATRIX,
+      default_responder_form_url: DEFAULT_RESPONDER_FORM_URL,
+    });
+    setDashboard(
+      buildLocalPreviewDashboard(12, 2026, {
+        pending_phone_requests: 1,
+        total_units: seedUnits.length,
+        available_units: seedUnits.filter((u) => u.status === 'متاح').length,
+        featured_units: seedUnits.filter((u) => u.is_featured).length,
+        total_leads: seedLeads.length,
+      })
+    );
+    setAppMeta({
+      initialized: true,
+      master_mother_sheet_url: '',
+      master_dashboard_sheet_url: '',
+    });
+  }, []);
+
+  // Unified Company Google / Email Sign-In listener (auto-opens local preview when unauthenticated)
   useEffect(() => {
     let active = true;
     const unsub = initCompanyGoogleAuth(async (user) => {
       if (!active) return;
       setFirebaseUser(user);
       if (!user) {
-        setRealUser(null);
         setUnauthorizedAccount(null);
         setPreviewUserId(null);
+        loadLocalPreviewWorkspace();
         setAuthReady(true);
         return;
       }
@@ -189,6 +370,7 @@ export default function App() {
         if (res.status === 'AUTHORIZED') {
           setRealUser(res.profile);
           setUnauthorizedAccount(null);
+          setShowLoginScreen(false);
           setActiveTab((prev) =>
             res.profile.allowed_pages.includes(prev) ? prev : res.profile.allowed_pages[0] || 'featured'
           );
@@ -212,7 +394,7 @@ export default function App() {
       active = false;
       unsub();
     };
-  }, [pushToast]);
+  }, [pushToast, loadLocalPreviewWorkspace]);
 
   const effectiveUser = useMemo<DemoUserProfile | null>(() => {
     if (!realUser) return null;
@@ -241,7 +423,7 @@ export default function App() {
 
   const fetchWorkspaceData = useCallback(
     async (silent = false) => {
-      if (!effectiveUser || !realUser) return;
+      if (!effectiveUser || !realUser || !firebaseUser) return;
       if (!silent) setLoading(true);
       try {
         const pages = effectiveUser.allowed_pages;
@@ -326,10 +508,10 @@ export default function App() {
   );
 
   useEffect(() => {
-    if (realUser && effectiveUser) {
+    if (firebaseUser && realUser && effectiveUser) {
       fetchWorkspaceData();
     }
-  }, [realUser?.id, effectiveUser?.id, previewUserId, fetchWorkspaceData]);
+  }, [firebaseUser, realUser?.id, effectiveUser?.id, previewUserId, fetchWorkspaceData]);
 
   // Auth handlers
   const handleResolvedUser = async (user: User) => {
@@ -367,20 +549,15 @@ export default function App() {
   };
 
   const handleLogout = async () => {
-    await signOutCompanyGoogle();
+    if (firebaseUser) {
+      await signOutCompanyGoogle();
+    }
     setFirebaseUser(null);
-    setRealUser(null);
     setUnauthorizedAccount(null);
     setPreviewUserId(null);
-    setUnits([]);
-    setLeads([]);
-    setPhoneRequests([]);
-    setDashboard(null);
-    setMasterDb(null);
-    setSalesForms([]);
-    setTeamUsers([]);
     setSelectedUnitId(null);
-    pushToast('تم تسجيل الخروج بنجاح', 'info');
+    setShowLoginScreen(true);
+    pushToast('تم الانتقال لشاشة تسجيل الدخول', 'info');
   };
 
   const selectedUnit = useMemo(
@@ -410,8 +587,15 @@ export default function App() {
     if (!effectiveUser || (effectiveUser.role !== 'CEO' && effectiveUser.role !== 'ADMIN')) {
       return 0;
     }
+    if (motherSnapshot) {
+      return Math.ceil(
+        motherSnapshot.duplicatesMatrix.total +
+          motherSnapshot.dataErrorsMatrix.total +
+          motherSnapshot.floorReviewMatrix.total
+      );
+    }
     return computeSheetAuditReport(units, masterDb?.allocations ?? [], 'ALL').totals.issues;
-  }, [effectiveUser, units, masterDb?.allocations]);
+  }, [effectiveUser, motherSnapshot, units, masterDb?.allocations]);
 
   const navItems = useMemo(() => {
     if (!effectiveUser) return [];
@@ -523,6 +707,9 @@ export default function App() {
         },
         realUser
       );
+      if (parsed.motherSnapshot) {
+        setMotherSnapshot(parsed.motherSnapshot);
+      }
       pushToast(
         `تم استيراد "${parsed.spreadsheetTitle}": ${saved.allocationsSaved} نطاق سيلز و ${saved.unitsSaved} وحدة إلى Firestore`,
         'success'
@@ -573,6 +760,18 @@ export default function App() {
     if (!realUser) return;
     const req = phoneRequests.find((r) => r.id === id);
     if (!req) return;
+    if (!firebaseUser) {
+      setPhoneRequests((prev) =>
+        prev.map((r) =>
+          r.id === id
+            ? { ...r, status: 'APPROVED', decided_by_name: realUser.display_name, decided_at: new Date().toISOString() }
+            : r
+        )
+      );
+      setPendingCount((c) => Math.max(0, c - 1));
+      pushToast(`تمت الموافقة (معاينة) لـ ${req.requested_by_name} (${req.target_ref})`, 'success');
+      return;
+    }
     try {
       await decidePhoneRequestInFirestore(req, 'APPROVED', realUser);
       pushToast(
@@ -589,6 +788,18 @@ export default function App() {
     if (!realUser) return;
     const req = phoneRequests.find((r) => r.id === id);
     if (!req) return;
+    if (!firebaseUser) {
+      setPhoneRequests((prev) =>
+        prev.map((r) =>
+          r.id === id
+            ? { ...r, status: 'REJECTED', decided_by_name: realUser.display_name, decided_at: new Date().toISOString() }
+            : r
+        )
+      );
+      setPendingCount((c) => Math.max(0, c - 1));
+      pushToast(`تم رفض طلب الرقم (${req.target_ref})`, 'info');
+      return;
+    }
     try {
       await decidePhoneRequestInFirestore(req, 'REJECTED', realUser);
       pushToast(`تم رفض طلب الرقم (${req.target_ref})`, 'info');
@@ -601,6 +812,11 @@ export default function App() {
   const handleUpdateLeadStatus = async (leadId: number, status: LeadStatus) => {
     const lead = leads.find((l) => l.id === leadId);
     if (!lead) return;
+    if (!firebaseUser) {
+      setLeads((prev) => prev.map((l) => (l.id === leadId ? { ...l, status } : l)));
+      pushToast(`تم تحديث حالة العميل إلى "${status}" (وضع المعاينة)`, 'success');
+      return;
+    }
     try {
       await updateLeadStatusInFirestore(lead.doc_id, status);
       pushToast(`تم تحديث حالة العميل إلى "${status}"`, 'success');
@@ -616,6 +832,11 @@ export default function App() {
   ) => {
     const unit = units.find((u) => u.id === unitId);
     if (!unit) return;
+    if (!firebaseUser) {
+      setUnits((prev) => prev.map((u) => (u.id === unitId ? { ...u, ...payload } : u)));
+      pushToast('تم تحديث بيانات الوحدة (وضع المعاينة)', 'success');
+      return;
+    }
     try {
       await updateUnitInFirestore(unit.doc_id, payload);
       pushToast('تم تحديث بيانات الوحدة بنجاح', 'success');
@@ -630,6 +851,18 @@ export default function App() {
     payload: { connection_status?: 'Connected' | 'Not Connected'; responder_form_url?: string }
   ) => {
     const alloc = masterDb?.allocations.find((a) => a.id === id);
+    if (!firebaseUser) {
+      setMasterDb((prev) =>
+        prev
+          ? {
+              ...prev,
+              allocations: prev.allocations.map((a) => (a.id === id ? { ...a, ...payload } : a)),
+            }
+          : prev
+      );
+      pushToast(`تم تحديث بيانات ${alloc?.sales_name || id} (وضع المعاينة)`, 'success');
+      return;
+    }
     try {
       await updateAllocationInFirestore(id, payload);
       pushToast(
@@ -646,6 +879,25 @@ export default function App() {
 
   const handleCreateSalesForm = async (payload: CreateSalesFormPayload) => {
     if (!realUser) return;
+    if (!firebaseUser) {
+      const created: SalesFormItem = {
+        id: `preview_form_${Date.now()}`,
+        title: payload.title,
+        description: payload.description,
+        mode: payload.mode,
+        form_url: payload.form_url || null,
+        assigned_user_id: payload.assigned_user_id,
+        assigned_user_name:
+          payload.assigned_user_id === 'ALL'
+            ? 'جميع فريق المبيعات'
+            : teamUsers.find((u) => u.id === payload.assigned_user_id)?.display_name || 'سيلز',
+        created_by_name: realUser.display_name,
+        created_at: new Date().toISOString(),
+      };
+      setSalesForms((prev) => [created, ...prev]);
+      pushToast(`تمت إضافة الفورم "${created.title}" (وضع المعاينة)`, 'success');
+      return;
+    }
     try {
       const created = await createSalesFormInFirestore(payload, teamUsers, realUser);
       pushToast(`تمت إضافة الفورم "${created.title}" بنجاح`, 'success');
@@ -657,6 +909,11 @@ export default function App() {
   };
 
   const handleDeleteSalesForm = async (formId: string) => {
+    if (!firebaseUser) {
+      setSalesForms((prev) => prev.filter((f) => f.id !== formId));
+      pushToast('تم حذف الفورم (وضع المعاينة)', 'info');
+      return;
+    }
     try {
       await deleteSalesFormInFirestore(formId);
       pushToast('تم حذف الفورم بنجاح', 'info');
@@ -669,6 +926,18 @@ export default function App() {
   const handleChangeDashboardPeriod = async (month: number, year: number) => {
     setDashboardMonth(month);
     setDashboardYear(year);
+    if (!firebaseUser) {
+      setDashboard(
+        buildLocalPreviewDashboard(month, year, {
+          pending_phone_requests: pendingCount,
+          total_units: units.length,
+          available_units: units.filter((u) => u.status === 'متاح').length,
+          featured_units: units.filter((u) => u.is_featured).length,
+          total_leads: leads.length,
+        })
+      );
+      return;
+    }
     try {
       const dash = await fetchMonthlyDashboardFromFirestore(month, year, {
         pending_phone_requests: pendingCount,
@@ -693,6 +962,30 @@ export default function App() {
     visits: number | null;
   }) => {
     if (!dashboard) return;
+    if (!firebaseUser) {
+      const nextRows = dashboard.sqc_report.map((r) =>
+        r.id === payload.row_id
+          ? { ...r, ads: payload.ads, data: payload.data, clients: payload.clients, visits: payload.visits }
+          : r
+      );
+      const sqc_totals = {
+        ads: nextRows.reduce((s, r) => s + r.ads, 0),
+        data: nextRows.reduce((s, r) => s + (r.data ?? 0), 0),
+        clients: nextRows.reduce((s, r) => s + (r.clients ?? 0), 0),
+        visits: nextRows.reduce((s, r) => s + (r.visits ?? 0), 0),
+      };
+      setDashboard({
+        ...dashboard,
+        sqc_report: nextRows,
+        sqc_totals,
+        sqc_ads: sqc_totals.ads,
+        sqc_data: sqc_totals.data,
+        sqc_clients: sqc_totals.clients,
+        sqc_visits: sqc_totals.visits,
+      });
+      pushToast('تم تحديث تقرير SQC (وضع المعاينة)', 'success');
+      return;
+    }
     try {
       const updated = await updateMonthlyDashboardSqcInFirestore(payload, dashboard);
       setDashboard(updated);
@@ -704,6 +997,29 @@ export default function App() {
 
   const handleCreateBuyerRequest = async (payload: BuyerRequestPayload) => {
     if (!effectiveUser) return;
+    if (!firebaseUser) {
+      const nextId = Math.max(100, ...leads.map((l) => l.id)) + 1;
+      const created: LeadWithDocId = {
+        doc_id: `preview_lead_${nextId}`,
+        id: nextId,
+        ref_code: `TD-${9000 + nextId}`,
+        client_name: payload.client_name,
+        client_phone: payload.client_phone,
+        phone_unlocked: true,
+        phone_request_status: null,
+        interest_district: payload.interest_district,
+        budget_egp: payload.budget_egp,
+        status: 'جديد',
+        assigned_sales_id: effectiveUser.id,
+        assigned_sales_email: payload.assigned_sales_email || effectiveUser.email,
+        assigned_sales_name: payload.assigned_sales_name || effectiveUser.display_name,
+        notes: payload.notes,
+        created_at: new Date().toISOString(),
+      };
+      setLeads((prev) => [created, ...prev]);
+      pushToast(`تم تسجيل طلب العميل ${created.client_name} (وضع المعاينة)`, 'success');
+      return;
+    }
     try {
       const created = await createLeadInFirestore(payload, effectiveUser);
       pushToast(`تم تسجيل طلب العميل ${created.client_name} (${created.ref_code})`, 'success');
@@ -717,6 +1033,60 @@ export default function App() {
 
   const handleCreateSellerUnit = async (payload: SellerUnitPayload) => {
     if (!effectiveUser) return;
+    if (!firebaseUser) {
+      const nextId = Math.max(1000, ...units.map((u) => u.id)) + 1;
+      const code = generateTopDealUnitCode({
+        locationCategory: payload.location_category,
+        unitType: payload.unit_type,
+        finishing: payload.finishing,
+        orientation: payload.orientation,
+        sequenceNumber: 801 + (units.length % 40),
+      });
+      const cover =
+        payload.unit_type === 'فيلا مستقلة'
+          ? IMG_VILLA
+          : payload.finishing === 'نصف تشطيب'
+            ? IMG_HALF
+            : payload.location_category === 'كمبوند'
+              ? IMG_FACADE
+              : IMG_LIVING;
+      const created: UnitWithDocId = {
+        doc_id: `preview_unit_${nextId}`,
+        id: nextId,
+        code,
+        title: `${payload.unit_type} ${payload.area_sqm}م² ${payload.finishing} — ${payload.district}`,
+        unit_type: payload.unit_type,
+        location_category: payload.location_category,
+        orientation: payload.orientation,
+        district: payload.district,
+        finishing: payload.finishing,
+        is_featured: Boolean(payload.is_featured),
+        status: 'متاح',
+        price_rating: 'سعر عادي (في المتوسط)',
+        area_sqm: payload.area_sqm,
+        floor: payload.floor,
+        rooms: payload.rooms,
+        bathrooms: payload.bathrooms,
+        price_egp: payload.price_egp,
+        down_payment_egp: payload.price_egp,
+        installment_years: 0,
+        utilities: payload.utilities,
+        public_notes: payload.public_notes,
+        private_admin_notes: 'وحدة مضافة في وضع المعاينة المحلية.',
+        owner_name: payload.owner_name,
+        owner_phone: payload.owner_phone,
+        phone_unlocked: true,
+        phone_request_status: null,
+        assigned_sales_id: effectiveUser.id,
+        assigned_sales_name: effectiveUser.sales_alias || effectiveUser.display_name,
+        cover_image_url: cover,
+        gallery_urls: [cover, IMG_FACADE],
+        created_at: new Date().toISOString(),
+      };
+      setUnits((prev) => [created, ...prev]);
+      pushToast(`تمت إضافة الوحدة بالكود ${created.code} (وضع المعاينة)`, 'success');
+      return;
+    }
     try {
       const created = await createUnitInFirestore(
         payload,
@@ -735,6 +1105,24 @@ export default function App() {
   };
 
   const handleCreateTeamUser = async (payload: CreateTeamUserPayload) => {
+    if (!firebaseUser) {
+      const id = payload.email.trim().toLowerCase().replace(/[^a-z0-9]/g, '_');
+      const created: DemoUserProfile = {
+        id,
+        username: payload.email.split('@')[0] || id,
+        email: payload.email.trim().toLowerCase(),
+        display_name: payload.display_name,
+        role: payload.role,
+        sales_alias: payload.display_name,
+        title_ar: payload.title_ar,
+        allowed_pages: payload.allowed_pages,
+        is_active: true,
+        responder_form_url: payload.responder_form_url,
+      };
+      setTeamUsers((prev) => [...prev, created]);
+      pushToast(`تمت إضافة ${created.display_name} (وضع المعاينة)`, 'success');
+      return;
+    }
     try {
       const created = await createTeamMemberInFirestore(payload);
       let authNote = '';
@@ -769,6 +1157,13 @@ export default function App() {
     }
   ) => {
     const target = teamUsers.find((u) => u.id === userId);
+    if (!firebaseUser) {
+      setTeamUsers((prev) =>
+        prev.map((u) => (u.id === userId ? { ...u, ...payload } : u))
+      );
+      pushToast(`تم تحديث صلاحيات ${target?.display_name || userId} (وضع المعاينة)`, 'success');
+      return;
+    }
     try {
       await updateTeamMemberInFirestore(userId, payload);
       pushToast(`تم تحديث صلاحيات ${target?.display_name || userId} بنجاح`, 'success');
@@ -789,8 +1184,8 @@ export default function App() {
     );
   }
 
-  // Show Email/Password + Google Login Screen when unauthenticated or unauthorized
-  if (!firebaseUser || !realUser || !effectiveUser) {
+  // Show Login Screen only when explicitly requested or when a signed-in user is unauthorized
+  if (showLoginScreen || Boolean(unauthorizedAccount) || !realUser || !effectiveUser) {
     return (
       <LoginScreen
         darkMode={darkMode}
@@ -801,6 +1196,14 @@ export default function App() {
         onGoogleSignIn={handleGoogleSignIn}
         unauthorizedAccount={unauthorizedAccount}
         onSignOutUnauthorized={handleLogout}
+        onEnterPreview={
+          !unauthorizedAccount
+            ? () => {
+                loadLocalPreviewWorkspace();
+                setShowLoginScreen(false);
+              }
+            : undefined
+        }
       />
     );
   }
@@ -1037,14 +1440,25 @@ export default function App() {
                 {darkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
               </button>
 
-              <button
-                type="button"
-                onClick={handleLogout}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#1E293B] text-slate-700 dark:text-slate-200 hover:border-rose-500 hover:text-rose-600 dark:hover:text-rose-400 text-xs font-bold transition-colors cursor-pointer whitespace-nowrap"
-              >
-                <LogOut className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">خروج</span>
-              </button>
+              {firebaseUser ? (
+                <button
+                  type="button"
+                  onClick={handleLogout}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#1E293B] text-slate-700 dark:text-slate-200 hover:border-rose-500 hover:text-rose-600 dark:hover:text-rose-400 text-xs font-bold transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">خروج</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setShowLoginScreen(true)}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#D4AF37]/60 bg-[#D4AF37]/10 hover:bg-[#D4AF37]/20 text-[#9c7d1d] dark:text-[#D4AF37] text-xs font-extrabold transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <KeyRound className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">تسجيل الدخول</span>
+                </button>
+              )}
             </div>
           </div>
         </header>
@@ -1113,6 +1527,10 @@ export default function App() {
               selectedMonth={dashboardMonth}
               selectedYear={dashboardYear}
               loading={loading}
+              motherSnapshot={motherSnapshot}
+              leads={leads}
+              units={units}
+              onUploadMotherCsv={isRealAdminOrCeo ? handleUploadMotherCsv : undefined}
               onChangePeriod={handleChangeDashboardPeriod}
               onUpdateSqcRow={handleUpdateDashboardSqc}
               onNavigateTab={(tab) => {
@@ -1139,6 +1557,8 @@ export default function App() {
                 units={units}
                 allocations={masterDb?.allocations ?? []}
                 loading={loading}
+                motherSnapshot={motherSnapshot}
+                onUploadMotherCsv={handleUploadMotherCsv}
                 onSelectUnit={(u) => setSelectedUnitId(u.id)}
                 onOpenIndexAnalysis={
                   effectiveUser.allowed_pages.includes('admin_analysis')
@@ -1157,6 +1577,8 @@ export default function App() {
                 allocations={masterDb?.allocations ?? []}
                 leads={leads}
                 loading={loading}
+                motherSnapshot={motherSnapshot}
+                onUploadMotherCsv={handleUploadMotherCsv}
                 onSelectUnit={(u) => setSelectedUnitId(u.id)}
                 onToast={pushToast}
               />

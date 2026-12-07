@@ -22,6 +22,7 @@ interface LoginScreenProps {
   onGoogleSignIn: () => Promise<void>;
   unauthorizedAccount?: { email: string; displayName: string } | null;
   onSignOutUnauthorized?: () => Promise<void>;
+  onEnterPreview?: () => void;
 }
 
 export function LoginScreen({
@@ -33,6 +34,7 @@ export function LoginScreen({
   onGoogleSignIn,
   unauthorizedAccount,
   onSignOutUnauthorized,
+  onEnterPreview,
 }: LoginScreenProps) {
   const [mode, setMode] = useState<'LOGIN' | 'REGISTER'>('LOGIN');
   const [email, setEmail] = useState('');
@@ -379,6 +381,16 @@ export function LoginScreen({
                 </svg>
                 <span>{googleSubmitting ? 'جاري التحقق...' : 'Sign in with Google'}</span>
               </button>
+
+              {onEnterPreview && (
+                <button
+                  type="button"
+                  onClick={onEnterPreview}
+                  className="w-full py-2.5 px-4 rounded-xl border border-dashed border-[#D4AF37]/60 bg-[#D4AF37]/10 hover:bg-[#D4AF37]/20 text-[#9c7d1d] dark:text-[#D4AF37] text-xs font-extrabold transition-colors cursor-pointer"
+                >
+                  فتح المعاينة المباشرة بدون تسجيل دخول
+                </button>
+              )}
             </div>
           )}
         </div>
