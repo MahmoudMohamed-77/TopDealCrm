@@ -1,4 +1,5 @@
 import type { Lead, PropertyUnit, SalesRangeAllocation } from '../types';
+import { normalizeAgentKey } from './adminMotherCsvParser';
 
 export type AnalysisTableId =
   | 'duplicates'
@@ -239,7 +240,7 @@ export function computeAdminAnalysis(
       ? allocations.filter((a) => a.sales_name.toLowerCase() === filterKey)
       : allocations;
 
-  // 1. جدول الدوبلكيت (Duplicates by phone OR identical district + area + floor + price)
+  // 1. جدول الدوبلكيت (Duplicates: SAME owner phone number with DIFFERENT sales names)
   const phoneGroups = new Map<string, PropertyUnit[]>();
   const specGroups = new Map<string, PropertyUnit[]>();
 
@@ -257,40 +258,18 @@ export function computeAdminAnalysis(
   }
 
   const duplicates: DuplicateRow[] = [];
-  const seenDuplicateSets = new Set<string>();
 
   for (const [phone, list] of phoneGroups.entries()) {
     if (list.length < 2) continue;
-    const setId = list
-      .map((u) => u.code)
-      .sort()
-      .join(',');
-    seenDuplicateSets.add(setId);
+    const distinctSales = new Set(
+      list.map((u) => normalizeAgentKey(u.assigned_sales_name || '')).filter(Boolean)
+    );
+    if (distinctSales.size < 2) continue;
     duplicates.push({
       groupKey: `phone_${phone}`,
-      matchReason: 'تكرار رقم المالك',
+      matchReason: 'نفس رقم المالك مع سيلز مختلف',
       ownerPhone: phone,
       ownerName: list.find((u) => u.owner_name)?.owner_name || 'غير مسجل',
-      unitCount: list.length,
-      codes: list.map((u) => u.code),
-      districts: Array.from(new Set(list.map((u) => u.district))),
-      salesAgents: Array.from(new Set(list.map((u) => u.assigned_sales_name))),
-      units: list,
-    });
-  }
-
-  for (const [specKey, list] of specGroups.entries()) {
-    if (list.length < 2) continue;
-    const setId = list
-      .map((u) => u.code)
-      .sort()
-      .join(',');
-    if (seenDuplicateSets.has(setId)) continue;
-    duplicates.push({
-      groupKey: `spec_${specKey}`,
-      matchReason: 'تطابق المنطقة والمساحة والدور والسعر',
-      ownerPhone: normalizePhone(list[0]?.owner_phone) || '—',
-      ownerName: list[0]?.owner_name || 'غير مسجل',
       unitCount: list.length,
       codes: list.map((u) => u.code),
       districts: Array.from(new Set(list.map((u) => u.district))),
@@ -620,10 +599,12 @@ export type MasterSheetTabId =
   | 'manateq_half_front'
   | 'ahyaa_half_front'
   | 'villa_finished'
+  | 'villa_half'
   | 'compounds_finished'
   | 'compounds_duplex_finished'
   | 'compounds_half'
   | 'compounds_duplex_half'
+  | 'duplex_manateq_half_front'
   | 'other_back_tabs';
 
 export interface MasterSheetTabDef {
@@ -640,10 +621,12 @@ export const MASTER_SHEET_TABS: MasterSheetTabDef[] = [
   { id: 'manateq_half_front', label: 'مناطق - نصف تشطيب - امامي', shortLabel: 'مناطق - نصف تشطيب - امامي' },
   { id: 'ahyaa_half_front', label: 'احياء - نصف تشطيب - امامي', shortLabel: 'احياء - نصف تشطيب - امامي' },
   { id: 'villa_finished', label: 'فيلا متشطب', shortLabel: 'فيلا متشطب' },
+  { id: 'villa_half', label: 'فيلا نصف تشطيب', shortLabel: 'فيلا نصف تشطيب' },
   { id: 'compounds_finished', label: 'كمبوندات - متشطب', shortLabel: 'كمبوندات - متشطب' },
   { id: 'compounds_duplex_finished', label: 'كمبوند - دوبليكس - متشطب', shortLabel: 'كمبوند - دوبليكس - متشطب' },
   { id: 'compounds_half', label: 'كمبوندات - نصف تشطيب', shortLabel: 'كمبوندات - نصف تشطيب' },
   { id: 'compounds_duplex_half', label: 'كمبوند - دوبليكس - نصف تشطيب', shortLabel: 'كمبوند - دوبليكس - نصف تشطيب' },
+  { id: 'duplex_manateq_half_front', label: 'دوبلكس مناطق - نصف تشطيب - امامي', shortLabel: 'دوبلكس مناطق نصف أمامي' },
   { id: 'other_back_tabs', label: 'خلفي / إسكان / أخرى', shortLabel: 'خلفي / أخرى' },
 ];
 
@@ -687,7 +670,7 @@ export function classifyUnitSheetTab(unit: PropertyUnit): MasterSheetTabId {
     return unit.finishing === 'نصف تشطيب' ? 'compounds_duplex_half' : 'compounds_duplex_finished';
   }
   if (notesLower.includes('فيلا')) {
-    return 'villa_finished';
+    return unit.finishing === 'نصف تشطيب' ? 'villa_half' : 'villa_finished';
   }
 
   const isVilla = typeLower.includes('فيلا') || codeUpper.startsWith('V');
@@ -699,7 +682,9 @@ export function classifyUnitSheetTab(unit: PropertyUnit): MasterSheetTabId {
     codeUpper.startsWith('D');
 
   if (isVilla) {
-    return 'villa_finished';
+    return unit.finishing === 'نصف تشطيب' || (codeUpper.startsWith('V1') && !codeUpper.startsWith('VF'))
+      ? 'villa_half'
+      : 'villa_finished';
   }
 
   if (unit.location_category === 'كمبوند') {
@@ -707,6 +692,10 @@ export function classifyUnitSheetTab(unit: PropertyUnit): MasterSheetTabId {
       return unit.finishing === 'نصف تشطيب' ? 'compounds_duplex_half' : 'compounds_duplex_finished';
     }
     return unit.finishing === 'نصف تشطيب' ? 'compounds_half' : 'compounds_finished';
+  }
+
+  if (isDuplex && unit.location_category === 'مناطق' && unit.orientation === 'أمامي' && unit.finishing === 'نصف تشطيب') {
+    return 'duplex_manateq_half_front';
   }
 
   if (unit.location_category === 'أحياء' && unit.orientation === 'أمامي') {
@@ -783,38 +772,31 @@ export function computeSheetAuditReport(
     const sheetTabId = classifyUnitSheetTab(u);
     const sheetTabLabel = tabLabelById.get(sheetTabId) || 'أخرى';
 
-    // Duplicate detection
+    // Duplicate detection: strictly SAME owner phone number + DIFFERENT sales name
     const duplicateReasons: string[] = [];
     const linkedMap = new Map<number, PropertyUnit>();
 
     const cleanCode = (u.code || '').trim().toUpperCase();
     const sameCode = cleanCode ? (codeMap.get(cleanCode) || []).filter((x) => x.id !== u.id) : [];
-    if (sameCode.length > 0) {
-      duplicateReasons.push(`تكرار كود الوحدة (${u.code})`);
-      for (const x of sameCode) linkedMap.set(x.id, x);
-    }
 
     const phone = normalizePhone(u.owner_phone);
-    const samePhone = phone.length >= 8 ? (phoneMap.get(phone) || []).filter((x) => x.id !== u.id) : [];
-    if (samePhone.length > 0) {
+    const mySalesKey = normalizeAgentKey(u.assigned_sales_name || '');
+    const samePhoneDiffSales =
+      phone.length >= 8
+        ? (phoneMap.get(phone) || []).filter(
+            (x) =>
+              x.id !== u.id &&
+              normalizeAgentKey(x.assigned_sales_name || '') !== mySalesKey
+          )
+        : [];
+    if (samePhoneDiffSales.length > 0) {
       const otherAgents = Array.from(
-        new Set(samePhone.map((x) => x.assigned_sales_name).filter((n) => n !== u.assigned_sales_name))
+        new Set(samePhoneDiffSales.map((x) => x.assigned_sales_name).filter(Boolean))
       );
       duplicateReasons.push(
-        otherAgents.length > 0
-          ? `تكرار رقم المالك مع سيلز آخر (${otherAgents.join('، ')})`
-          : `تكرار رقم المالك على ${samePhone.length + 1} وحدات`
+        `نفس رقم المالك (${phone}) مع سيلز مختلف (${otherAgents.join('، ')})`
       );
-      for (const x of samePhone) linkedMap.set(x.id, x);
-    }
-
-    if (u.area_sqm > 0 && u.price_egp > 0) {
-      const specKey = `${u.district.trim().toLowerCase()}|${u.area_sqm}|${u.floor.trim().toLowerCase()}|${u.price_egp}`;
-      const sameSpec = (specMap.get(specKey) || []).filter((x) => x.id !== u.id);
-      if (sameSpec.length > 0) {
-        duplicateReasons.push('تطابق كامل في المنطقة والمساحة والدور والسعر');
-        for (const x of sameSpec) linkedMap.set(x.id, x);
-      }
+      for (const x of samePhoneDiffSales) linkedMap.set(x.id, x);
     }
 
     // Data error detection
@@ -914,56 +896,21 @@ export function computeSheetAuditReport(
   };
   items.sort((a, b) => tagRank[a.statusTag] - tagRank[b.statusTag] || b.errors.length - a.errors.length);
 
-  // Build grouped duplicates list (including duplicate code groups)
+  // Build grouped duplicates list: strictly SAME owner phone + DIFFERENT sales names
   const duplicateGroups: DuplicateRow[] = [];
-  const seenGroup = new Set<string>();
   const visibleIds = new Set(visibleUnits.map((u) => u.id));
-
-  for (const [code, list] of codeMap.entries()) {
-    if (list.length < 2 || !list.some((u) => visibleIds.has(u.id))) continue;
-    const key = `code_${code}`;
-    seenGroup.add(list.map((u) => u.id).sort().join(','));
-    duplicateGroups.push({
-      groupKey: key,
-      matchReason: `تكرار كود الوحدة (${code})`,
-      ownerPhone: normalizePhone(list[0]?.owner_phone) || '—',
-      ownerName: list.find((u) => u.owner_name)?.owner_name || 'غير مسجل',
-      unitCount: list.length,
-      codes: list.map((u) => u.code),
-      districts: Array.from(new Set(list.map((u) => u.district))),
-      salesAgents: Array.from(new Set(list.map((u) => u.assigned_sales_name))),
-      units: list,
-    });
-  }
 
   for (const [phone, list] of phoneMap.entries()) {
     if (list.length < 2 || !list.some((u) => visibleIds.has(u.id))) continue;
-    const setId = list.map((u) => u.id).sort().join(',');
-    if (seenGroup.has(setId)) continue;
-    seenGroup.add(setId);
+    const distinctSales = new Set(
+      list.map((u) => normalizeAgentKey(u.assigned_sales_name || '')).filter(Boolean)
+    );
+    if (distinctSales.size < 2) continue;
     duplicateGroups.push({
       groupKey: `phone_${phone}`,
-      matchReason: 'تكرار رقم المالك',
+      matchReason: 'نفس رقم المالك مع سيلز مختلف',
       ownerPhone: phone,
       ownerName: list.find((u) => u.owner_name)?.owner_name || 'غير مسجل',
-      unitCount: list.length,
-      codes: list.map((u) => u.code),
-      districts: Array.from(new Set(list.map((u) => u.district))),
-      salesAgents: Array.from(new Set(list.map((u) => u.assigned_sales_name))),
-      units: list,
-    });
-  }
-
-  for (const [specKey, list] of specMap.entries()) {
-    if (list.length < 2 || !list.some((u) => visibleIds.has(u.id))) continue;
-    const setId = list.map((u) => u.id).sort().join(',');
-    if (seenGroup.has(setId)) continue;
-    seenGroup.add(setId);
-    duplicateGroups.push({
-      groupKey: `spec_${specKey}`,
-      matchReason: 'تطابق المنطقة والمساحة والدور والسعر',
-      ownerPhone: normalizePhone(list[0]?.owner_phone) || '—',
-      ownerName: list[0]?.owner_name || 'غير مسجل',
       unitCount: list.length,
       codes: list.map((u) => u.code),
       districts: Array.from(new Set(list.map((u) => u.district))),

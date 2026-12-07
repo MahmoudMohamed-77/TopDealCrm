@@ -29,6 +29,7 @@ import {
 } from 'lucide-react';
 import { AdminAnalysisTab } from './components/AdminAnalysisTab';
 import { AdminAuditTab } from './components/AdminAuditTab';
+import { AdminSheetTab } from './components/AdminSheetTab';
 import { DashboardTab } from './components/DashboardTab';
 import { BuyerRequestModal, SellerUnitModal } from './components/IntakeModals';
 import { LeadsTab } from './components/LeadsTab';
@@ -495,7 +496,8 @@ export default function App() {
   // Keep activeTab strictly within effectiveUser.allowed_pages (and block admin-only tabs for SALES)
   useEffect(() => {
     if (!effectiveUser) return;
-    const isAdminOnlyTab = (p: PageKey) => p === 'admin_analysis' || p === 'admin_audit';
+    const isAdminOnlyTab = (p: PageKey) =>
+      p === 'admin_sheet' || p === 'admin_analysis' || p === 'admin_audit';
     const isExec = effectiveUser.role === 'CEO' || effectiveUser.role === 'ADMIN';
     const isAdminOnlyBlocked = isAdminOnlyTab(activeTab) && !isExec;
     if (isAdminOnlyBlocked || !effectiveUser.allowed_pages.includes(activeTab)) {
@@ -513,7 +515,10 @@ export default function App() {
         const pages = effectiveUser.allowed_pages;
         const isExec = effectiveUser.role === 'CEO' || effectiveUser.role === 'ADMIN';
         const canAdminTools =
-          isExec && (pages.includes('admin_analysis') || pages.includes('admin_audit'));
+          isExec &&
+          (pages.includes('admin_sheet') ||
+            pages.includes('admin_analysis') ||
+            pages.includes('admin_audit'));
         const canUnits =
           canAdminTools ||
           pages.includes('dashboard') ||
@@ -647,21 +652,37 @@ export default function App() {
     pushToast('تم الانتقال لشاشة تسجيل الدخول', 'info');
   };
 
+  const isBackFacingUnit = useCallback((u: UnitWithDocId): boolean => {
+    if (u.orientation === 'خلفي') return true;
+    const text = `${u.drive_category_path || ''} ${u.district || ''} ${u.title || ''}`;
+    if (text.includes('خلفي')) return true;
+    const code = (u.code || '').trim().toUpperCase();
+    if (/^(?:FA|A|F)?200\d{2,5}$/.test(code)) return true;
+    if (/^(?:DFA|DA)600\d{2,5}$/.test(code)) return true;
+    if (/^(?:DF|D)800\d{2,5}$/.test(code)) return true;
+    return false;
+  }, []);
+
   const catalogUnits = useMemo<UnitWithDocId[]>(() => {
-    if (!driveSyncedUnits || driveSyncedUnits.length === 0) return units;
+    const source = driveSyncedUnits && driveSyncedUnits.length > 0 ? driveSyncedUnits : units;
+    const nonBackFacing = source.filter((u) => !isBackFacingUnit(u));
     const isExec = effectiveUser?.role === 'CEO' || effectiveUser?.role === 'ADMIN';
-    if (isExec) return driveSyncedUnits;
-    return driveSyncedUnits.map((u) => ({
+    if (isExec) return nonBackFacing;
+    return nonBackFacing.map((u) => ({
       ...u,
       owner_phone: null,
       private_admin_notes: null,
       phone_unlocked: false,
     }));
-  }, [driveSyncedUnits, units, effectiveUser?.role]);
+  }, [driveSyncedUnits, units, effectiveUser?.role, isBackFacingUnit]);
 
   const selectedUnit = useMemo(
-    () => catalogUnits.find((u) => u.id === selectedUnitId) ?? null,
-    [catalogUnits, selectedUnitId]
+    () =>
+      catalogUnits.find((u) => u.id === selectedUnitId) ??
+      driveSyncedUnits?.find((u) => u.id === selectedUnitId) ??
+      units.find((u) => u.id === selectedUnitId) ??
+      null,
+    [catalogUnits, driveSyncedUnits, units, selectedUnitId]
   );
 
   const activeSalesAllocation = useMemo(() => {
@@ -694,8 +715,9 @@ export default function App() {
     let featured = 0;
     for (const cell of motherSnapshot.companyUnitsMatrix.flat) {
       const label = cell.label;
+      if (label.includes('خلفي')) continue;
       const isHalf = label.includes('نصف') || label.includes('نص تشطيب');
-      const isFin = !isHalf && (label.includes('متشطب') || label.includes('معشطب'));
+      const isFin = !isHalf && (label.includes('متشطب') || label.includes('معشطب') || label.includes('متشطيب'));
       if (isHalf) halfFinished += cell.value;
       if (isFin) finished += cell.value;
       if (
@@ -742,6 +764,12 @@ export default function App() {
       ...(isExec
         ? [
             {
+              id: 'admin_sheet' as PageKey,
+              label: 'شيت الداتا الأم (Sheet)',
+              icon: FileSpreadsheet,
+              badge: driveSyncedUnits?.length || units.length || undefined,
+            },
+            {
               id: 'admin_audit' as PageKey,
               label: 'الدوبلكيت والأخطاء',
               icon: ShieldAlert,
@@ -781,10 +809,15 @@ export default function App() {
     return all.filter(
       (item) =>
         allowed.has(item.id) &&
-        ((item.id !== 'admin_analysis' && item.id !== 'admin_audit') || isExec)
+        ((item.id !== 'admin_sheet' &&
+          item.id !== 'admin_analysis' &&
+          item.id !== 'admin_audit') ||
+          isExec)
     );
   }, [
     effectiveUser,
+    driveSyncedUnits?.length,
+    units.length,
     adminAuditIssueCount,
     featuredUnits.length,
     finishedUnits.length,
@@ -1820,11 +1853,26 @@ export default function App() {
             />
           )}
 
+          {activeTab === 'admin_sheet' &&
+            (effectiveUser.role === 'CEO' || effectiveUser.role === 'ADMIN') &&
+            effectiveUser.allowed_pages.includes('admin_sheet') && (
+              <AdminSheetTab
+                units={units}
+                driveSyncedUnits={driveSyncedUnits}
+                motherSnapshot={motherSnapshot}
+                syncingDrive={syncingDrive}
+                onRefreshDrive={() => loadPublicDriveCatalog(driveFolderUrl, true, false)}
+                onSelectUnit={(u) => setSelectedUnitId(u.id)}
+                onToast={pushToast}
+              />
+            )}
+
           {activeTab === 'admin_audit' &&
             (effectiveUser.role === 'CEO' || effectiveUser.role === 'ADMIN') &&
             effectiveUser.allowed_pages.includes('admin_audit') && (
               <AdminAuditTab
                 units={units}
+                driveSyncedUnits={driveSyncedUnits}
                 allocations={masterDb?.allocations ?? []}
                 loading={loading}
                 motherSnapshot={motherSnapshot}
@@ -1833,6 +1881,11 @@ export default function App() {
                 onOpenIndexAnalysis={
                   effectiveUser.allowed_pages.includes('admin_analysis')
                     ? () => setActiveTab('admin_analysis')
+                    : undefined
+                }
+                onOpenSheetView={
+                  effectiveUser.allowed_pages.includes('admin_sheet')
+                    ? () => setActiveTab('admin_sheet')
                     : undefined
                 }
                 onToast={pushToast}
@@ -1844,12 +1897,18 @@ export default function App() {
             effectiveUser.allowed_pages.includes('admin_analysis') && (
               <AdminAnalysisTab
                 units={units}
+                driveSyncedUnits={driveSyncedUnits}
                 allocations={masterDb?.allocations ?? []}
                 leads={leads}
                 loading={loading}
                 motherSnapshot={motherSnapshot}
                 onUploadMotherCsv={handleUploadMotherCsv}
                 onSelectUnit={(u) => setSelectedUnitId(u.id)}
+                onOpenSheetView={
+                  effectiveUser.allowed_pages.includes('admin_sheet')
+                    ? () => setActiveTab('admin_sheet')
+                    : undefined
+                }
                 onToast={pushToast}
               />
             )}

@@ -61,6 +61,7 @@ import {
 
 const VALID_PAGES: PageKey[] = [
   'dashboard',
+  'admin_sheet',
   'admin_audit',
   'admin_analysis',
   'featured',
@@ -91,10 +92,11 @@ function sanitizeId(raw: string): string {
 function sanitizePages(pages: PageKey[], role: UserRole): PageKey[] {
   const filtered = pages.filter((p) => {
     if (!VALID_PAGES.includes(p)) return false;
-    if ((p === 'admin_analysis' || p === 'admin_audit') && role === 'SALES') return false;
+    if ((p === 'admin_sheet' || p === 'admin_analysis' || p === 'admin_audit') && role === 'SALES')
+      return false;
     return true;
   });
-  const unique = Array.from(new Set(filtered)).slice(0, 10);
+  const unique = Array.from(new Set(filtered)).slice(0, 15);
   return unique.length > 0 ? unique : [...ROLE_DEFAULT_PAGES[role]];
 }
 
@@ -144,6 +146,7 @@ export async function resolveSignedInProfile(user: User): Promise<ProfileResolut
         : ROLE_DEFAULT_PAGES[role];
       const mergedPages: PageKey[] = [...rawPages];
       if (role === 'CEO' || role === 'ADMIN') {
+        if (!mergedPages.includes('admin_sheet')) mergedPages.push('admin_sheet');
         if (!mergedPages.includes('admin_audit')) mergedPages.push('admin_audit');
         if (!mergedPages.includes('admin_analysis')) mergedPages.push('admin_analysis');
       }

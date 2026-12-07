@@ -40,16 +40,26 @@ import type {
   MatrixSection,
   RealPriceSqmMatrix,
 } from '../utils/adminMotherCsvParser';
+import {
+  buildAdminSheetDataset,
+  findSheetTabIdForMatrixLabel,
+  getAdminSheetTabMeta,
+  type AdminSheetTabId,
+  type DuplicatePairGroup,
+} from '../utils/adminSheetData';
 import { formatEgp } from '../utils/format';
+import { DuplicateComparisonModal } from './DuplicateComparisonModal';
 
 interface AdminAnalysisTabProps {
   units: PropertyUnit[];
+  driveSyncedUnits?: PropertyUnit[] | null;
   allocations: SalesRangeAllocation[];
   leads: Lead[];
   loading: boolean;
   motherSnapshot: AdminMotherSnapshot | null;
   onUploadMotherCsv?: (file: File) => Promise<void>;
   onSelectUnit: (unit: PropertyUnit) => void;
+  onOpenSheetView?: () => void;
   onToast: (message: string, tone?: 'success' | 'info' | 'error') => void;
 }
 
@@ -57,7 +67,7 @@ interface IndexTileMeta {
   id: AnalysisTableId;
   label: string;
   count: number | string;
-  tone: 'danger' | 'warn' | 'gold' | 'info' | 'success';
+  tone: 'pink' | 'red' | 'danger' | 'warn' | 'gold' | 'info' | 'success';
   icon: typeof CopyCheck;
 }
 
@@ -100,10 +110,14 @@ function MatrixGridBlock({
   section,
   accent = 'gold',
   searchQuery = '',
+  selectedTabFilter = 'ALL',
+  onCellClick,
 }: {
   section: MatrixSection;
-  accent?: 'danger' | 'warn' | 'gold' | 'info' | 'success';
+  accent?: 'pink' | 'red' | 'danger' | 'warn' | 'gold' | 'info' | 'success';
   searchQuery?: string;
+  selectedTabFilter?: AdminSheetTabId | 'ALL';
+  onCellClick?: (label: string, value: number) => void;
 }) {
   const q = searchQuery.trim().toLowerCase();
   const filteredFlat = q
@@ -111,26 +125,34 @@ function MatrixGridBlock({
     : section.flat;
 
   const nonZeroBg =
-    accent === 'danger'
-      ? 'bg-rose-500/12 border-rose-500/35 text-rose-700 dark:text-rose-300'
-      : accent === 'warn'
-        ? 'bg-amber-500/12 border-amber-500/35 text-amber-800 dark:text-amber-300'
-        : accent === 'info'
-          ? 'bg-sky-500/12 border-sky-500/35 text-sky-700 dark:text-sky-300'
-          : accent === 'success'
-            ? 'bg-emerald-500/12 border-emerald-500/35 text-emerald-700 dark:text-emerald-300'
-            : 'bg-[#D4AF37]/12 border-[#D4AF37]/40 text-[#9c7d1d] dark:text-[#D4AF37]';
+    accent === 'pink'
+      ? 'bg-[#FAD2E1]/85 dark:bg-[#5E1E3C]/80 border-pink-400/75 text-[#880E4F] dark:text-pink-100'
+      : accent === 'red'
+        ? 'bg-[#FADBD8]/90 dark:bg-[#5C1A1B]/80 border-red-400/80 text-[#922B21] dark:text-red-100'
+        : accent === 'danger'
+          ? 'bg-rose-500/12 border-rose-500/35 text-rose-700 dark:text-rose-300'
+          : accent === 'warn'
+            ? 'bg-amber-500/12 border-amber-500/35 text-amber-800 dark:text-amber-300'
+            : accent === 'info'
+              ? 'bg-sky-500/12 border-sky-500/35 text-sky-700 dark:text-sky-300'
+              : accent === 'success'
+                ? 'bg-emerald-500/12 border-emerald-500/35 text-emerald-700 dark:text-emerald-300'
+                : 'bg-[#D4AF37]/12 border-[#D4AF37]/40 text-[#9c7d1d] dark:text-[#D4AF37]';
 
   const headerBg =
-    accent === 'danger'
-      ? 'bg-rose-700'
-      : accent === 'warn'
-        ? 'bg-amber-700'
-        : accent === 'info'
-          ? 'bg-sky-800'
-          : accent === 'success'
-            ? 'bg-emerald-700'
-            : 'bg-[#0B5394]';
+    accent === 'pink'
+      ? 'bg-[#AD1457]'
+      : accent === 'red'
+        ? 'bg-red-700'
+        : accent === 'danger'
+          ? 'bg-rose-700'
+          : accent === 'warn'
+            ? 'bg-amber-700'
+            : accent === 'info'
+              ? 'bg-sky-800'
+              : accent === 'success'
+                ? 'bg-emerald-700'
+                : 'bg-[#0B5394]';
 
   return (
     <div className="rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden bg-white dark:bg-[#0F172A]">
@@ -149,6 +171,35 @@ function MatrixGridBlock({
         <div className="p-3 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
           {filteredFlat.map((cell, idx) => {
             const hasVal = cell.value > 0;
+            const isInteractive = Boolean(onCellClick && hasVal);
+            const cellTabId = isInteractive ? findSheetTabIdForMatrixLabel(cell.label) : null;
+            const isSelected = Boolean(isInteractive && cellTabId && selectedTabFilter === cellTabId);
+
+            if (isInteractive && onCellClick) {
+              return (
+                <button
+                  key={`${cell.label}-${idx}`}
+                  type="button"
+                  onClick={() => onCellClick(cell.label, cell.value)}
+                  className={`rounded-lg border p-3 flex flex-col justify-between gap-2 text-right transition-all cursor-pointer ${nonZeroBg} ${
+                    isSelected
+                      ? 'ring-2 ring-offset-1 ring-[#D4AF37] dark:ring-offset-[#0F172A] shadow-sm'
+                      : 'hover:brightness-95'
+                  }`}
+                >
+                  <div className="text-[11px] font-extrabold leading-snug">{cell.label}</div>
+                  <div className="flex items-center justify-between w-full">
+                    <span className="text-[10px] font-bold opacity-85">
+                      {isSelected ? 'معروض بالأسفل ✓' : 'اضغط للعرض'}
+                    </span>
+                    <span className="font-mono-tabular text-base font-extrabold">
+                      {formatCount(cell.value)}
+                    </span>
+                  </div>
+                </button>
+              );
+            }
+
             return (
               <div
                 key={`${cell.label}-${idx}`}
@@ -307,26 +358,85 @@ function PriceSqmMatrixView({
 
 export function AdminAnalysisTab({
   units,
+  driveSyncedUnits,
   allocations,
   leads,
   loading,
   motherSnapshot,
   onUploadMotherCsv,
+  onSelectUnit,
+  onOpenSheetView,
   onToast,
 }: AdminAnalysisTabProps) {
   const [selectedSales, setSelectedSales] = useState<string>('ALL');
   const [activeTable, setActiveTable] = useState<AnalysisTableId>('company_totals');
+  const [activeTabFilter, setActiveTabFilter] = useState<AdminSheetTabId | 'ALL'>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
   const [detailedMatrixMode, setDetailedMatrixMode] = useState<'withdrawal' | 'followup'>(
     'withdrawal'
   );
   const [uploadingCsv, setUploadingCsv] = useState(false);
+  const [activeDuplicateGroup, setActiveDuplicateGroup] = useState<DuplicatePairGroup | null>(
+    null
+  );
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const fallbackAnalysis = useMemo(
     () => computeAdminAnalysis(units, allocations, leads, selectedSales),
     [units, allocations, leads, selectedSales]
   );
+
+  const sheetDataset = useMemo(
+    () =>
+      buildAdminSheetDataset({
+        units,
+        driveSyncedUnits,
+        motherSnapshot,
+      }),
+    [units, driveSyncedUnits, motherSnapshot]
+  );
+
+  const filteredDuplicateGroups = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return sheetDataset.duplicateGroups.filter((grp) => {
+      if (
+        activeTabFilter !== 'ALL' &&
+        activeTabFilter !== 'all_sheets' &&
+        !grp.sheetTabIds.includes(activeTabFilter)
+      ) {
+        return false;
+      }
+      if (selectedSales !== 'ALL') {
+        const target = selectedSales.toLowerCase();
+        if (!grp.rows.some((r) => r.salesName.toLowerCase().includes(target))) return false;
+      }
+      if (!q) return true;
+      return `${grp.matchLabel} ${grp.matchedValue} ${grp.sheetTabLabels.join(' ')} ${grp.rows.map((r) => `${r.code} ${r.location} ${r.ownerName} ${r.ownerPhone} ${r.salesName}`).join(' ')}`
+        .toLowerCase()
+        .includes(q);
+    });
+  }, [sheetDataset.duplicateGroups, activeTabFilter, selectedSales, searchQuery]);
+
+  const filteredErrorRows = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return sheetDataset.errorRows.filter((row) => {
+      if (
+        activeTabFilter !== 'ALL' &&
+        activeTabFilter !== 'all_sheets' &&
+        row.sheetTabId !== activeTabFilter
+      ) {
+        return false;
+      }
+      if (selectedSales !== 'ALL') {
+        const target = selectedSales.toLowerCase();
+        if (!row.salesName.toLowerCase().includes(target)) return false;
+      }
+      if (!q) return true;
+      return `${row.code} ${row.location} ${row.ownerName} ${row.ownerPhone} ${row.salesName} ${row.sheetTabLabel} ${row.errors.join(' ')}`
+        .toLowerCase()
+        .includes(q);
+    });
+  }, [sheetDataset.errorRows, activeTabFilter, selectedSales, searchQuery]);
 
   const availableSalesNames = useMemo(() => {
     if (motherSnapshot && motherSnapshot.salesCounts.length > 0) {
@@ -421,18 +531,16 @@ export function AdminAnalysisTab({
       [
         {
           id: 'duplicates',
-          label: 'جدول الدوبلكيت',
-          count: m ? formatCount(m.duplicatesMatrix.total) : fallbackAnalysis.duplicates.length,
-          tone: 'danger',
+          label: 'جدول الدوبلكيت (وردي)',
+          count: `${formatCount(sheetDataset.tableAnalysis.totalDuplicateScore)} · ${sheetDataset.tableAnalysis.totalDuplicateRows} صف`,
+          tone: 'pink',
           icon: CopyCheck,
         },
         {
           id: 'data_errors',
-          label: 'جدول الأخطاء في البيانات',
-          count: m
-            ? `${formatCount(m.dataErrorsMatrix.total)} + ${formatCount(m.floorReviewMatrix.total)} أدوار`
-            : fallbackAnalysis.dataErrors.length,
-          tone: 'warn',
+          label: 'جدول الأخطاء في البيانات (أحمر)',
+          count: `${sheetDataset.tableAnalysis.totalErrorRows} صف`,
+          tone: 'red',
           icon: FileWarning,
         },
         {
@@ -530,7 +638,7 @@ export function AdminAnalysisTab({
         },
       ],
     ];
-  }, [motherSnapshot, fallbackAnalysis]);
+  }, [motherSnapshot, fallbackAnalysis, sheetDataset.tableAnalysis]);
 
   const activeTileMeta =
     indexRows.flat().find((t) => t.id === activeTable) || indexRows[2][1];
@@ -793,6 +901,17 @@ export function AdminAnalysisTab({
             </select>
           </div>
 
+          {onOpenSheetView && (
+            <button
+              type="button"
+              onClick={onOpenSheetView}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-emerald-500/40 bg-emerald-500/10 hover:bg-emerald-500/20 text-xs font-extrabold text-emerald-700 dark:text-emerald-300 transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5" />
+              <span>فتح بستايل Google Sheet</span>
+            </button>
+          )}
+
           {/* 1-Click CSV Refresh from Admin Master Mother Database */}
           {onUploadMotherCsv && (
             <>
@@ -835,16 +954,27 @@ export function AdminAnalysisTab({
 
           <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#1E293B] p-4">
             <div className="text-xs font-semibold text-slate-500 dark:text-slate-400">
-              الدوبلكيت والأخطاء والأدوار
+              الدوبلكيت (وردي) · الأخطاء (أحمر)
             </div>
-            <div className="text-2xl font-extrabold font-mono-tabular text-rose-600 dark:text-rose-400 mt-1">
-              {formatCount(motherSnapshot.duplicatesMatrix.total)} /{' '}
-              {formatCount(motherSnapshot.dataErrorsMatrix.total)}
+            <div className="text-2xl font-extrabold font-mono-tabular mt-1 flex items-center gap-2">
+              <span className="px-2 py-0.5 rounded bg-[#FAD2E1] dark:bg-[#5E1E3C] text-[#880E4F] dark:text-pink-100">
+                {formatCount(motherSnapshot.duplicatesMatrix.total)}
+              </span>
+              <span className="text-slate-400 text-base">/</span>
+              <span className="px-2 py-0.5 rounded bg-[#FADBD8] dark:bg-[#5C1A1B] text-[#922B21] dark:text-red-100">
+                {formatCount(motherSnapshot.dataErrorsMatrix.total)}
+              </span>
             </div>
-            <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
-              {formatCount(motherSnapshot.duplicatesMatrix.total)} دوبلكيت ·{' '}
-              {formatCount(motherSnapshot.dataErrorsMatrix.total)} أخطاء ·{' '}
-              {formatCount(motherSnapshot.floorReviewMatrix.total)} مراجعة أدوار
+            <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-1.5">
+              <span className="font-bold text-[#AD1457] dark:text-pink-300">
+                {sheetDataset.tableAnalysis.totalDuplicateRows} صف وردي
+              </span>
+              {' · '}
+              <span className="font-bold text-red-600 dark:text-red-400">
+                {sheetDataset.tableAnalysis.totalErrorRows} صف أحمر
+              </span>
+              {' · '}
+              {formatCount(motherSnapshot.floorReviewMatrix.total)} أدوار
             </div>
           </div>
 
@@ -905,15 +1035,19 @@ export function AdminAnalysisTab({
                 const Icon = tile.icon;
                 const isActive = activeTable === tile.id;
                 const badgeClass =
-                  tile.tone === 'danger'
-                    ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300'
-                    : tile.tone === 'warn'
-                      ? 'bg-amber-500/15 text-amber-800 dark:text-amber-300'
-                      : tile.tone === 'success'
-                        ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-                        : tile.tone === 'info'
-                          ? 'bg-sky-500/15 text-sky-700 dark:text-sky-300'
-                          : 'bg-[#D4AF37]/20 text-[#8a6c11] dark:text-[#D4AF37]';
+                  tile.tone === 'pink'
+                    ? 'bg-[#FAD2E1] dark:bg-[#7A274D] text-[#880E4F] dark:text-pink-100'
+                    : tile.tone === 'red'
+                      ? 'bg-[#FADBD8] dark:bg-red-900/90 text-[#922B21] dark:text-red-100'
+                      : tile.tone === 'danger'
+                        ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300'
+                        : tile.tone === 'warn'
+                          ? 'bg-amber-500/15 text-amber-800 dark:text-amber-300'
+                          : tile.tone === 'success'
+                            ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                            : tile.tone === 'info'
+                              ? 'bg-sky-500/15 text-sky-700 dark:text-sky-300'
+                              : 'bg-[#D4AF37]/20 text-[#8a6c11] dark:text-[#D4AF37]';
 
                 return (
                   <button
@@ -921,6 +1055,7 @@ export function AdminAnalysisTab({
                     type="button"
                     onClick={() => {
                       setActiveTable(tile.id);
+                      setActiveTabFilter('ALL');
                       setSearchQuery('');
                     }}
                     className={`group flex items-center justify-between gap-2 px-4 py-3 rounded-lg border-2 text-right transition-all cursor-pointer ${
@@ -1035,97 +1170,330 @@ export function AdminAnalysisTab({
                 </div>
               )}
 
-              {/* 2. جدول الدوبلكيت (4.5 across 28 categories) */}
+              {/* 2. جدول الدوبلكيت (PINK — 4.5 across 28 categories + Clickable 2-Row Full Details) */}
               {activeTable === 'duplicates' && (
                 <div className="space-y-5">
                   <MatrixGridBlock
                     section={motherSnapshot.duplicatesMatrix}
-                    accent="danger"
+                    accent="pink"
                     searchQuery={searchQuery}
+                    selectedTabFilter={activeTabFilter}
+                    onCellClick={(label) => {
+                      const targetTab = findSheetTabIdForMatrixLabel(label);
+                      setActiveTabFilter((prev) => (prev === targetTab ? 'ALL' : targetTab));
+                    }}
                   />
-                  <div className="rounded-lg border border-rose-500/30 bg-rose-500/5 p-4 text-xs text-slate-700 dark:text-slate-200">
-                    <div className="font-extrabold text-rose-700 dark:text-rose-400 mb-1">
-                      ملخص التبويبات التي تحتوي على دوبلكيت حالياً (إجمالي {formatCount(motherSnapshot.duplicatesMatrix.total)}):
+                  <div className="rounded-lg border border-pink-400/60 bg-[#FCE4EC]/75 dark:bg-[#4A1930]/55 p-4 text-xs text-slate-700 dark:text-pink-100">
+                    <div className="font-extrabold text-[#880E4F] dark:text-pink-200 mb-1">
+                      التبويبات التي تحتوي على دوبلكيت فعلي (وردي · التوتال {formatCount(sheetDataset.tableAnalysis.totalDuplicateScore)} = {sheetDataset.tableAnalysis.totalDuplicateRows} صف وردي) — اضغط على أي تبويب لتصفية صفوفه الوردية أو عرض الصفّين كاملين:
                     </div>
                     <div className="flex flex-wrap gap-2 mt-2">
+                      {activeTabFilter !== 'ALL' && (
+                        <button
+                          type="button"
+                          onClick={() => setActiveTabFilter('ALL')}
+                          className="px-2.5 py-1 rounded-md border border-pink-500/60 bg-white dark:bg-[#0F172A] text-[#880E4F] dark:text-pink-200 font-extrabold cursor-pointer transition-colors"
+                        >
+                          عرض كل التبويبات ({sheetDataset.duplicateGroups.length})
+                        </button>
+                      )}
                       {motherSnapshot.duplicatesMatrix.flat
                         .filter((c) => c.value > 0)
-                        .map((c) => (
-                          <span
-                            key={c.label}
-                            className="px-2.5 py-1 rounded-md bg-rose-500/15 text-rose-700 dark:text-rose-300 font-bold"
-                          >
-                            {c.label}: {formatCount(c.value)}
-                          </span>
-                        ))}
+                        .map((c) => {
+                          const targetTab = findSheetTabIdForMatrixLabel(c.label);
+                          const isSelected = activeTabFilter === targetTab;
+                          const matchedGroup = sheetDataset.duplicateGroups.find((g) =>
+                            g.sheetTabIds.includes(targetTab as Exclude<AdminSheetTabId, 'all_sheets'>)
+                          );
+                          return (
+                            <button
+                              key={c.label}
+                              type="button"
+                              onClick={() => {
+                                setActiveTabFilter(targetTab);
+                                if (matchedGroup) setActiveDuplicateGroup(matchedGroup);
+                              }}
+                              className={`px-2.5 py-1 rounded-md font-extrabold cursor-pointer transition-colors ${
+                                isSelected
+                                  ? 'bg-[#D81B60] text-white'
+                                  : 'bg-[#FAD2E1] hover:bg-[#F7BDD3] dark:bg-[#7A274D] dark:hover:bg-[#8E2B59] text-[#880E4F] dark:text-pink-50'
+                              }`}
+                            >
+                              {c.label}: {formatCount(c.value)} ({sheetDataset.duplicateCountByTab[targetTab] || 0} صف وردي)
+                            </button>
+                          );
+                        })}
                     </div>
                   </div>
-                </div>
-              )}
 
-              {/* 3. جدول الأخطاء في البيانات (4) + مراجعة الأدوار (22) + سجل الخطأ الفعلي FA100352 */}
-              {activeTable === 'data_errors' && (
-                <div className="space-y-5">
-                  <MatrixGridBlock
-                    section={motherSnapshot.dataErrorsMatrix}
-                    accent="warn"
-                    searchQuery={searchQuery}
-                  />
-                  <MatrixGridBlock
-                    section={motherSnapshot.floorReviewMatrix}
-                    accent="danger"
-                    searchQuery={searchQuery}
-                  />
-
-                  {/* Real flagged data error records from sheet */}
-                  {motherSnapshot.sharedAndFlaggedRecords.some((r) =>
-                    `${r.reason} ${r.comment}`.includes('خطا')
-                  ) && (
-                    <div className="rounded-xl border border-rose-500/30 bg-rose-500/5 overflow-hidden">
-                      <div className="px-4 py-2.5 bg-rose-700 text-white text-xs font-extrabold">
-                        سجلات "داتا خطاء" المرصودة في الشيت
+                  {/* Clickable Duplicate Pairs Table — Pink Highlight (Same Owner Phone + Different Sales) */}
+                  <div className="rounded-xl border border-pink-400/60 bg-white dark:bg-[#0F172A] overflow-hidden">
+                    <div className="px-4 py-3 bg-[#AD1457] text-white flex flex-wrap items-center justify-between gap-2 text-xs font-extrabold">
+                      <span className="flex items-center gap-2">
+                        <CopyCheck className="w-4 h-4" />
+                        <span>
+                          الدوبلكيت الفعلي (وردي · نفس رقم المالك مع سيلز مختلف · {filteredDuplicateGroups.length} مجموعات / {filteredDuplicateGroups.reduce((s, g) => s + g.rows.length, 0)} صف)
+                          {activeTabFilter !== 'ALL' ? ` — ${getAdminSheetTabMeta(activeTabFilter).label}` : ''}
+                        </span>
+                      </span>
+                      {activeTabFilter !== 'ALL' && (
+                        <button
+                          type="button"
+                          onClick={() => setActiveTabFilter('ALL')}
+                          className="px-2.5 py-0.5 rounded bg-white/20 hover:bg-white/30 text-white text-[11px] font-extrabold cursor-pointer"
+                        >
+                          عرض الكل
+                        </button>
+                      )}
+                    </div>
+                    {filteredDuplicateGroups.length === 0 ? (
+                      <div className="p-8 text-center text-xs text-slate-500 dark:text-slate-400">
+                        لا توجد حالات تكرار لنفس رقم المالك مع سيلز مختلف مطابقة للبحث الحالي.
                       </div>
+                    ) : (
                       <div className="overflow-x-auto">
                         <table className="w-full text-right border-collapse text-xs">
                           <thead>
                             <tr className="bg-slate-900 text-white">
-                              <th className="py-2.5 px-3">الكود</th>
-                              <th className="py-2.5 px-3">المكان</th>
-                              <th className="py-2.5 px-3">السيلز</th>
-                              <th className="py-2.5 px-3">المالك والهاتف</th>
-                              <th className="py-2.5 px-3">التصرف / القرار</th>
-                              <th className="py-2.5 px-3">السبب</th>
+                              <th className="py-2.5 px-4 font-bold">الأكواد المكررة (صف 1 ⇄ صف 2)</th>
+                              <th className="py-2.5 px-3 font-bold">نفس رقم المالك</th>
+                              <th className="py-2.5 px-3 font-bold">السيلز المختلفين</th>
+                              <th className="py-2.5 px-3 font-bold">التبويب</th>
+                              <th className="py-2.5 px-3 font-bold">الاختلافات</th>
+                              <th className="py-2.5 px-4 text-left font-bold">إجراء</th>
                             </tr>
                           </thead>
-                          <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
-                            {motherSnapshot.sharedAndFlaggedRecords
-                              .filter((r) => `${r.reason} ${r.comment}`.includes('خطا'))
-                              .map((r) => (
-                                <tr key={r.code} className="bg-white dark:bg-[#0F172A]">
-                                  <td className="py-2.5 px-3 font-mono-tabular font-extrabold text-rose-600 dark:text-rose-400">
-                                    {r.code}
-                                  </td>
-                                  <td className="py-2.5 px-3 font-bold">{r.location}</td>
-                                  <td className="py-2.5 px-3">{r.salesName}</td>
-                                  <td className="py-2.5 px-3">
-                                    <div>{r.ownerName}</div>
-                                    <div className="font-mono-tabular text-[11px] text-slate-500" dir="ltr">
-                                      {r.ownerPhone}
-                                    </div>
-                                  </td>
-                                  <td className="py-2.5 px-3 font-bold text-amber-700 dark:text-amber-300">
-                                    {r.action || r.comment || '—'}
-                                  </td>
-                                  <td className="py-2.5 px-3 font-extrabold text-rose-600 dark:text-rose-400">
-                                    {r.reason}
-                                  </td>
-                                </tr>
-                              ))}
+                          <tbody className="divide-y divide-pink-300/60 dark:divide-pink-900/60">
+                            {filteredDuplicateGroups.map((grp) => (
+                              <tr
+                                key={grp.id}
+                                onClick={() => setActiveDuplicateGroup(grp)}
+                                className="bg-[#FAD2E1]/80 hover:bg-[#F7BDD3] dark:bg-[#5E1E3C]/75 dark:hover:bg-[#702448] cursor-pointer transition-colors"
+                              >
+                                <td className="py-3 px-4 font-mono-tabular font-extrabold text-[#7A103D] dark:text-pink-100 whitespace-nowrap">
+                                  {grp.rows.map((r) => r.code).join(' ⇄ ')}
+                                </td>
+                                <td className="py-3 px-3 font-mono-tabular font-extrabold text-[#880E4F] dark:text-white whitespace-nowrap" dir="ltr">
+                                  {grp.matchedValue}
+                                </td>
+                                <td className="py-3 px-3 font-extrabold text-[#5C082C] dark:text-pink-100">
+                                  {grp.salesAgents.join(' ⇄ ')}
+                                </td>
+                                <td className="py-3 px-3 text-[#4A0D25] dark:text-pink-100/90 font-semibold">
+                                  {grp.sheetTabLabels.join(' · ')}
+                                </td>
+                                <td className="py-3 px-3 font-mono-tabular text-[#880E4F] dark:text-amber-300 font-bold">
+                                  {grp.diffFieldKeys.length} حقول مختلفة
+                                </td>
+                                <td className="py-3 px-4 text-left whitespace-nowrap">
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setActiveDuplicateGroup(grp);
+                                    }}
+                                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-md bg-[#D81B60] hover:bg-[#B81450] text-white text-[11px] font-extrabold cursor-pointer"
+                                  >
+                                    <CopyCheck className="w-3.5 h-3.5" />
+                                    <span>عرض الصفّين ({grp.rows.length})</span>
+                                  </button>
+                                </td>
+                              </tr>
+                            ))}
                           </tbody>
                         </table>
                       </div>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* 3. جدول الأخطاء في البيانات (RED — 4 + مراجعة الأدوار 22 + صفوف الأخطاء الحمراء) */}
+              {activeTable === 'data_errors' && (
+                <div className="space-y-5">
+                  <MatrixGridBlock
+                    section={motherSnapshot.dataErrorsMatrix}
+                    accent="red"
+                    searchQuery={searchQuery}
+                    selectedTabFilter={activeTabFilter}
+                    onCellClick={(label) => {
+                      const targetTab = findSheetTabIdForMatrixLabel(label);
+                      setActiveTabFilter((prev) => (prev === targetTab ? 'ALL' : targetTab));
+                    }}
+                  />
+
+                  <div className="rounded-lg border border-red-400/70 bg-[#FADBD8]/75 dark:bg-[#5C1A1B]/55 p-4 text-xs text-[#641E16] dark:text-red-100">
+                    <div className="font-extrabold text-[#922B21] dark:text-red-200 mb-1">
+                      التبويبات التي تحتوي على أخطاء بيانات فعلية (أحمر · التوتال {sheetDataset.tableAnalysis.totalErrorRows} صف أحمر) — اضغط على أي تبويب لتصفية صفوفه الحمراء:
                     </div>
-                  )}
+                    <div className="flex flex-wrap gap-2 mt-2">
+                      {activeTabFilter !== 'ALL' && (
+                        <button
+                          type="button"
+                          onClick={() => setActiveTabFilter('ALL')}
+                          className="px-2.5 py-1 rounded-md border border-red-500/60 bg-white dark:bg-[#0F172A] text-[#922B21] dark:text-red-200 font-extrabold cursor-pointer transition-colors"
+                        >
+                          عرض كل الأخطاء ({sheetDataset.errorRows.length})
+                        </button>
+                      )}
+                      {motherSnapshot.dataErrorsMatrix.flat
+                        .filter((c) => c.value > 0)
+                        .map((c) => {
+                          const targetTab = findSheetTabIdForMatrixLabel(c.label);
+                          const isSelected = activeTabFilter === targetTab;
+                          return (
+                            <button
+                              key={c.label}
+                              type="button"
+                              onClick={() =>
+                                setActiveTabFilter((prev) => (prev === targetTab ? 'ALL' : targetTab))
+                              }
+                              className={`px-2.5 py-1 rounded-md font-extrabold cursor-pointer transition-colors ${
+                                isSelected
+                                  ? 'bg-red-600 text-white'
+                                  : 'bg-[#F5B7B1] hover:bg-[#F1948A] dark:bg-red-900/90 dark:hover:bg-red-800 text-[#7B241C] dark:text-red-50'
+                              }`}
+                            >
+                              {c.label}: {formatCount(c.value)} ({sheetDataset.errorCountByTab[targetTab] || 0} صف أحمر)
+                            </button>
+                          );
+                        })}
+                    </div>
+                  </div>
+
+                  {/* All RED-Highlighted Error Rows from Live Sheet Table Analysis */}
+                  <div className="rounded-xl border border-red-400/70 bg-white dark:bg-[#0F172A] overflow-hidden">
+                    <div className="px-4 py-3 bg-red-700 text-white flex flex-wrap items-center justify-between gap-2 text-xs font-extrabold">
+                      <span className="flex items-center gap-2">
+                        <FileWarning className="w-4 h-4" />
+                        <span>
+                          صفوف أخطاء البيانات الفعلية المظلّلة بالأحمر ({filteredErrorRows.length} صف)
+                          {activeTabFilter !== 'ALL' ? ` — ${getAdminSheetTabMeta(activeTabFilter).label}` : ''}
+                        </span>
+                      </span>
+                      {activeTabFilter !== 'ALL' && (
+                        <button
+                          type="button"
+                          onClick={() => setActiveTabFilter('ALL')}
+                          className="px-2.5 py-0.5 rounded bg-white/20 hover:bg-white/30 text-white text-[11px] font-extrabold cursor-pointer"
+                        >
+                          عرض الكل
+                        </button>
+                      )}
+                    </div>
+                    {filteredErrorRows.length === 0 ? (
+                      <div className="p-8 text-center text-xs text-slate-500 dark:text-slate-400">
+                        لا توجد صفوف أخطاء بيانات مطابقة للفلتر الحالي.
+                      </div>
+                    ) : (
+                      <div className="overflow-x-auto">
+                        <table className="w-full text-right border-collapse text-xs">
+                          <thead>
+                            <tr className="bg-slate-900 text-white">
+                              <th className="py-2.5 px-3 font-bold">الكود</th>
+                              <th className="py-2.5 px-3 font-bold">تبويب الشيت</th>
+                              <th className="py-2.5 px-3 font-bold">المكان والدور</th>
+                              <th className="py-2.5 px-3 font-bold">المساحة والسعر</th>
+                              <th className="py-2.5 px-3 font-bold">السيلز</th>
+                              <th className="py-2.5 px-3 font-bold">المالك والهاتف</th>
+                              <th className="py-2.5 px-3 font-bold">تفاصيل الخطأ (أحمر)</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-red-300/60 dark:divide-red-900/60">
+                            {filteredErrorRows.map((errRow) => {
+                              const errFields = new Set(errRow.errorFields);
+                              return (
+                                <tr
+                                  key={errRow.rowKey}
+                                  onClick={() => {
+                                    if (errRow.sourceUnit) onSelectUnit(errRow.sourceUnit);
+                                  }}
+                                  className={`bg-[#FADBD8]/85 hover:bg-[#F5B7B1] dark:bg-[#5C1A1B]/75 dark:hover:bg-[#702022] transition-colors ${
+                                    errRow.sourceUnit ? 'cursor-pointer' : ''
+                                  }`}
+                                >
+                                  <td className="py-2.5 px-3 font-mono-tabular font-extrabold text-[#7B241C] dark:text-red-100 whitespace-nowrap">
+                                    {errRow.code}
+                                  </td>
+                                  <td className="py-2.5 px-3 font-bold text-[#641E16] dark:text-red-100 whitespace-nowrap">
+                                    {errRow.sheetTabLabel}
+                                  </td>
+                                  <td className="py-2.5 px-3 font-bold text-[#641E16] dark:text-red-50 whitespace-nowrap">
+                                    <div>{errRow.location}</div>
+                                    <div
+                                      className={`text-[11px] ${
+                                        errFields.has('floor')
+                                          ? 'inline-block mt-0.5 px-1.5 py-0.5 rounded bg-red-600 text-white font-extrabold'
+                                          : 'text-[#7B241C] dark:text-red-200'
+                                      }`}
+                                    >
+                                      الدور: {errRow.floor}
+                                    </div>
+                                  </td>
+                                  <td className="py-2.5 px-3 font-mono-tabular whitespace-nowrap">
+                                    <div className="font-bold text-[#641E16] dark:text-red-50">
+                                      {errRow.areaSqm > 0 ? `${errRow.areaSqm} م²` : '—'}
+                                    </div>
+                                    <div
+                                      className={`text-[11px] ${
+                                        errFields.has('priceEgp')
+                                          ? 'inline-block mt-0.5 px-1.5 py-0.5 rounded bg-red-600 text-white font-extrabold'
+                                          : 'text-[#7B241C] dark:text-red-200 font-bold'
+                                      }`}
+                                    >
+                                      {errRow.priceEgp > 0 ? formatEgp(errRow.priceEgp) : '—'}
+                                    </div>
+                                  </td>
+                                  <td className="py-2.5 px-3 font-bold text-[#7B241C] dark:text-red-100 whitespace-nowrap">
+                                    {errRow.salesName}
+                                  </td>
+                                  <td className="py-2.5 px-3 whitespace-nowrap">
+                                    <div
+                                      className={`font-bold ${
+                                        errFields.has('ownerName')
+                                          ? 'inline-block px-1.5 py-0.5 rounded bg-red-600 text-white'
+                                          : 'text-[#641E16] dark:text-red-50'
+                                      }`}
+                                    >
+                                      {errRow.ownerName}
+                                    </div>
+                                    <div
+                                      className={`font-mono-tabular text-[11px] font-bold mt-0.5 ${
+                                        errFields.has('ownerPhone')
+                                          ? 'inline-block px-1.5 py-0.5 rounded bg-red-600 text-white'
+                                          : 'text-[#922B21] dark:text-red-200'
+                                      }`}
+                                      dir="ltr"
+                                    >
+                                      {errRow.ownerPhone}
+                                    </div>
+                                  </td>
+                                  <td className="py-2.5 px-3">
+                                    <div className="flex flex-wrap gap-1">
+                                      {errRow.errors.map((e, i) => (
+                                        <span
+                                          key={i}
+                                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-red-600 text-white text-[11px] font-extrabold"
+                                        >
+                                          {e}
+                                        </span>
+                                      ))}
+                                    </div>
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </div>
+
+                  <MatrixGridBlock
+                    section={motherSnapshot.floorReviewMatrix}
+                    accent="red"
+                    searchQuery={searchQuery}
+                  />
                 </div>
               )}
 
@@ -1631,6 +1999,13 @@ export function AdminAnalysisTab({
           )}
         </div>
       </section>
+
+      <DuplicateComparisonModal
+        group={activeDuplicateGroup}
+        onClose={() => setActiveDuplicateGroup(null)}
+        onSelectUnit={onSelectUnit}
+        onToast={onToast}
+      />
     </div>
   );
 }

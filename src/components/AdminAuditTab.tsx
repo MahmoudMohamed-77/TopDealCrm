@@ -23,7 +23,28 @@ import {
   type MasterSheetTabId,
 } from '../utils/adminAnalysisEngine';
 import type { AdminMotherSnapshot, MatrixSection } from '../utils/adminMotherCsvParser';
+import {
+  buildAdminSheetDataset,
+  findSheetTabIdForMatrixLabel,
+  type DuplicatePairGroup,
+} from '../utils/adminSheetData';
 import { formatEgp } from '../utils/format';
+import { DuplicateComparisonModal } from './DuplicateComparisonModal';
+
+const AUDIT_TAB_DOT_COLORS: Partial<Record<MasterSheetTabId, string>> = {
+  ahyaa_finished_front: '#F4C7C3',
+  manateq_finished_front: '#D9EAD3',
+  manateq_half_front: '#B6D7A8',
+  ahyaa_half_front: '#EA9999',
+  villa_finished: '#781F0B',
+  villa_half: '#A61C00',
+  compounds_finished: '#C9DAF8',
+  compounds_half: '#A4C2F4',
+  compounds_duplex_finished: '#D9D2E9',
+  compounds_duplex_half: '#B4A7D6',
+  duplex_manateq_half_front: '#FCE5CD',
+  other_back_tabs: '#FFF2CC',
+};
 
 function formatNumber(val: number): string {
   return Math.round(val).toLocaleString('en-US');
@@ -31,12 +52,14 @@ function formatNumber(val: number): string {
 
 interface AdminAuditTabProps {
   units: PropertyUnit[];
+  driveSyncedUnits?: PropertyUnit[] | null;
   allocations: SalesRangeAllocation[];
   loading: boolean;
   motherSnapshot: AdminMotherSnapshot | null;
   onUploadMotherCsv?: (file: File) => Promise<void>;
   onSelectUnit: (unit: PropertyUnit) => void;
   onOpenIndexAnalysis?: () => void;
+  onOpenSheetView?: () => void;
   onToast: (message: string, tone?: 'success' | 'info' | 'error') => void;
 }
 
@@ -89,14 +112,14 @@ function lookupMatrixForTab(matrix: MatrixSection | undefined, tabId: MasterShee
     manateq_half_front: ['مناطق نصف تشطيب امامي'],
     ahyaa_half_front: ['احياء نصف تشطيب امامي'],
     villa_finished: ['فيلا متشطب'],
+    villa_half: ['فيلا نصف تشطيب'],
     compounds_finished: ['كمبوند متشطب'],
     compounds_half: ['كمبوند نصف تشطيب'],
     compounds_duplex_finished: ['كمبوند دوبلكس متشطب'],
     compounds_duplex_half: ['كمبوند دوبلكس نصف تشطيب'],
+    duplex_manateq_half_front: ['دوبلكس مناطق نصف تشطيب امامي', 'دوبلكس نصف تشطيب امامي'],
     other_back_tabs: [
-      'دوبلكس مناطق نصف تشطيب امامي',
       'دوبلكس مناطق متشطب امامي',
-      'فيلا نصف تشطيب',
       'تجاري',
       'اسكان',
       'اراضي',
@@ -118,12 +141,14 @@ function lookupMatrixForTab(matrix: MatrixSection | undefined, tabId: MasterShee
 
 export function AdminAuditTab({
   units,
+  driveSyncedUnits,
   allocations,
   loading,
   motherSnapshot,
   onUploadMotherCsv,
   onSelectUnit,
   onOpenIndexAnalysis,
+  onOpenSheetView,
   onToast,
 }: AdminAuditTabProps) {
   const [selectedSheetTab, setSelectedSheetTab] = useState<MasterSheetTabId>('analysis_control');
@@ -131,12 +156,78 @@ export function AdminAuditTab({
   const [filterMode, setFilterMode] = useState<AuditFilterMode>('issues');
   const [searchQuery, setSearchQuery] = useState('');
   const [uploadingCsv, setUploadingCsv] = useState(false);
+  const [activeDuplicateGroup, setActiveDuplicateGroup] = useState<DuplicatePairGroup | null>(
+    null
+  );
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const audit = useMemo(
     () => computeSheetAuditReport(units, allocations, selectedSales),
     [units, allocations, selectedSales]
   );
+
+  const sheetDataset = useMemo(
+    () =>
+      buildAdminSheetDataset({
+        units,
+        driveSyncedUnits,
+        motherSnapshot,
+      }),
+    [units, driveSyncedUnits, motherSnapshot]
+  );
+
+  const duplicateGroupByCode = useMemo(() => {
+    const map = new Map<string, DuplicatePairGroup>();
+    for (const grp of sheetDataset.duplicateGroups) {
+      for (const r of grp.rows) {
+        const key = r.code.trim().toUpperCase();
+        if (key && !map.has(key)) map.set(key, grp);
+      }
+    }
+    return map;
+  }, [sheetDataset.duplicateGroups]);
+
+  const filteredDuplicateGroups = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return sheetDataset.duplicateGroups.filter((grp) => {
+      if (selectedSheetTab !== 'analysis_control') {
+        const matchesTab =
+          selectedSheetTab === 'other_back_tabs'
+            ? grp.sheetTabIds.some((id) => id === 'back_facing' || id === 'other_categories' || id === 'duplex_ahyaa_manateq')
+            : grp.sheetTabIds.includes(selectedSheetTab as typeof grp.sheetTabIds[number]);
+        if (!matchesTab) return false;
+      }
+      if (selectedSales !== 'ALL') {
+        const target = selectedSales.toLowerCase();
+        if (!grp.rows.some((r) => r.salesName.toLowerCase().includes(target))) return false;
+      }
+      if (!q) return true;
+      return `${grp.matchLabel} ${grp.matchedValue} ${grp.rows.map((r) => `${r.code} ${r.location} ${r.ownerName} ${r.ownerPhone} ${r.salesName}`).join(' ')}`
+        .toLowerCase()
+        .includes(q);
+    });
+  }, [sheetDataset.duplicateGroups, selectedSheetTab, selectedSales, searchQuery]);
+
+  const filteredSheetErrorRows = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return sheetDataset.errorRows.filter((row) => {
+      if (selectedSheetTab !== 'analysis_control') {
+        const matchesTab =
+          selectedSheetTab === 'other_back_tabs'
+            ? row.sheetTabId === 'back_facing' || row.sheetTabId === 'other_categories' || row.sheetTabId === 'duplex_ahyaa_manateq'
+            : row.sheetTabId === selectedSheetTab;
+        if (!matchesTab) return false;
+      }
+      if (selectedSales !== 'ALL') {
+        const target = selectedSales.toLowerCase();
+        if (!row.salesName.toLowerCase().includes(target)) return false;
+      }
+      if (!q) return true;
+      return `${row.code} ${row.location} ${row.ownerName} ${row.ownerPhone} ${row.salesName} ${row.sheetTabLabel} ${row.errors.join(' ')}`
+        .toLowerCase()
+        .includes(q);
+    });
+  }, [sheetDataset.errorRows, selectedSheetTab, selectedSales, searchQuery]);
 
   const availableSalesNames = useMemo(() => {
     if (motherSnapshot && motherSnapshot.salesCounts.length > 0) {
@@ -226,8 +317,10 @@ export function AdminAuditTab({
           if (!code.includes('K') && !loc.includes('باتيو') && !loc.includes('بروج') && !loc.includes('كمبوند')) {
             return false;
           }
-        } else if (selectedSheetTab === 'villa_finished') {
+        } else if (selectedSheetTab === 'villa_finished' || selectedSheetTab === 'villa_half') {
           if (!code.startsWith('V') && !loc.includes('فيلا')) return false;
+        } else if (selectedSheetTab === 'duplex_manateq_half_front') {
+          if (!code.startsWith('D700') && !loc.includes('دوبلكس')) return false;
         }
       }
 
@@ -421,6 +514,17 @@ export function AdminAuditTab({
             </>
           )}
 
+          {onOpenSheetView && (
+            <button
+              type="button"
+              onClick={onOpenSheetView}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-emerald-500/40 bg-emerald-500/10 hover:bg-emerald-500/20 text-xs font-extrabold text-emerald-700 dark:text-emerald-300 transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5" />
+              <span>فتح بستايل Google Sheet</span>
+            </button>
+          )}
+
           {onOpenIndexAnalysis && (
             <button
               type="button"
@@ -434,37 +538,33 @@ export function AdminAuditTab({
         </div>
       </div>
 
-      {/* 4 Real Admin Mother Audit KPIs */}
+      {/* 4 Real Admin Mother Audit KPIs (PINK = Duplicates, RED = Errors) */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#1E293B] p-4">
-          <div className="text-xs font-semibold text-slate-500 dark:text-slate-400">
-            حالات الدوبلكيت (Admin Mother)
+        <div className="rounded-xl border border-pink-400/60 bg-[#FCE4EC]/50 dark:bg-[#4A1930]/40 p-4">
+          <div className="text-xs font-extrabold text-[#880E4F] dark:text-pink-200 flex items-center gap-1.5">
+            <span className="w-2.5 h-2.5 rounded-full bg-[#D81B60] shrink-0" aria-hidden="true" />
+            <span>حالات الدوبلكيت (وردي · Table Analysis)</span>
           </div>
-          <div className="text-2xl font-extrabold font-mono-tabular text-rose-600 dark:text-rose-400 mt-1">
-            {motherSnapshot
-              ? formatCount(motherSnapshot.duplicatesMatrix.total)
-              : audit.totals.duplicates}
+          <div className="text-2xl font-extrabold font-mono-tabular text-[#AD1457] dark:text-pink-200 mt-1">
+            {formatCount(sheetDataset.tableAnalysis.totalDuplicateScore)}
           </div>
-          <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
-            {motherSnapshot
-              ? `${motherSnapshot.duplicatesMatrix.flat.filter((c) => c.value > 0).length} تبويبات بها تكرار`
-              : `${audit.duplicateGroups.length} مجموعة تكرار`}
+          <div className="text-[11px] font-bold text-[#7A103D] dark:text-pink-200/80 mt-1">
+            {sheetDataset.tableAnalysis.totalDuplicateRows} صف وردي ({sheetDataset.tableAnalysis.totalDuplicateGroups} مجموعات نفس الرقم وسيلز مختلف)
           </div>
         </div>
 
-        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#1E293B] p-4">
-          <div className="text-xs font-semibold text-slate-500 dark:text-slate-400">
-            أخطاء البيانات ومراجعة الأدوار
+        <div className="rounded-xl border border-red-400/70 bg-[#FADBD8]/55 dark:bg-[#5C1A1B]/45 p-4">
+          <div className="text-xs font-extrabold text-[#922B21] dark:text-red-200 flex items-center gap-1.5">
+            <span className="w-2.5 h-2.5 rounded-full bg-red-600 shrink-0" aria-hidden="true" />
+            <span>أخطاء البيانات (أحمر · Table Analysis)</span>
           </div>
-          <div className="text-2xl font-extrabold font-mono-tabular text-amber-600 dark:text-[#D4AF37] mt-1">
-            {motherSnapshot
-              ? `${formatCount(motherSnapshot.dataErrorsMatrix.total)} + ${formatCount(motherSnapshot.floorReviewMatrix.total)}`
-              : audit.totals.errors}
+          <div className="text-2xl font-extrabold font-mono-tabular text-red-700 dark:text-red-200 mt-1">
+            {sheetDataset.tableAnalysis.totalErrorRows}
           </div>
-          <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+          <div className="text-[11px] font-bold text-[#7B241C] dark:text-red-200/80 mt-1">
             {motherSnapshot
-              ? `${formatCount(motherSnapshot.dataErrorsMatrix.total)} أخطاء بيانات · ${formatCount(motherSnapshot.floorReviewMatrix.total)} مراجعة أدوار`
-              : 'أخطاء أسعار وأرقام ناقصة'}
+              ? `${sheetDataset.tableAnalysis.totalErrorRows} صفوف حمراء في 3 تبويبات · ${formatCount(motherSnapshot.floorReviewMatrix.total)} مراجعة أدوار`
+              : 'صفوف مظلّلة بالأحمر تحتاج تصحيح'}
           </div>
         </div>
 
@@ -519,7 +619,6 @@ export function AdminAuditTab({
           {MASTER_SHEET_TABS.map((tab) => {
             const stats = realTabStats[tab.id];
             const isActive = selectedSheetTab === tab.id;
-            const hasAlerts = stats.issues > 0;
             return (
               <button
                 key={tab.id}
@@ -533,18 +632,36 @@ export function AdminAuditTab({
                     : 'bg-transparent border-transparent text-slate-600 dark:text-slate-400 hover:bg-white/60 dark:hover:bg-slate-800/60 hover:text-slate-900 dark:hover:text-white'
                 }`}
               >
-                {tab.isControl && (
+                {tab.isControl ? (
                   <span className="w-4 h-4 rounded bg-slate-200 dark:bg-slate-700 text-[10px] font-mono-tabular flex items-center justify-center text-slate-700 dark:text-slate-200">
                     1
                   </span>
+                ) : (
+                  AUDIT_TAB_DOT_COLORS[tab.id] && (
+                    <span
+                      className="w-2.5 h-2.5 rounded-full shrink-0 border border-black/15"
+                      style={{ backgroundColor: AUDIT_TAB_DOT_COLORS[tab.id] }}
+                    />
+                  )
                 )}
                 <span>{tab.shortLabel}</span>
                 <span className="text-[10px] font-mono-tabular text-slate-400">
                   ({formatCount(stats.total)})
                 </span>
-                {hasAlerts && (
-                  <span className="px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-600 dark:text-rose-400 font-mono-tabular text-[10px] font-extrabold">
-                    {formatCount(stats.issues)}
+                {stats.duplicates > 0 && (
+                  <span
+                    title="الدوبلكيت (وردي)"
+                    className="px-1.5 py-0.5 rounded bg-[#FAD2E1] dark:bg-[#7A274D] text-[#880E4F] dark:text-pink-100 font-mono-tabular text-[10px] font-extrabold"
+                  >
+                    {formatCount(stats.duplicates)}
+                  </span>
+                )}
+                {stats.errors > 0 && (
+                  <span
+                    title="الأخطاء (أحمر)"
+                    className="px-1.5 py-0.5 rounded bg-[#FADBD8] dark:bg-red-900/90 text-[#922B21] dark:text-red-100 font-mono-tabular text-[10px] font-extrabold"
+                  >
+                    {formatCount(stats.errors)}
                   </span>
                 )}
               </button>
@@ -563,36 +680,186 @@ export function AdminAuditTab({
           )}
         </div>
 
-        {/* Real Category Alerts Breakdown Banner from Admin Master Mother */}
+        {/* Real Category Alerts Breakdown Banner from Admin Master Mother (PINK = Duplicates, RED = Errors) */}
         {motherSnapshot && realCategoryAlerts.length > 0 && (
-          <div className="p-4 border-b border-slate-200 dark:border-slate-800 bg-rose-500/5 space-y-2.5">
+          <div className="p-4 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-[#0F172A]/60 space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h2 className="text-xs font-extrabold text-rose-700 dark:text-rose-400 flex items-center gap-1.5">
-                <AlertTriangle className="w-4 h-4" />
+              <h2 className="text-xs font-extrabold text-slate-800 dark:text-slate-100 flex items-center gap-1.5">
+                <AlertTriangle className="w-4 h-4 text-red-600 dark:text-red-400" />
                 <span>
-                  التوزيع الحقيقي للدوبلكيت ({formatCount(motherSnapshot.duplicatesMatrix.total)}) والأخطاء (
-                  {formatCount(motherSnapshot.dataErrorsMatrix.total)}) ومراجعة الأدوار (
-                  {formatCount(motherSnapshot.floorReviewMatrix.total)}) في تبويبات Admin Mother:
+                  التوزيع الحقيقي من Table Analysis —{' '}
+                  <span className="text-[#AD1457] dark:text-pink-300">
+                    الدوبلكيت الوردي ({formatCount(motherSnapshot.duplicatesMatrix.total)})
+                  </span>
+                  {' · '}
+                  <span className="text-red-600 dark:text-red-400">
+                    الأخطاء الحمراء ({formatCount(motherSnapshot.dataErrorsMatrix.total)})
+                  </span>
+                  {' · '}
+                  مراجعة الأدوار ({formatCount(motherSnapshot.floorReviewMatrix.total)}):
                 </span>
               </h2>
             </div>
             <div className="flex flex-wrap gap-2">
-              {realCategoryAlerts.map((alert, idx) => (
-                <div
-                  key={`${alert.kind}-${alert.category}-${idx}`}
-                  className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border text-xs font-bold ${
-                    alert.kind === 'دوبلكيت'
-                      ? 'border-rose-500/35 bg-rose-500/10 text-rose-700 dark:text-rose-300'
-                      : alert.kind === 'خطأ بيانات'
-                        ? 'border-amber-500/35 bg-amber-500/10 text-amber-800 dark:text-amber-300'
-                        : 'border-sky-500/35 bg-sky-500/10 text-sky-700 dark:text-sky-300'
-                  }`}
+              {realCategoryAlerts.map((alert, idx) => {
+                const mappedSheetTab = findSheetTabIdForMatrixLabel(alert.category);
+                const mappedMasterTab: MasterSheetTabId =
+                  mappedSheetTab === 'back_facing' ||
+                  mappedSheetTab === 'other_categories' ||
+                  mappedSheetTab === 'duplex_ahyaa_manateq' ||
+                  mappedSheetTab === 'all_sheets'
+                    ? 'other_back_tabs'
+                    : (mappedSheetTab as MasterSheetTabId);
+
+                return (
+                  <button
+                    key={`${alert.kind}-${alert.category}-${idx}`}
+                    type="button"
+                    onClick={() => {
+                      setSelectedSheetTab(mappedMasterTab);
+                      if (alert.kind === 'دوبلكيت') setFilterMode('duplicates');
+                      else if (alert.kind === 'خطأ بيانات') setFilterMode('errors');
+                    }}
+                    className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border text-xs font-bold cursor-pointer transition-all hover:brightness-95 ${
+                      alert.kind === 'دوبلكيت'
+                        ? 'border-pink-400/70 bg-[#FAD2E1]/80 dark:bg-[#5E1E3C]/80 text-[#880E4F] dark:text-pink-100'
+                        : alert.kind === 'خطأ بيانات'
+                          ? 'border-red-400/80 bg-[#FADBD8]/85 dark:bg-[#5C1A1B]/80 text-[#922B21] dark:text-red-100'
+                          : 'border-sky-500/35 bg-sky-500/10 text-sky-700 dark:text-sky-300'
+                    }`}
+                  >
+                    <span className="font-extrabold">{alert.kind}:</span>
+                    <span>{alert.category}</span>
+                    <span className="px-1.5 py-0.5 rounded bg-black/10 dark:bg-white/10 font-mono-tabular font-extrabold">
+                      {formatCount(alert.count)}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* Interactive Clickable Duplicate Pairs Panel — Pink Highlight (Same Owner Phone + Different Sales) */}
+        {filterMode !== 'errors' && filteredDuplicateGroups.length > 0 && (
+          <div className="p-4 border-b border-pink-300/60 dark:border-pink-900/60 bg-[#FCE4EC]/60 dark:bg-[#3B1528]/60 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-xs sm:text-sm font-extrabold text-[#880E4F] dark:text-pink-200 flex items-center gap-2">
+                <CopyCheck className="w-4 h-4 text-[#D81B60] dark:text-pink-300" />
+                <span>
+                  صفوف الدوبلكيت الفعلية (وردي · نفس رقم المالك مع سيلز مختلف · {filteredDuplicateGroups.length} مجموعات / {filteredDuplicateGroups.reduce((s, g) => s + g.rows.length, 0)} صف) — اضغط لعرض الصفّين كاملين:
+                </span>
+              </h2>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
+              {filteredDuplicateGroups.map((grp) => (
+                <button
+                  key={grp.id}
+                  type="button"
+                  onClick={() => setActiveDuplicateGroup(grp)}
+                  className="text-right rounded-lg border border-pink-400/70 bg-[#FAD2E1]/85 hover:bg-[#F7BDD3] dark:bg-[#5E1E3C]/80 dark:hover:bg-[#702448] p-3.5 transition-colors cursor-pointer space-y-2"
                 >
-                  <span className="font-extrabold">{alert.kind}:</span>
-                  <span>{alert.category}</span>
-                  <span className="px-1.5 py-0.5 rounded bg-black/10 dark:bg-white/10 font-mono-tabular font-extrabold">
-                    {formatCount(alert.count)}
-                  </span>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-mono-tabular text-xs font-extrabold text-[#7A103D] dark:text-pink-100">
+                      {grp.rows.map((r) => r.code).join(' ⇄ ')}
+                    </span>
+                    <span className="text-[11px] font-extrabold text-white bg-[#D81B60] px-2 py-0.5 rounded">
+                      عرض الـ {grp.rows.length} صفوف
+                    </span>
+                  </div>
+                  <div className="text-[11px] font-bold text-[#7A103D] dark:text-pink-200">
+                    التبويب: {grp.sheetTabLabels.join(' · ')}
+                  </div>
+                  <div className="text-xs font-bold text-[#4A0D25] dark:text-pink-100">
+                    نفس الرقم:{' '}
+                    <span className="font-mono-tabular font-extrabold text-[#880E4F] dark:text-white" dir="ltr">
+                      {grp.matchedValue}
+                    </span>{' '}
+                    · سيلز مختلف: <span className="font-extrabold">{grp.salesAgents.join(' ⇄ ')}</span>
+                  </div>
+                  <div className="space-y-1 text-[11px] text-[#5C082C] dark:text-pink-100/90 border-t border-pink-400/40 pt-2">
+                    {grp.rows.slice(0, 3).map((r, idx) => (
+                      <div key={r.rowKey} className="flex items-center justify-between gap-2">
+                        <span className="truncate">
+                          <strong className="font-mono-tabular">
+                            صف {idx + 1}: {r.code}
+                          </strong>{' '}
+                          · {r.location} ({r.salesName})
+                        </span>
+                        <span className="font-mono-tabular shrink-0 font-bold">
+                          {r.priceEgp > 0 ? formatEgp(r.priceEgp) : '—'}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* RED Data Errors Panel — Actual Red-Highlighted Error Rows from Live Sheet Table Analysis */}
+        {filterMode !== 'duplicates' && filteredSheetErrorRows.length > 0 && (
+          <div className="p-4 border-b border-red-400/70 dark:border-red-900/60 bg-[#FADBD8]/65 dark:bg-[#4A1416]/60 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-xs sm:text-sm font-extrabold text-[#922B21] dark:text-red-200 flex items-center gap-2">
+                <FileWarning className="w-4 h-4 text-red-600 dark:text-red-300" />
+                <span>
+                  أخطاء البيانات الفعلية (أحمر · {filteredSheetErrorRows.length} صف) — الصفوف المظلّلة بالأحمر في التبويبات المعنية:
+                </span>
+              </h2>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              {filteredSheetErrorRows.map((errRow) => (
+                <div
+                  key={errRow.rowKey}
+                  className="rounded-lg border border-red-400/80 bg-[#FADBD8]/90 dark:bg-[#5C1A1B]/85 p-3.5 space-y-2"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-mono-tabular text-xs font-extrabold text-[#7B241C] dark:text-red-100">
+                      {errRow.code} · {errRow.sheetTabLabel}
+                    </span>
+                    <span className="text-[11px] font-extrabold text-white bg-red-600 px-2 py-0.5 rounded">
+                      {errRow.errors.length} خطأ أحمر
+                    </span>
+                  </div>
+                  <div className="text-xs font-bold text-[#641E16] dark:text-red-50 flex flex-wrap items-center gap-x-3 gap-y-1">
+                    <span>{errRow.location}</span>
+                    <span>الدور: {errRow.floor}</span>
+                    <span className="font-mono-tabular">
+                      {errRow.areaSqm} م² · {formatEgp(errRow.priceEgp)}
+                    </span>
+                  </div>
+                  <div className="text-[11px] font-bold text-[#7B241C] dark:text-red-100 flex flex-wrap items-center justify-between gap-2 border-t border-red-400/40 pt-2">
+                    <span>
+                      المالك: {errRow.ownerName} ·{' '}
+                      <span className="font-mono-tabular" dir="ltr">
+                        {errRow.ownerPhone}
+                      </span>{' '}
+                      · السيلز: {errRow.salesName}
+                    </span>
+                    {errRow.photosUrl.startsWith('http') && (
+                      <a
+                        href={errRow.photosUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1 text-red-800 dark:text-red-200 underline font-extrabold"
+                      >
+                        <FolderOpen className="w-3 h-3" />
+                        <span>Drive</span>
+                      </a>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap gap-1.5 pt-0.5">
+                    {errRow.errors.map((e, idx) => (
+                      <span
+                        key={idx}
+                        className="inline-flex items-center px-2 py-0.5 rounded bg-red-600 text-white text-[11px] font-extrabold"
+                      >
+                        {e}
+                      </span>
+                    ))}
+                  </div>
                 </div>
               ))}
             </div>
@@ -628,7 +895,11 @@ export function AdminAuditTab({
                 onClick={() => setFilterMode(btn.id)}
                 className={`px-3 py-1.5 rounded-md text-xs font-extrabold transition-colors whitespace-nowrap cursor-pointer ${
                   filterMode === btn.id
-                    ? 'bg-[#D4AF37] text-[#0F172A]'
+                    ? btn.id === 'duplicates'
+                      ? 'bg-[#D81B60] text-white'
+                      : btn.id === 'errors'
+                        ? 'bg-red-600 text-white'
+                        : 'bg-[#D4AF37] text-[#0F172A]'
                     : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
                 }`}
               >
@@ -689,19 +960,48 @@ export function AdminAuditTab({
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
                   {filteredMotherRecords.map((rec, idx) => {
                     const isError = `${rec.reason} ${rec.comment} ${rec.action}`.includes('خطا');
+                    const matchedDupGroup = duplicateGroupByCode.get(rec.code.trim().toUpperCase());
                     return (
                       <tr
                         key={`${rec.code}-${idx}`}
-                        className={`hover:bg-slate-50 dark:hover:bg-slate-800/40 ${
-                          isError ? 'bg-rose-500/[0.04]' : ''
+                        onClick={() => {
+                          if (matchedDupGroup) setActiveDuplicateGroup(matchedDupGroup);
+                        }}
+                        className={`${
+                          matchedDupGroup
+                            ? 'bg-[#FAD2E1]/80 hover:bg-[#F7BDD3] dark:bg-[#5E1E3C]/75 dark:hover:bg-[#702448] cursor-pointer'
+                            : isError
+                              ? 'bg-[#FADBD8]/85 hover:bg-[#F5B7B1] dark:bg-[#5C1A1B]/75 dark:hover:bg-[#702022]'
+                              : 'hover:bg-slate-50 dark:hover:bg-slate-800/40'
                         }`}
                       >
                         <td className="py-3 px-4 align-top whitespace-nowrap">
-                          <div className="font-mono-tabular font-extrabold text-slate-900 dark:text-[#D4AF37]">
+                          <div
+                            className={`font-mono-tabular font-extrabold ${
+                              matchedDupGroup
+                                ? 'text-[#7A103D] dark:text-pink-100'
+                                : isError
+                                  ? 'text-[#7B241C] dark:text-red-100'
+                                  : 'text-slate-900 dark:text-[#D4AF37]'
+                            }`}
+                          >
                             {rec.code}
                           </div>
+                          {matchedDupGroup && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setActiveDuplicateGroup(matchedDupGroup);
+                              }}
+                              className="mt-1 inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#D81B60] hover:bg-[#B81450] text-white text-[10px] font-extrabold cursor-pointer"
+                            >
+                              <CopyCheck className="w-3 h-3" />
+                              <span>عرض الصفّين ({matchedDupGroup.rows.length})</span>
+                            </button>
+                          )}
                           {rec.alert && (
-                            <span className="mt-1 inline-block px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-600 dark:text-rose-400 text-[10px] font-extrabold">
+                            <span className="mt-1 inline-block px-1.5 py-0.5 rounded bg-red-600/15 text-red-700 dark:text-red-300 text-[10px] font-extrabold">
                               {rec.alert}
                             </span>
                           )}
@@ -711,8 +1011,10 @@ export function AdminAuditTab({
                           <span
                             className={`inline-flex items-center gap-1 px-2 py-0.5 rounded font-extrabold text-[11px] ${
                               isError
-                                ? 'bg-rose-600 text-white'
-                                : 'bg-sky-500/15 text-sky-700 dark:text-sky-300'
+                                ? 'bg-red-600 text-white'
+                                : matchedDupGroup
+                                  ? 'bg-[#D81B60] text-white'
+                                  : 'bg-sky-500/15 text-sky-700 dark:text-sky-300'
                             }`}
                           >
                             {isError ? (
@@ -811,32 +1113,58 @@ export function AdminAuditTab({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
-                {filteredItems.map((item) => (
-                  <tr key={item.unit.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
-                    <td className="py-3 px-4 font-mono-tabular font-extrabold text-[#9c7d1d] dark:text-[#D4AF37]">
-                      {item.unit.code}
-                    </td>
-                    <td className="py-3 px-3 text-center font-bold">{item.statusTag}</td>
-                    <td className="py-3 px-4">
-                      {[...item.duplicateReasons, ...item.errors].join(' · ') || 'سليم'}
-                    </td>
-                    <td className="py-3 px-3">{item.unit.assigned_sales_name}</td>
-                    <td className="py-3 px-4 text-left">
-                      <button
-                        type="button"
-                        onClick={() => onSelectUnit(item.unit)}
-                        className="text-xs font-extrabold text-[#D4AF37] hover:underline cursor-pointer"
-                      >
-                        مراجعة
-                      </button>
-                    </td>
-                  </tr>
-                ))}
+                {filteredItems.map((item) => {
+                  const rowCls = item.isDuplicate
+                    ? 'bg-[#FAD2E1]/80 hover:bg-[#F7BDD3] dark:bg-[#5E1E3C]/75 dark:hover:bg-[#702448]'
+                    : item.hasErrors
+                      ? 'bg-[#FADBD8]/85 hover:bg-[#F5B7B1] dark:bg-[#5C1A1B]/75 dark:hover:bg-[#702022]'
+                      : 'hover:bg-slate-50 dark:hover:bg-slate-800/40';
+                  return (
+                    <tr key={item.unit.id} className={rowCls}>
+                      <td className="py-3 px-4 font-mono-tabular font-extrabold text-slate-900 dark:text-white">
+                        {item.unit.code}
+                      </td>
+                      <td className="py-3 px-3 text-center font-extrabold">
+                        <span
+                          className={`inline-block px-2 py-0.5 rounded text-[11px] ${
+                            item.isDuplicate
+                              ? 'bg-[#D81B60] text-white'
+                              : item.hasErrors
+                                ? 'bg-red-600 text-white'
+                                : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                          }`}
+                        >
+                          {item.statusTag}
+                        </span>
+                      </td>
+                      <td className="py-3 px-4 font-semibold">
+                        {[...item.duplicateReasons, ...item.errors].join(' · ') || 'سليم'}
+                      </td>
+                      <td className="py-3 px-3 font-bold">{item.unit.assigned_sales_name}</td>
+                      <td className="py-3 px-4 text-left">
+                        <button
+                          type="button"
+                          onClick={() => onSelectUnit(item.unit)}
+                          className="text-xs font-extrabold text-slate-900 dark:text-[#D4AF37] hover:underline cursor-pointer"
+                        >
+                          مراجعة
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
         )}
       </section>
+
+      <DuplicateComparisonModal
+        group={activeDuplicateGroup}
+        onClose={() => setActiveDuplicateGroup(null)}
+        onSelectUnit={onSelectUnit}
+        onToast={onToast}
+      />
     </div>
   );
 }

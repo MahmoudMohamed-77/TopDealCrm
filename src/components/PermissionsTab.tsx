@@ -108,7 +108,7 @@ export function PermissionsTab({
   };
 
   const isAdminOnlyPage = (pageKey: PageKey) =>
-    pageKey === 'admin_analysis' || pageKey === 'admin_audit';
+    pageKey === 'admin_sheet' || pageKey === 'admin_analysis' || pageKey === 'admin_audit';
 
   const toggleUserPage = (u: DemoUserProfile, pageKey: PageKey) => {
     if (isPrimaryCeo(u) && pageKey === 'permissions') return;
