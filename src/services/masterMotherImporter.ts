@@ -22,6 +22,11 @@ import {
   parseAdminMotherAnalysisRows,
   type AdminMotherSnapshot,
 } from '../utils/adminMotherCsvParser';
+import {
+  extractDriveFolderId,
+  normalizeUnitCodeKey,
+  type DriveUnitFolderEntry,
+} from './googleDrivePhotos';
 
 function norm(v: unknown): string {
   return String(v ?? '')
@@ -173,10 +178,16 @@ function parseAllocationsFromTab(
   return parsed;
 }
 
+export interface DrivePhotoIndex {
+  byCode: Map<string, DriveUnitFolderEntry>;
+  byId: Map<string, DriveUnitFolderEntry>;
+}
+
 function parseUnitsFromTab(
   tab: LoadedSheetTab,
   startNumericId: number,
-  allocations: SalesRangeAllocation[]
+  allocations: SalesRangeAllocation[],
+  driveIndex?: DrivePhotoIndex
 ): SeedUnitItem[] {
   const rows = tab.rows;
   if (rows.length < 2) return [];
@@ -220,11 +231,14 @@ function parseUnitsFromTab(
   const colOwnerPhone = findCol(['رقم المالك', 'التليفون', 'الموبايل', 'الهاتف', 'phone', 'رقم']);
   const colNotes = findCol(['ملاحظات', 'تفاصيل', 'notes', 'وصف']);
   const colStatus = findCol(['الحالة', 'status']);
+  const colPhotos = findCol(['صور', 'الصور', 'photos', 'photo', 'drive', 'رابط الصور']);
+  const colSales = findCol(['اسم السيلز', 'السيلز', 'sales']);
+  const colFeaturedOrRating = findCol(['تقييم', 'مميز', 'لقطة', 'featured', 'rating']);
 
   const units: SeedUnitItem[] = [];
   let counter = startNumericId;
 
-  for (let i = headerIdx + 1; i < rows.length && units.length < 60; i++) {
+  for (let i = headerIdx + 1; i < rows.length && units.length < 1500; i++) {
     const r = rows[i];
     const code = norm(r[colCode]);
     if (!code || code.length < 3 || !/[0-9]/.test(code)) continue;
@@ -264,14 +278,33 @@ function parseUnitsFromTab(
         ? 'إيقاف بيع'
         : 'متاح';
 
-    // Match sales allocation by trailing 3-4 digits of code
+    // Match sales allocation by explicit Sales column or trailing 3-4 digits of code
+    const explicitSales = colSales !== -1 ? norm(r[colSales]) : '';
     const seqMatch = code.match(/(\d{3,4})$/);
     const seqNum = seqMatch ? Number(seqMatch[1]) % 1000 : 0;
     const matchedAlloc = allocations.find(
-      (a) => seqNum >= a.range_start && seqNum <= a.range_end
+      (a) =>
+        (explicitSales && a.sales_name.toLowerCase() === explicitSales.toLowerCase()) ||
+        (seqNum >= a.range_start && seqNum <= a.range_end)
     );
 
-    const cover =
+    // Extract Google Drive photo link from the row (either in dedicated Photos column or any cell containing drive.google.com)
+    let rawPhotoCell = colPhotos !== -1 ? norm(r[colPhotos]) : '';
+    if (!rawPhotoCell.includes('drive.google.com')) {
+      const anyDriveCell = r.find((cell) => String(cell ?? '').includes('drive.google.com'));
+      if (anyDriveCell) rawPhotoCell = norm(anyDriveCell);
+    }
+    const urlMatch = rawPhotoCell.match(/https?:\/\/[^\s"'<>]+/);
+    const rowDriveUrl = urlMatch ? urlMatch[0] : undefined;
+    const rowDriveFolderId = extractDriveFolderId(rowDriveUrl || rawPhotoCell) || undefined;
+
+    // Match against scanned Google Drive folder index (by exact folder ID first, then by normalized unit code)
+    const codeKey = normalizeUnitCodeKey(code);
+    const driveEntry =
+      (rowDriveFolderId ? driveIndex?.byId.get(rowDriveFolderId) : undefined) ||
+      driveIndex?.byCode.get(codeKey);
+
+    const fallbackCover =
       meta.unit_type === 'فيلا مستقلة'
         ? IMG_VILLA
         : meta.finishing === 'نصف تشطيب'
@@ -279,6 +312,27 @@ function parseUnitsFromTab(
           : meta.location_category === 'كمبوند'
             ? IMG_FACADE
             : IMG_LIVING;
+
+    const cover = driveEntry?.coverPhotoUrl || fallbackCover;
+    const gallery =
+      driveEntry && driveEntry.photoUrls.length > 0 ? driveEntry.photoUrls : [fallbackCover];
+
+    const ratingRaw = colFeaturedOrRating !== -1 ? normLower(r[colFeaturedOrRating]) : '';
+    const isFeatured =
+      ratingRaw.includes('مميز') ||
+      ratingRaw.includes('لقطة') ||
+      ratingRaw.includes('تحت السوق') ||
+      ratingRaw === 'yes' ||
+      ratingRaw === 'true' ||
+      (meta.location_category === 'كمبوند' && meta.finishing === 'متشطب') ||
+      meta.unit_type === 'فيلا مستقلة';
+
+    const priceRating: 'سعر مميز' | 'سعر عادي (في المتوسط)' | 'سعر مرتفع' =
+      ratingRaw.includes('لقطة') || ratingRaw.includes('تحت السوق') || ratingRaw.includes('مميز')
+        ? 'سعر مميز'
+        : ratingRaw.includes('فوق') || ratingRaw.includes('عالي') || ratingRaw.includes('مرتفع')
+          ? 'سعر مرتفع'
+          : 'سعر عادي (في المتوسط)';
 
     const cleanDocId = `sheet_${code.toLowerCase().replace(/[^a-z0-9]/g, '_')}`;
     units.push({
@@ -291,9 +345,9 @@ function parseUnitsFromTab(
       orientation: meta.orientation,
       district,
       finishing: meta.finishing,
-      is_featured: meta.location_category === 'كمبوند' && meta.finishing === 'متشطب',
+      is_featured: isFeatured,
       status,
-      price_rating: 'سعر عادي (في المتوسط)',
+      price_rating: priceRating,
       area_sqm: Math.max(10, Math.min(50000, area)),
       floor,
       rooms: Math.max(0, Math.min(50, rooms)),
@@ -316,9 +370,12 @@ function parseUnitsFromTab(
       owner_phone: ownerPhone,
       assigned_sales_id: matchedAlloc?.id || 'range_801_850',
       assigned_sales_email: 'topdealrealestate1@gmail.com',
-      assigned_sales_name: matchedAlloc?.sales_name || 'إدارة توب ديل',
+      assigned_sales_name: explicitSales || matchedAlloc?.sales_name || 'إدارة توب ديل',
       cover_image_url: cover,
-      gallery_urls: [cover, IMG_FACADE],
+      gallery_urls: gallery,
+      drive_folder_url: driveEntry?.webViewLink || rowDriveUrl,
+      drive_folder_id: driveEntry?.folderId || rowDriveFolderId,
+      drive_photo_ids: driveEntry?.photoIds,
       created_at: new Date().toISOString(),
     });
   }
@@ -336,7 +393,8 @@ export interface ParsedMasterMotherWorkbook {
 
 export async function readMasterMotherDatabaseSheet(
   sheetUrlOrId: string,
-  accessToken: string
+  accessToken: string,
+  driveIndex?: DrivePhotoIndex
 ): Promise<ParsedMasterMotherWorkbook> {
   const spreadsheetId = extractSpreadsheetId(sheetUrlOrId);
   if (!spreadsheetId) {
@@ -360,7 +418,7 @@ export async function readMasterMotherDatabaseSheet(
     }
   }
 
-  // 2. Parse real property units across inventory tabs (preserve duplicate codes with unique doc_ids so Admin Audit catches them; max 120 units per sync)
+  // 2. Parse ALL real property units across inventory tabs (preserve duplicate codes with unique doc_ids; up to 3,000 units)
   const units: SeedUnitItem[] = [];
   const codeSeenCount = new Map<string, number>();
   let nextId = 100;
@@ -370,9 +428,9 @@ export async function readMasterMotherDatabaseSheet(
     if (lower.includes('index') || lower.includes('analysis') || lower.includes('dashboard')) {
       continue;
     }
-    const parsed = parseUnitsFromTab(tab, nextId, allocations);
+    const parsed = parseUnitsFromTab(tab, nextId, allocations, driveIndex);
     for (const u of parsed) {
-      if (units.length >= 120) break;
+      if (units.length >= 3000) break;
       const key = u.code.toUpperCase();
       const count = (codeSeenCount.get(key) || 0) + 1;
       codeSeenCount.set(key, count);

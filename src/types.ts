@@ -215,6 +215,9 @@ export interface PropertyUnit {
   assigned_sales_name: string;
   cover_image_url: string;
   gallery_urls: string[];
+  drive_folder_url?: string;
+  drive_folder_id?: string;
+  drive_photo_ids?: string[];
   created_at: string;
 }
 

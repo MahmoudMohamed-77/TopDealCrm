@@ -12,13 +12,16 @@ import {
 import firebaseConfig from '../../firebase-applet-config.json';
 import { auth } from './firebaseClient';
 
-export const SCOPES = ['https://www.googleapis.com/auth/spreadsheets.readonly'];
+export const SCOPES = [
+  'https://www.googleapis.com/auth/spreadsheets.readonly',
+  'https://www.googleapis.com/auth/drive.readonly',
+];
 
 // Basic login provider (no sensitive Workspace scopes) for everyday team sign-in
 const loginProvider = new GoogleAuthProvider();
 loginProvider.setCustomParameters({ prompt: 'select_account' });
 
-// Incremental Google Sheets provider used only when connecting live Sheets
+// Incremental Google Workspace provider (Sheets + Drive readonly) for live data & unit photos
 const sheetsProvider = new GoogleAuthProvider();
 for (const scope of SCOPES) {
   sheetsProvider.addScope(scope);
@@ -229,4 +232,5 @@ export async function signOutCompanyGoogle(): Promise<void> {
   setCachedAccessToken(null);
 }
 
+export const signInWithGoogleWorkspace = signInWithGoogleSheets;
 export const signOutGoogleSheets = signOutCompanyGoogle;

@@ -173,14 +173,14 @@ export async function fetchMasterWorkbookFromGoogleSheets(
   const tabTitles = (metaJson.sheets || [])
     .map((s) => s.properties?.title)
     .filter((t): t is string => Boolean(t))
-    .slice(0, 22);
+    .slice(0, 40);
 
   if (tabTitles.length === 0) {
     throw new Error('لم يتم العثور على أي تبويبات داخل جدول البيانات.');
   }
 
   const rangesQuery = tabTitles
-    .map((t) => `ranges=${encodeURIComponent(`'${t.replace(/'/g, "''")}'!A1:Z2000`)}`)
+    .map((t) => `ranges=${encodeURIComponent(`'${t.replace(/'/g, "''")}'!A1:AZ2500`)}`)
     .join('&');
 
   const batchRes = await fetch(

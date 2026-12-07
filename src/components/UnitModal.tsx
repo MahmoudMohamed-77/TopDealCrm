@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Building2,
+  Camera,
   Car,
   Check,
   ChevronLeft,
@@ -8,7 +9,9 @@ import {
   Clock,
   Copy,
   Droplets,
+  ExternalLink,
   Flame,
+  Loader2,
   Lock,
   MessageCircle,
   Phone,
@@ -19,8 +22,14 @@ import {
   Zap,
   ArrowUpDown,
 } from 'lucide-react';
+import { getCachedGoogleAccessToken } from '../services/googleAuth';
+import {
+  extractDriveFolderId,
+  fetchPhotosInDriveFolder,
+} from '../services/googleDrivePhotos';
 import type { PropertyUnit, UnitStatus, UserRole } from '../types';
 import { buildWhatsAppUnitPitch, formatEgp } from '../utils/format';
+import { DriveImage } from './DriveImage';
 
 interface UnitModalProps {
   unit: PropertyUnit | null;
@@ -47,13 +56,54 @@ export function UnitModal({
   const [submitting, setSubmitting] = useState(false);
   const [copiedWhatsApp, setCopiedWhatsApp] = useState(false);
   const [copiedPhone, setCopiedPhone] = useState(false);
+  const [driveGalleryUrls, setDriveGalleryUrls] = useState<string[] | null>(null);
+  const [loadingDrivePhotos, setLoadingDrivePhotos] = useState(false);
+
+  const unitDriveFolderId = useMemo(
+    () => unit?.drive_folder_id || extractDriveFolderId(unit?.drive_folder_url) || null,
+    [unit?.drive_folder_id, unit?.drive_folder_url]
+  );
 
   useEffect(() => {
     setActivePhotoIndex(0);
     setReason('');
     setCopiedWhatsApp(false);
     setCopiedPhone(false);
+    setDriveGalleryUrls(null);
+    setLoadingDrivePhotos(false);
   }, [unit?.id]);
+
+  // Lazy-load ALL real photos from the unit's Google Drive folder whenever signed in
+  useEffect(() => {
+    if (!unit || !unitDriveFolderId) return;
+    const token = getCachedGoogleAccessToken();
+    if (!token) return;
+
+    // If unit already has multiple Drive photos loaded, keep them; otherwise fetch full folder
+    const alreadyHasDrivePhotos = unit.gallery_urls.some((u) => u.startsWith('gdrive://'));
+    if (alreadyHasDrivePhotos && unit.gallery_urls.length > 1) return;
+
+    let active = true;
+    setLoadingDrivePhotos(true);
+    fetchPhotosInDriveFolder(unitDriveFolderId, token)
+      .then((res) => {
+        if (!active) return;
+        if (res.photoUrls.length > 0) {
+          setDriveGalleryUrls(res.photoUrls);
+          setActivePhotoIndex(0);
+        }
+      })
+      .catch(() => {
+        // Keep fallback cover silently if folder is inaccessible
+      })
+      .finally(() => {
+        if (active) setLoadingDrivePhotos(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [unit, unitDriveFolderId]);
 
   useEffect(() => {
     if (!unit) return;
@@ -66,8 +116,12 @@ export function UnitModal({
 
   if (!unit) return null;
 
-  const photos = unit.gallery_urls.length > 0 ? unit.gallery_urls : [unit.cover_image_url];
+  const basePhotos = unit.gallery_urls.length > 0 ? unit.gallery_urls : [unit.cover_image_url];
+  const photos = driveGalleryUrls && driveGalleryUrls.length > 0 ? driveGalleryUrls : basePhotos;
   const currentPhoto = photos[Math.min(activePhotoIndex, photos.length - 1)];
+  const driveFolderHref =
+    unit.drive_folder_url ||
+    (unitDriveFolderId ? `https://drive.google.com/drive/folders/${unitDriveFolderId}` : null);
 
   const handleCopyWhatsApp = async () => {
     try {
@@ -198,15 +252,35 @@ export function UnitModal({
           {/* Photo Gallery Lightbox */}
           <div className="space-y-3">
             <div className="relative aspect-[16/9] rounded-xl overflow-hidden bg-slate-200 dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
-              <img
+              <DriveImage
                 src={currentPhoto}
                 alt={`${unit.title} - صورة ${activePhotoIndex + 1}`}
-                referrerPolicy="no-referrer"
                 className="w-full h-full object-cover"
               />
-              <div className="absolute bottom-3 left-3 px-2.5 py-1 rounded-md bg-slate-950/75 text-white text-xs font-mono-tabular">
-                {activePhotoIndex + 1} / {photos.length}
+              <div className="absolute bottom-3 left-3 flex items-center gap-2">
+                <span className="px-2.5 py-1 rounded-md bg-slate-950/75 text-white text-xs font-mono-tabular">
+                  {activePhotoIndex + 1} / {photos.length}
+                </span>
+                {loadingDrivePhotos && (
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-slate-950/80 text-[#D4AF37] text-xs font-bold">
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <span>جاري تحميل صور Drive...</span>
+                  </span>
+                )}
               </div>
+
+              {driveFolderHref && (
+                <a
+                  href={driveFolderHref}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="absolute top-3 left-3 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-950/75 hover:bg-slate-950 text-white text-xs font-bold backdrop-blur-sm transition-colors"
+                >
+                  <Camera className="w-3.5 h-3.5 text-[#D4AF37]" />
+                  <span>فتح مجلد الصور في Google Drive</span>
+                  <ExternalLink className="w-3 h-3 opacity-80" />
+                </a>
+              )}
 
               {photos.length > 1 && (
                 <>
@@ -245,10 +319,9 @@ export function UnitModal({
                         : 'border-transparent opacity-65 hover:opacity-100'
                     }`}
                   >
-                    <img
+                    <DriveImage
                       src={url}
                       alt={`معاينة ${idx + 1}`}
-                      referrerPolicy="no-referrer"
                       className="w-full h-full object-cover"
                     />
                   </button>

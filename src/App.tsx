@@ -36,7 +36,7 @@ import { LoginScreen } from './components/LoginScreen';
 import { MasterDatabaseTab } from './components/MasterDatabaseTab';
 import { PermissionsTab } from './components/PermissionsTab';
 import { PhoneRequestsTab } from './components/PhoneRequestsTab';
-import { PropertyCatalogTab } from './components/PropertyCatalogTab';
+import { PropertyCatalogTab, type DriveSyncMeta } from './components/PropertyCatalogTab';
 import { AddSalesFormModal, RegisterDataLauncherModal } from './components/SalesFormsModal';
 import { TopDealLogo } from './components/TopDealLogo';
 import { UnitModal } from './components/UnitModal';
@@ -96,8 +96,15 @@ import {
   signInWithCompanyGoogle,
   signInWithEmailAccount,
   signInWithGoogleSheets,
+  signInWithGoogleWorkspace,
   signOutCompanyGoogle,
 } from './services/googleAuth';
+import {
+  clearDrivePhotoCaches,
+  DEFAULT_DRIVE_PHOTOS_FOLDER_URL,
+  normalizeUnitCodeKey,
+  scanTopDealDriveCatalog,
+} from './services/googleDrivePhotos';
 import { readMasterMotherDatabaseSheet } from './services/masterMotherImporter';
 import type {
   BuyerRequestPayload,
@@ -171,6 +178,13 @@ export default function App() {
   const [registerLauncherOpen, setRegisterLauncherOpen] = useState(false);
   const [addFormModalOpen, setAddFormModalOpen] = useState(false);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
+
+  // Live Google Drive real units & photos state
+  const [driveFolderUrl, setDriveFolderUrl] = useState(DEFAULT_DRIVE_PHOTOS_FOLDER_URL);
+  const [syncingDrive, setSyncingDrive] = useState(false);
+  const [driveSyncStatus, setDriveSyncStatus] = useState('');
+  const [driveSyncMeta, setDriveSyncMeta] = useState<DriveSyncMeta | null>(null);
+  const [driveSyncedUnits, setDriveSyncedUnits] = useState<UnitWithDocId[] | null>(null);
 
   const pushToast = useCallback(
     (message: string, tone: 'success' | 'info' | 'error' = 'info') => {
@@ -552,6 +566,9 @@ export default function App() {
     if (firebaseUser) {
       await signOutCompanyGoogle();
     }
+    clearDrivePhotoCaches();
+    setDriveSyncedUnits(null);
+    setDriveSyncMeta(null);
     setFirebaseUser(null);
     setUnauthorizedAccount(null);
     setPreviewUserId(null);
@@ -560,9 +577,21 @@ export default function App() {
     pushToast('تم الانتقال لشاشة تسجيل الدخول', 'info');
   };
 
+  const catalogUnits = useMemo<UnitWithDocId[]>(() => {
+    if (!driveSyncedUnits || driveSyncedUnits.length === 0) return units;
+    const isExec = effectiveUser?.role === 'CEO' || effectiveUser?.role === 'ADMIN';
+    if (isExec) return driveSyncedUnits;
+    return driveSyncedUnits.map((u) => ({
+      ...u,
+      owner_phone: null,
+      private_admin_notes: null,
+      phone_unlocked: false,
+    }));
+  }, [driveSyncedUnits, units, effectiveUser?.role]);
+
   const selectedUnit = useMemo(
-    () => units.find((u) => u.id === selectedUnitId) ?? null,
-    [units, selectedUnitId]
+    () => catalogUnits.find((u) => u.id === selectedUnitId) ?? null,
+    [catalogUnits, selectedUnitId]
   );
 
   const activeSalesAllocation = useMemo(() => {
@@ -576,12 +605,43 @@ export default function App() {
     );
   }, [masterDb, effectiveUser]);
 
-  const featuredUnits = useMemo(() => units.filter((u) => u.is_featured), [units]);
-  const finishedUnits = useMemo(() => units.filter((u) => u.finishing === 'متشطب'), [units]);
-  const halfFinishedUnits = useMemo(
-    () => units.filter((u) => u.finishing === 'نصف تشطيب'),
-    [units]
+  const featuredUnits = useMemo(() => catalogUnits.filter((u) => u.is_featured), [catalogUnits]);
+  const finishedUnits = useMemo(
+    () => catalogUnits.filter((u) => u.finishing === 'متشطب'),
+    [catalogUnits]
   );
+  const halfFinishedUnits = useMemo(
+    () => catalogUnits.filter((u) => u.finishing === 'نصف تشطيب'),
+    [catalogUnits]
+  );
+
+  const realMotherCategoryCounts = useMemo(() => {
+    if (!motherSnapshot?.companyUnitsMatrix?.flat?.length) {
+      return { featured: null, finished: null, halfFinished: null };
+    }
+    let finished = 0;
+    let halfFinished = 0;
+    let featured = 0;
+    for (const cell of motherSnapshot.companyUnitsMatrix.flat) {
+      const label = cell.label;
+      const isHalf = label.includes('نصف') || label.includes('نص تشطيب');
+      const isFin = !isHalf && (label.includes('متشطب') || label.includes('معشطب'));
+      if (isHalf) halfFinished += cell.value;
+      if (isFin) finished += cell.value;
+      if (
+        (label.includes('كمبوند') && isFin) ||
+        label.includes('فيلا') ||
+        label.includes('مميز')
+      ) {
+        featured += cell.value;
+      }
+    }
+    return {
+      featured: featured > 0 ? featured : null,
+      finished: finished > 0 ? finished : null,
+      halfFinished: halfFinished > 0 ? halfFinished : null,
+    };
+  }, [motherSnapshot]);
 
   const adminAuditIssueCount = useMemo(() => {
     if (!effectiveUser || (effectiveUser.role !== 'CEO' && effectiveUser.role !== 'ADMIN')) {
@@ -728,10 +788,143 @@ export default function App() {
     }
   };
 
+  const handleSyncGoogleDriveCatalog = useCallback(
+    async (folderUrl: string, optionalSheetUrl?: string) => {
+      const targetUrl = folderUrl.trim() || DEFAULT_DRIVE_PHOTOS_FOLDER_URL;
+      setDriveFolderUrl(targetUrl);
+      setSyncingDrive(true);
+      setDriveSyncStatus('جاري الاتصال بحساب Google Drive...');
+      try {
+        let token = getCachedGoogleAccessToken();
+        if (!token) {
+          const authRes = await signInWithGoogleWorkspace();
+          token = authRes.accessToken;
+        }
+
+        const scan = await scanTopDealDriveCatalog(targetUrl, token, (status) =>
+          setDriveSyncStatus(status)
+        );
+
+        const isExec = effectiveUser?.role === 'CEO' || effectiveUser?.role === 'ADMIN';
+        const autoSheet =
+          scan.discoveredSpreadsheets.find((s) =>
+            /mother|master|top\s*deal|قاعدة/i.test(s.name)
+          ) || scan.discoveredSpreadsheets[0];
+
+        const sheetSource =
+          optionalSheetUrl?.trim() ||
+          appMeta.master_mother_sheet_url?.trim() ||
+          autoSheet?.id ||
+          '';
+
+        let finalUnits: UnitWithDocId[] = [];
+        let sheetTitle: string | undefined;
+
+        if (sheetSource) {
+          setDriveSyncStatus(
+            `تم العثور على ${scan.unitFoldersByCode.size} مجلد وحدة و ${scan.totalPhotosIndexed} صورة — جاري دمج بيانات شيت Master Mother...`
+          );
+          try {
+            const parsed = await readMasterMotherDatabaseSheet(sheetSource, token, {
+              byCode: scan.unitFoldersByCode,
+              byId: scan.unitFoldersById,
+            });
+            sheetTitle = parsed.spreadsheetTitle;
+            if (parsed.motherSnapshot) {
+              setMotherSnapshot(parsed.motherSnapshot);
+            }
+            const seenCodeKeys = new Set<string>();
+            for (const u of parsed.units) {
+              seenCodeKeys.add(normalizeUnitCodeKey(u.code));
+              finalUnits.push({
+                ...u,
+                owner_phone: isExec ? u.owner_phone : null,
+                private_admin_notes: isExec ? u.private_admin_notes : null,
+                phone_unlocked: isExec,
+                phone_request_status: null,
+              });
+            }
+            // Append any Drive unit folders whose code was not already in the sheet
+            let nextSeq = finalUnits.length + 5000;
+            for (const du of scan.driveUnits) {
+              if (!seenCodeKeys.has(normalizeUnitCodeKey(du.code))) {
+                finalUnits.push({
+                  ...du,
+                  id: nextSeq++,
+                  owner_phone: isExec ? du.owner_phone : null,
+                  private_admin_notes: isExec ? du.private_admin_notes : null,
+                  phone_unlocked: isExec,
+                  phone_request_status: null,
+                });
+              }
+            }
+          } catch {
+            // Fall back cleanly to Drive-scanned units if optional sheet wasn't readable
+            finalUnits = [];
+          }
+        }
+
+        if (finalUnits.length === 0) {
+          // Enrich Drive unit folders with any matching records from Admin Mother CSV snapshot
+          const motherRecordByCode = new Map(
+            (motherSnapshot?.sharedAndFlaggedRecords ?? []).map((r) => [
+              normalizeUnitCodeKey(r.code),
+              r,
+            ])
+          );
+          finalUnits = scan.driveUnits.map((du) => {
+            const rec = motherRecordByCode.get(normalizeUnitCodeKey(du.code));
+            return {
+              ...du,
+              district: rec?.location || du.district,
+              area_sqm: rec?.areaSqm && rec.areaSqm > 0 ? rec.areaSqm : du.area_sqm,
+              price_egp: rec?.priceEgp && rec.priceEgp > 0 ? rec.priceEgp : du.price_egp,
+              floor: rec?.floor || du.floor,
+              owner_name: rec?.ownerName || du.owner_name,
+              owner_phone: isExec ? rec?.ownerPhone || du.owner_phone : null,
+              assigned_sales_name: rec?.salesName || du.assigned_sales_name,
+              private_admin_notes: isExec ? du.private_admin_notes : null,
+              phone_unlocked: isExec,
+              phone_request_status: null,
+            };
+          });
+        }
+
+        if (finalUnits.length === 0) {
+          throw new Error(
+            'لم يتم العثور على مجلدات وحدات أو صور داخل هذا الرابط. تأكد من اختيار الحساب الذي يملك صلاحية عرض المجلد في Google Drive.'
+          );
+        }
+
+        setDriveSyncedUnits(finalUnits);
+        setDriveSyncMeta({
+          folderName: scan.rootFolderName,
+          totalUnits: finalUnits.length,
+          totalPhotos: scan.totalPhotosIndexed,
+          sheetTitle,
+          syncedAt: new Date().toISOString(),
+        });
+        pushToast(
+          `تم تحميل ${finalUnits.length} وحدة فعلية و ${scan.totalPhotosIndexed} صورة مباشرةً من Google Drive (${scan.rootFolderName})`,
+          'success'
+        );
+      } catch (err) {
+        pushToast(
+          err instanceof Error ? err.message : 'تعذر المزامنة مع مجلد Google Drive',
+          'error'
+        );
+      } finally {
+        setSyncingDrive(false);
+        setDriveSyncStatus('');
+      }
+    },
+    [appMeta.master_mother_sheet_url, effectiveUser?.role, motherSnapshot, pushToast]
+  );
+
   // Data action handlers (Firestore)
   const handleRequestUnitPhone = async (unitCode: string, reason: string) => {
     if (!effectiveUser || !firebaseUser) return;
-    const unit = units.find((u) => u.code === unitCode);
+    const unit = catalogUnits.find((u) => u.code === unitCode);
     if (!unit) {
       pushToast('تعذر العثور على الوحدة المطلوبة', 'error');
       return;
@@ -830,8 +1023,15 @@ export default function App() {
     unitId: number,
     payload: { status?: UnitStatus; is_featured?: boolean }
   ) => {
-    const unit = units.find((u) => u.id === unitId);
+    const unit = catalogUnits.find((u) => u.id === unitId);
     if (!unit) return;
+    if (driveSyncedUnits?.some((u) => u.id === unitId)) {
+      setDriveSyncedUnits((prev) =>
+        prev ? prev.map((u) => (u.id === unitId ? { ...u, ...payload } : u)) : prev
+      );
+      pushToast('تم تحديث بيانات الوحدة بنجاح', 'success');
+      return;
+    }
     if (!firebaseUser) {
       setUnits((prev) => prev.map((u) => (u.id === unitId ? { ...u, ...payload } : u)));
       pushToast('تم تحديث بيانات الوحدة (وضع المعاينة)', 'success');
@@ -1591,6 +1791,13 @@ export default function App() {
               units={featuredUnits}
               loading={loading}
               activeRole={effectiveUser.role}
+              realMotherCount={realMotherCategoryCounts.featured}
+              driveFolderUrl={driveFolderUrl}
+              savedSheetUrl={appMeta.master_mother_sheet_url}
+              syncingDrive={syncingDrive}
+              driveSyncStatus={driveSyncStatus}
+              driveSyncMeta={driveSyncMeta}
+              onSyncGoogleDrive={handleSyncGoogleDriveCatalog}
               onSelectUnit={(u) => setSelectedUnitId(u.id)}
               onOpenSellerModal={() => setSellerModalOpen(true)}
             />
@@ -1603,6 +1810,13 @@ export default function App() {
               units={finishedUnits}
               loading={loading}
               activeRole={effectiveUser.role}
+              realMotherCount={realMotherCategoryCounts.finished}
+              driveFolderUrl={driveFolderUrl}
+              savedSheetUrl={appMeta.master_mother_sheet_url}
+              syncingDrive={syncingDrive}
+              driveSyncStatus={driveSyncStatus}
+              driveSyncMeta={driveSyncMeta}
+              onSyncGoogleDrive={handleSyncGoogleDriveCatalog}
               onSelectUnit={(u) => setSelectedUnitId(u.id)}
               onOpenSellerModal={() => setSellerModalOpen(true)}
             />
@@ -1616,6 +1830,13 @@ export default function App() {
                 units={halfFinishedUnits}
                 loading={loading}
                 activeRole={effectiveUser.role}
+                realMotherCount={realMotherCategoryCounts.halfFinished}
+                driveFolderUrl={driveFolderUrl}
+                savedSheetUrl={appMeta.master_mother_sheet_url}
+                syncingDrive={syncingDrive}
+                driveSyncStatus={driveSyncStatus}
+                driveSyncMeta={driveSyncMeta}
+                onSyncGoogleDrive={handleSyncGoogleDriveCatalog}
                 onSelectUnit={(u) => setSelectedUnitId(u.id)}
                 onOpenSellerModal={() => setSellerModalOpen(true)}
               />
