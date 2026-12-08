@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import type { Lead, LeadStatus, UserRole } from '../types';
 import { formatEgp } from '../utils/format';
+import { matchesAnyField } from '../utils/searchNormalize';
 
 interface LeadsTabProps {
   leads: Lead[];
@@ -43,16 +44,38 @@ export function LeadsTab({
   const [copiedId, setCopiedId] = useState<number | null>(null);
 
   const filtered = useMemo(() => {
-    const q = search.trim().toLowerCase();
     return leads.filter((l) => {
       if (statusFilter !== 'ALL' && l.status !== statusFilter) return false;
-      if (q) {
-        const hay = `${l.ref_code} ${l.client_name} ${l.interest_district} ${l.notes} ${l.client_phone || ''}`.toLowerCase();
-        if (!hay.includes(q)) return false;
-      }
-      return true;
+      return matchesAnyField(
+        [
+          l.ref_code,
+          l.client_name,
+          l.interest_district,
+          l.notes,
+          l.client_phone,
+          l.assigned_sales_name,
+          l.status,
+        ],
+        search
+      );
     });
   }, [leads, search, statusFilter]);
+
+  const statusCounts = useMemo(() => {
+    const counts: Record<'ALL' | LeadStatus, number> = {
+      ALL: leads.length,
+      جديد: 0,
+      متابعة: 0,
+      معاينة: 0,
+      'تم البيع': 0,
+    };
+    for (const l of leads) {
+      if (l.status in counts) counts[l.status] += 1;
+    }
+    return counts;
+  }, [leads]);
+
+  const hasActiveFilters = search.trim() !== '' || statusFilter !== 'ALL';
 
   const stats = useMemo(
     () => ({
@@ -169,7 +192,7 @@ export function LeadsTab({
                   : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
               }`}
             >
-              {st === 'ALL' ? 'الكل' : st}
+              {st === 'ALL' ? `الكل (${statusCounts.ALL})` : `${st} (${statusCounts[st]})`}
             </button>
           ))}
         </div>
@@ -184,7 +207,7 @@ export function LeadsTab({
             ))}
           </div>
         ) : filtered.length === 0 ? (
-          <div className="p-12 text-center space-y-2">
+          <div className="p-12 text-center space-y-2.5">
             <Users className="w-9 h-9 text-slate-400 mx-auto" />
             <div className="text-base font-bold text-slate-900 dark:text-white">
               لا يوجد عملاء مطابقون للبحث
@@ -192,6 +215,18 @@ export function LeadsTab({
             <p className="text-sm text-slate-500 dark:text-slate-400">
               جرب تعديل البحث أو أضف طلب عميل جديد في مدينة الشروق.
             </p>
+            {hasActiveFilters && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSearch('');
+                  setStatusFilter('ALL');
+                }}
+                className="px-4 py-1.5 rounded-lg bg-[#D4AF37] hover:bg-[#c5a02e] text-[#0F172A] text-xs font-extrabold cursor-pointer"
+              >
+                مسح الفلاتر
+              </button>
+            )}
           </div>
         ) : (
           <div className="overflow-x-auto">

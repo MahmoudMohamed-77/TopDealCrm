@@ -6,6 +6,8 @@ import {
   Building2,
   CameraOff,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   CopyCheck,
   Database,
   Download,
@@ -19,7 +21,6 @@ import {
   MapPin,
   Search,
   Share2,
-  ShieldAlert,
   Upload,
   UserCheck,
   Users,
@@ -48,6 +49,11 @@ import {
   type DuplicatePairGroup,
 } from '../utils/adminSheetData';
 import { formatEgp } from '../utils/format';
+import {
+  matchesAnyField,
+  matchesSalesAgent,
+  matchesSearchText,
+} from '../utils/searchNormalize';
 import { DuplicateComparisonModal } from './DuplicateComparisonModal';
 
 interface AdminAnalysisTabProps {
@@ -119,9 +125,8 @@ function MatrixGridBlock({
   selectedTabFilter?: AdminSheetTabId | 'ALL';
   onCellClick?: (label: string, value: number) => void;
 }) {
-  const q = searchQuery.trim().toLowerCase();
-  const filteredFlat = q
-    ? section.flat.filter((c) => c.label.toLowerCase().includes(q))
+  const filteredFlat = searchQuery.trim()
+    ? section.flat.filter((c) => matchesSearchText(c.label, searchQuery))
     : section.flat;
 
   const nonZeroBg =
@@ -144,21 +149,13 @@ function MatrixGridBlock({
       ? 'bg-[#AD1457]'
       : accent === 'red'
         ? 'bg-red-700'
-        : accent === 'danger'
-          ? 'bg-rose-700'
-          : accent === 'warn'
-            ? 'bg-amber-700'
-            : accent === 'info'
-              ? 'bg-sky-800'
-              : accent === 'success'
-                ? 'bg-emerald-700'
-                : 'bg-[#0B5394]';
+        : 'bg-slate-800 dark:bg-slate-900';
 
   return (
-    <div className="rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden bg-white dark:bg-[#0F172A]">
+    <div className="rounded-xl border border-slate-200/80 dark:border-slate-800/80 overflow-hidden bg-white dark:bg-[#111827]">
       <div className={`${headerBg} text-white px-4 py-2.5 flex items-center justify-between gap-3`}>
-        <span className="text-xs font-extrabold">{section.title}</span>
-        <span className="px-2.5 py-0.5 rounded bg-black/25 font-mono-tabular text-xs font-extrabold">
+        <span className="text-xs font-bold">{section.title}</span>
+        <span className="px-2 py-0.5 rounded bg-white/15 font-mono-tabular text-xs font-bold">
           التوتال: {formatCount(section.total)}
         </span>
       </div>
@@ -236,20 +233,16 @@ function PriceSqmMatrixView({
   matrix: RealPriceSqmMatrix;
   searchQuery: string;
 }) {
-  const q = searchQuery.trim().toLowerCase();
-  const rows = q
-    ? matrix.rows.filter(
-        (r) =>
-          r.areaName.toLowerCase().includes(q) ||
-          r.aptFloor.toLowerCase().includes(q) ||
-          r.duplexFloor.toLowerCase().includes(q)
+  const rows = searchQuery.trim()
+    ? matrix.rows.filter((r) =>
+        matchesAnyField([r.areaName, r.aptFloor, r.duplexFloor], searchQuery)
       )
     : matrix.rows;
 
   return (
-    <div className="rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden bg-white dark:bg-[#0F172A]">
-      <div className="bg-[#0B5394] text-white px-4 py-2.5 flex items-center justify-between gap-2">
-        <span className="text-xs font-extrabold">{matrix.title}</span>
+    <div className="rounded-xl border border-slate-200/80 dark:border-slate-800/80 overflow-hidden bg-white dark:bg-[#111827]">
+      <div className="bg-slate-800 dark:bg-slate-900 text-white px-4 py-2.5 flex items-center justify-between gap-2">
+        <span className="text-xs font-bold">{matrix.title}</span>
         <span className="text-[11px] font-mono-tabular opacity-90">
           {rows.length} صف (ج.م / م²)
         </span>
@@ -309,6 +302,16 @@ function PriceSqmMatrixView({
                 </tr>
               );
             })}
+            {rows.length === 0 && (
+              <tr>
+                <td
+                  colSpan={9}
+                  className="py-8 text-center text-xs text-slate-500 dark:text-slate-400"
+                >
+                  لا توجد مناطق أو أدوار مطابقة لبحثك.
+                </td>
+              </tr>
+            )}
           </tbody>
           {matrix.summary.avg.length > 0 && (
             <tfoot className="border-t-2 border-slate-300 dark:border-slate-700 font-mono-tabular text-xs font-extrabold">
@@ -376,6 +379,7 @@ export function AdminAnalysisTab({
     'withdrawal'
   );
   const [uploadingCsv, setUploadingCsv] = useState(false);
+  const [indexOpen, setIndexOpen] = useState(true);
   const [activeDuplicateGroup, setActiveDuplicateGroup] = useState<DuplicatePairGroup | null>(
     null
   );
@@ -397,7 +401,6 @@ export function AdminAnalysisTab({
   );
 
   const filteredDuplicateGroups = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
     return sheetDataset.duplicateGroups.filter((grp) => {
       if (
         activeTabFilter !== 'ALL' &&
@@ -407,18 +410,21 @@ export function AdminAnalysisTab({
         return false;
       }
       if (selectedSales !== 'ALL') {
-        const target = selectedSales.toLowerCase();
-        if (!grp.rows.some((r) => r.salesName.toLowerCase().includes(target))) return false;
+        if (!grp.rows.some((r) => matchesSalesAgent(r.salesName, selectedSales))) return false;
       }
-      if (!q) return true;
-      return `${grp.matchLabel} ${grp.matchedValue} ${grp.sheetTabLabels.join(' ')} ${grp.rows.map((r) => `${r.code} ${r.location} ${r.ownerName} ${r.ownerPhone} ${r.salesName}`).join(' ')}`
-        .toLowerCase()
-        .includes(q);
+      return matchesAnyField(
+        [
+          grp.matchLabel,
+          grp.matchedValue,
+          ...grp.sheetTabLabels,
+          ...grp.rows.flatMap((r) => [r.code, r.location, r.ownerName, r.ownerPhone, r.salesName]),
+        ],
+        searchQuery
+      );
     });
   }, [sheetDataset.duplicateGroups, activeTabFilter, selectedSales, searchQuery]);
 
   const filteredErrorRows = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
     return sheetDataset.errorRows.filter((row) => {
       if (
         activeTabFilter !== 'ALL' &&
@@ -427,14 +433,21 @@ export function AdminAnalysisTab({
       ) {
         return false;
       }
-      if (selectedSales !== 'ALL') {
-        const target = selectedSales.toLowerCase();
-        if (!row.salesName.toLowerCase().includes(target)) return false;
+      if (selectedSales !== 'ALL' && !matchesSalesAgent(row.salesName, selectedSales)) {
+        return false;
       }
-      if (!q) return true;
-      return `${row.code} ${row.location} ${row.ownerName} ${row.ownerPhone} ${row.salesName} ${row.sheetTabLabel} ${row.errors.join(' ')}`
-        .toLowerCase()
-        .includes(q);
+      return matchesAnyField(
+        [
+          row.code,
+          row.location,
+          row.ownerName,
+          row.ownerPhone,
+          row.salesName,
+          row.sheetTabLabel,
+          ...row.errors,
+        ],
+        searchQuery
+      );
     });
   }, [sheetDataset.errorRows, activeTabFilter, selectedSales, searchQuery]);
 
@@ -445,51 +458,39 @@ export function AdminAnalysisTab({
     return fallbackAnalysis.availableSalesNames;
   }, [motherSnapshot, fallbackAnalysis.availableSalesNames]);
 
-  const matchesSales = (name: string) => {
-    if (selectedSales === 'ALL') return true;
-    const norm = (s: string) =>
-      s
-        .toLowerCase()
-        .replace(/أ|إ|آ/g, 'ا')
-        .replace(/ة/g, 'ه')
-        .replace(/ى/g, 'ي')
-        .trim();
-    const a = norm(name);
-    const b = norm(selectedSales);
-    return a === b || a.includes(b) || b.includes(a);
-  };
+  const matchesSales = (name: string) => matchesSalesAgent(name, selectedSales);
 
   const filteredSalesCounts = useMemo(() => {
     if (!motherSnapshot) return [];
-    const q = searchQuery.trim().toLowerCase();
     return motherSnapshot.salesCounts.filter((s) => {
       if (!matchesSales(s.salesName)) return false;
-      if (!q) return true;
-      return s.salesName.toLowerCase().includes(q);
+      return matchesSearchText(s.salesName, searchQuery);
     });
   }, [motherSnapshot, selectedSales, searchQuery]);
 
   const filteredSharedRecords = useMemo(() => {
     if (!motherSnapshot) return [];
-    const q = searchQuery.trim().toLowerCase();
     return motherSnapshot.sharedAndFlaggedRecords.filter((r) => {
-      if (!matchesSales(r.salesName) && !matchesSales(r.action) && !matchesSales(r.comment)) {
+      if (
+        selectedSales !== 'ALL' &&
+        !matchesSales(r.salesName) &&
+        !matchesSales(r.action) &&
+        !matchesSales(r.comment)
+      ) {
         return false;
       }
-      if (!q) return true;
-      return `${r.code} ${r.location} ${r.ownerName} ${r.ownerPhone} ${r.salesName} ${r.action} ${r.reason} ${r.comment}`
-        .toLowerCase()
-        .includes(q);
+      return matchesAnyField(
+        [r.code, r.location, r.ownerName, r.ownerPhone, r.salesName, r.action, r.reason, r.comment],
+        searchQuery
+      );
     });
   }, [motherSnapshot, selectedSales, searchQuery]);
 
   const filteredMissingPhotoCodes = useMemo(() => {
     if (!motherSnapshot) return [];
-    const q = searchQuery.trim().toLowerCase();
     return motherSnapshot.missingPhotoCodes.filter((r) => {
       if (!matchesSales(r.salesName)) return false;
-      if (!q) return true;
-      return `${r.code} ${r.phone} ${r.salesName}`.toLowerCase().includes(q);
+      return matchesAnyField([r.code, r.phone, r.salesName], searchQuery);
     });
   }, [motherSnapshot, selectedSales, searchQuery]);
 
@@ -499,13 +500,18 @@ export function AdminAnalysisTab({
       detailedMatrixMode === 'withdrawal'
         ? motherSnapshot.withdrawalDetailedMatrix
         : motherSnapshot.followUpDetailedMatrix;
-    const q = searchQuery.trim().toLowerCase();
     const rows = src.rows.filter((r) => {
       if (!matchesSales(r.salesName)) return false;
-      if (!q) return true;
-      return r.salesName.toLowerCase().includes(q);
+      return matchesSearchText(r.salesName, searchQuery);
     });
-    return { ...src, rows };
+    const isFiltered = rows.length !== src.rows.length;
+    if (!isFiltered) return { ...src, rows };
+
+    const totals = src.categories.map((_, colIdx) =>
+      rows.reduce((sum, row) => sum + (row.values[colIdx] || 0), 0)
+    );
+    const grandTotal = rows.reduce((sum, row) => sum + row.total, 0);
+    return { ...src, rows, totals, grandTotal };
   }, [motherSnapshot, detailedMatrixMode, selectedSales, searchQuery]);
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -832,65 +838,42 @@ export function AdminAnalysisTab({
     : [];
 
   return (
-    <div className="space-y-6">
-      {/* Executive Header matching Admin Master Mother Database */}
-      <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#1E293B] p-5 flex flex-col xl:flex-row xl:items-center justify-between gap-4">
+    <div className="space-y-5">
+      {/* Clean Page Header */}
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
         <div>
-          <p className="text-xs font-bold text-[#9c7d1d] dark:text-[#D4AF37] flex items-center gap-1.5 mb-1">
-            <ShieldAlert className="w-3.5 h-3.5" />
-            <span>
-              Admin Only · مطابق 100% لشيت Admin Master Mother Database — Analysis Control
-            </span>
-          </p>
-          <h1 className="text-2xl font-extrabold text-slate-900 dark:text-white tracking-tight">
-            التحليلات الإدارية — Index Summary Table
+          <h1 className="text-xl font-extrabold text-slate-900 dark:text-white tracking-tight">
+            التحليلات الإدارية
           </h1>
-          <div className="mt-1.5 flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
-            <span className="inline-flex items-center gap-1 font-bold text-emerald-600 dark:text-emerald-400">
-              <Database className="w-3.5 h-3.5" />
+          <div className="mt-0.5 flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+            <span className="inline-flex items-center gap-1">
+              <Database className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
               <span>
-                المصدر الحي:{' '}
-                {motherSnapshot ? motherSnapshot.sourceName : 'جاري تحميل شيت Admin Mother...'}
+                {motherSnapshot ? motherSnapshot.sourceName : 'جاري تحميل البيانات...'}
               </span>
             </span>
             {motherSnapshot && (
               <>
-                <span>·</span>
-                <span className="font-mono-tabular">
-                  {formatNumber(motherSnapshot.totalCompanyUnits)} وحدة حقيقية
+                <span aria-hidden="true">·</span>
+                <span className="font-mono-tabular font-semibold text-slate-700 dark:text-slate-300">
+                  {formatNumber(motherSnapshot.totalCompanyUnits)} وحدة
                 </span>
               </>
             )}
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
-          {/* عدد الكلي للوحدات */}
-          {motherSnapshot && (
-            <div className="inline-flex items-center gap-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0F172A] px-3 py-1.5">
-              <span className="text-xs font-bold text-slate-500 dark:text-slate-400">
-                العدد الكلي للوحدات:
-              </span>
-              <span className="font-mono-tabular text-sm font-extrabold text-[#9c7d1d] dark:text-[#D4AF37]">
-                {formatNumber(motherSnapshot.totalCompanyUnits)}
-              </span>
-            </div>
-          )}
-
-          {/* اسم السيلز dropdown */}
-          <div className="inline-flex items-center gap-2 rounded-lg border border-[#D4AF37]/40 bg-[#D4AF37]/10 px-3 py-1.5">
-            <Filter className="w-4 h-4 text-[#9c7d1d] dark:text-[#D4AF37] shrink-0" />
-            <label
-              htmlFor="admin-analysis-sales-select"
-              className="text-xs font-extrabold text-slate-700 dark:text-amber-100 whitespace-nowrap"
-            >
-              اسم السيلز:
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#111827] px-2.5 py-1.5">
+            <Filter className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+            <label htmlFor="admin-analysis-sales-select" className="sr-only">
+              اسم السيلز
             </label>
             <select
               id="admin-analysis-sales-select"
               value={selectedSales}
               onChange={(e) => setSelectedSales(e.target.value)}
-              className="bg-white dark:bg-[#0F172A] border border-slate-300 dark:border-slate-700 rounded-md px-2.5 py-1 text-xs font-extrabold text-slate-900 dark:text-white focus:outline-none focus:border-[#D4AF37]"
+              className="bg-transparent text-xs font-bold text-slate-800 dark:text-slate-200 focus:outline-none cursor-pointer"
             >
               <option value="ALL">كل السيلز ({availableSalesNames.length})</option>
               {availableSalesNames.map((name) => (
@@ -905,14 +888,13 @@ export function AdminAnalysisTab({
             <button
               type="button"
               onClick={onOpenSheetView}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-emerald-500/40 bg-emerald-500/10 hover:bg-emerald-500/20 text-xs font-extrabold text-emerald-700 dark:text-emerald-300 transition-colors cursor-pointer whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#111827] hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-bold text-slate-700 dark:text-slate-200 transition-colors cursor-pointer whitespace-nowrap"
             >
-              <FileSpreadsheet className="w-3.5 h-3.5" />
-              <span>فتح بستايل Google Sheet</span>
+              <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+              <span>فتح الشيت</span>
             </button>
           )}
 
-          {/* 1-Click CSV Refresh from Admin Master Mother Database */}
           {onUploadMotherCsv && (
             <>
               <input
@@ -926,175 +908,154 @@ export function AdminAnalysisTab({
                 type="button"
                 disabled={uploadingCsv}
                 onClick={() => fileInputRef.current?.click()}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#D4AF37] hover:bg-[#c5a02e] text-[#0F172A] text-xs font-extrabold transition-colors cursor-pointer whitespace-nowrap disabled:opacity-60"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#D4AF37] hover:bg-[#c5a02e] text-[#0F172A] text-xs font-extrabold transition-colors cursor-pointer whitespace-nowrap disabled:opacity-60"
               >
                 <Upload className="w-3.5 h-3.5" />
-                <span>{uploadingCsv ? 'جاري التحديث...' : 'تحديث ملف CSV من Admin Mother'}</span>
+                <span>{uploadingCsv ? 'جاري التحديث...' : 'تحديث CSV'}</span>
               </button>
             </>
           )}
         </div>
       </div>
 
-      {/* 4 Real Executive KPI Cards */}
+      {/* Calm Single-Elevation 4-Column KPI Strip */}
       {motherSnapshot && (
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#1E293B] p-4">
-            <div className="text-xs font-semibold text-slate-500 dark:text-slate-400">
-              إجمالي الوحدات في الشركة
+        <div className="rounded-xl border border-slate-200/80 dark:border-slate-800/80 bg-white dark:bg-[#111827] grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 lg:divide-x lg:divide-x-reverse divide-slate-200/70 dark:divide-slate-800/70">
+          <div className="p-4">
+            <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
+              إجمالي الوحدات
             </div>
             <div className="text-2xl font-extrabold font-mono-tabular text-slate-900 dark:text-white mt-1">
               {formatNumber(motherSnapshot.totalCompanyUnits)}
             </div>
-            <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
-              موزعة على {motherSnapshot.companyUnitsMatrix.flat.length} تبويب ·{' '}
-              {motherSnapshot.salesCounts.length} سيلز
+            <div className="text-[11px] text-slate-400 dark:text-slate-500 mt-1">
+              {motherSnapshot.companyUnitsMatrix.flat.length} تبويب · {motherSnapshot.salesCounts.length} سيلز
             </div>
           </div>
 
-          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#1E293B] p-4">
-            <div className="text-xs font-semibold text-slate-500 dark:text-slate-400">
-              الدوبلكيت (وردي) · الأخطاء (أحمر)
+          <div className="p-4">
+            <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
+              الدوبلكيت / الأخطاء
             </div>
             <div className="text-2xl font-extrabold font-mono-tabular mt-1 flex items-center gap-2">
-              <span className="px-2 py-0.5 rounded bg-[#FAD2E1] dark:bg-[#5E1E3C] text-[#880E4F] dark:text-pink-100">
+              <span className="text-[#AD1457] dark:text-pink-300">
                 {formatCount(motherSnapshot.duplicatesMatrix.total)}
               </span>
-              <span className="text-slate-400 text-base">/</span>
-              <span className="px-2 py-0.5 rounded bg-[#FADBD8] dark:bg-[#5C1A1B] text-[#922B21] dark:text-red-100">
+              <span className="text-slate-300 dark:text-slate-600 text-base">/</span>
+              <span className="text-red-600 dark:text-red-400">
                 {formatCount(motherSnapshot.dataErrorsMatrix.total)}
               </span>
             </div>
-            <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-1.5">
-              <span className="font-bold text-[#AD1457] dark:text-pink-300">
-                {sheetDataset.tableAnalysis.totalDuplicateRows} صف وردي
-              </span>
-              {' · '}
-              <span className="font-bold text-red-600 dark:text-red-400">
-                {sheetDataset.tableAnalysis.totalErrorRows} صف أحمر
-              </span>
-              {' · '}
-              {formatCount(motherSnapshot.floorReviewMatrix.total)} أدوار
+            <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+              {sheetDataset.tableAnalysis.totalDuplicateRows} صف وردي · {sheetDataset.tableAnalysis.totalErrorRows} صف أحمر
             </div>
           </div>
 
-          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#1E293B] p-4">
-            <div className="text-xs font-semibold text-slate-500 dark:text-slate-400">
-              إنذارات السحب والمتابعة
+          <div className="p-4">
+            <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
+              إنذارات السحب
             </div>
             <div className="text-2xl font-extrabold font-mono-tabular text-amber-600 dark:text-[#D4AF37] mt-1">
               {formatCount(motherSnapshot.withdrawalDetailedMatrix.grandTotal)}
             </div>
-            <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
-              {formatCount(motherSnapshot.withdrawalDetailedMatrix.grandTotal)} إنذار سحب ·{' '}
+            <div className="text-[11px] text-slate-400 dark:text-slate-500 mt-1">
               {formatCount(motherSnapshot.followUpDetailedMatrix.grandTotal)} وحدة متابعة
             </div>
           </div>
 
-          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#1E293B] p-4">
-            <div className="text-xs font-semibold text-slate-500 dark:text-slate-400">
-              بدون صور · بروكر · شير
+          <div className="p-4">
+            <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
+              بدون صور · بروكر
             </div>
             <div className="text-2xl font-extrabold font-mono-tabular text-sky-600 dark:text-sky-400 mt-1">
               {formatCount(motherSnapshot.missingPhotosMatrix.total)}
             </div>
-            <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
-              {formatCount(motherSnapshot.missingPhotosMatrix.total)} بدون صور ·{' '}
-              {formatCount(motherSnapshot.brokersMatrix.total)} بروكر ·{' '}
-              {motherSnapshot.sharedAndFlaggedRecords.length} داتا مشتركة
+            <div className="text-[11px] text-slate-400 dark:text-slate-500 mt-1">
+              {formatCount(motherSnapshot.brokersMatrix.total)} بروكر · {motherSnapshot.sharedAndFlaggedRecords.length} مشتركة
             </div>
           </div>
         </div>
       )}
 
-      {/* Exact 5-Row Index Summary Table (Mirrors Google Sheets Index Summary Table 1-to-1) */}
-      <section className="rounded-xl border-2 border-slate-300 dark:border-slate-700 bg-white dark:bg-[#1E293B] overflow-hidden shadow-sm">
-        <div className="bg-[#0B5394] text-white px-5 py-3 flex items-center justify-between gap-3">
+      {/* Calm, Collapsible 13-Table Index Selector */}
+      <section className="rounded-xl border border-slate-200/80 dark:border-slate-800/80 bg-white dark:bg-[#111827] overflow-hidden">
+        <button
+          type="button"
+          onClick={() => setIndexOpen((v) => !v)}
+          className="w-full px-4 py-3 flex items-center justify-between gap-3 hover:bg-slate-50/70 dark:hover:bg-slate-800/40 transition-colors cursor-pointer"
+        >
           <div className="flex items-center gap-2">
-            <FileSpreadsheet className="w-4 h-4 text-amber-300" />
-            <h2 className="text-sm sm:text-base font-extrabold tracking-wide underline underline-offset-4">
-              Index Summary Table
+            <FileSpreadsheet className="w-4 h-4 text-[#D4AF37]" />
+            <h2 className="text-sm font-extrabold text-slate-900 dark:text-white">
+              فهرس الجداول التحليلية (13 جدول)
             </h2>
+            <span className="text-xs text-slate-400 dark:text-slate-500 hidden sm:inline">
+              — {activeTileMeta.label}
+            </span>
           </div>
-          <span className="text-[11px] font-semibold text-sky-100 hidden sm:inline">
-            اضغط على أي جدول من الـ 13 لعرض الأرقام الحقيقية من Admin Master Mother Database
+          <span className="inline-flex items-center gap-1 text-xs font-semibold text-slate-500 dark:text-slate-400">
+            <span>{indexOpen ? 'إخفاء الفهرس' : 'عرض الفهرس'}</span>
+            {indexOpen ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
           </span>
-        </div>
+        </button>
 
-        <div className="p-4 sm:p-5 space-y-3 bg-slate-50/70 dark:bg-[#0F172A]/60">
-          {indexRows.map((row, rowIdx) => (
-            <div
-              key={rowIdx}
-              className={`grid gap-3 ${
-                row.length === 3
-                  ? 'grid-cols-1 md:grid-cols-3'
-                  : 'grid-cols-1 md:grid-cols-2 md:max-w-4xl md:mx-auto'
-              }`}
-            >
-              {row.map((tile) => {
-                const Icon = tile.icon;
-                const isActive = activeTable === tile.id;
-                const badgeClass =
-                  tile.tone === 'pink'
-                    ? 'bg-[#FAD2E1] dark:bg-[#7A274D] text-[#880E4F] dark:text-pink-100'
-                    : tile.tone === 'red'
-                      ? 'bg-[#FADBD8] dark:bg-red-900/90 text-[#922B21] dark:text-red-100'
-                      : tile.tone === 'danger'
-                        ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300'
-                        : tile.tone === 'warn'
-                          ? 'bg-amber-500/15 text-amber-800 dark:text-amber-300'
-                          : tile.tone === 'success'
-                            ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-                            : tile.tone === 'info'
-                              ? 'bg-sky-500/15 text-sky-700 dark:text-sky-300'
-                              : 'bg-[#D4AF37]/20 text-[#8a6c11] dark:text-[#D4AF37]';
+        {indexOpen && (
+          <div className="p-3.5 border-t border-slate-100 dark:border-slate-800/80 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+            {indexRows.flat().map((tile) => {
+              const Icon = tile.icon;
+              const isActive = activeTable === tile.id;
+              const countColor =
+                tile.tone === 'pink'
+                  ? 'text-[#AD1457] dark:text-pink-300'
+                  : tile.tone === 'red'
+                    ? 'text-red-600 dark:text-red-400'
+                    : tile.tone === 'danger'
+                      ? 'text-rose-600 dark:text-rose-400'
+                      : tile.tone === 'warn'
+                        ? 'text-amber-600 dark:text-amber-400'
+                        : tile.tone === 'success'
+                          ? 'text-emerald-600 dark:text-emerald-400'
+                          : 'text-slate-600 dark:text-slate-300';
 
-                return (
-                  <button
-                    key={tile.id}
-                    type="button"
-                    onClick={() => {
-                      setActiveTable(tile.id);
-                      setActiveTabFilter('ALL');
-                      setSearchQuery('');
-                    }}
-                    className={`group flex items-center justify-between gap-2 px-4 py-3 rounded-lg border-2 text-right transition-all cursor-pointer ${
-                      isActive
-                        ? 'bg-[#0B5394] border-[#D4AF37] text-white shadow-md'
-                        : 'bg-[#CFE2F3]/80 dark:bg-[#1E293B] border-slate-300 dark:border-slate-700 text-[#0B5394] dark:text-sky-200 hover:border-[#D4AF37] hover:bg-[#CFE2F3] dark:hover:bg-slate-800'
+              return (
+                <button
+                  key={tile.id}
+                  type="button"
+                  onClick={() => {
+                    setActiveTable(tile.id);
+                    setActiveTabFilter('ALL');
+                    setSearchQuery('');
+                  }}
+                  className={`flex items-center justify-between gap-2 px-3 py-2.5 rounded-lg border text-right transition-colors cursor-pointer ${
+                    isActive
+                      ? 'bg-slate-900 dark:bg-[#D4AF37] border-slate-900 dark:border-[#D4AF37] text-white dark:text-[#0F172A]'
+                      : 'bg-slate-50/70 dark:bg-slate-900/40 border-slate-200/70 dark:border-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100/80 dark:hover:bg-slate-800/60'
+                  }`}
+                >
+                  <span className="flex items-center gap-2 min-w-0">
+                    <Icon
+                      className={`w-3.5 h-3.5 shrink-0 ${
+                        isActive ? 'text-[#D4AF37] dark:text-[#0F172A]' : 'text-slate-400'
+                      }`}
+                    />
+                    <span className="text-xs font-bold truncate">{tile.label}</span>
+                  </span>
+                  <span
+                    className={`font-mono-tabular text-xs font-extrabold shrink-0 ${
+                      isActive ? 'text-white/90 dark:text-[#0F172A]' : countColor
                     }`}
                   >
-                    <span className="flex items-center gap-2.5 min-w-0">
-                      <Icon
-                        className={`w-4 h-4 shrink-0 ${
-                          isActive ? 'text-[#D4AF37]' : 'text-[#0B5394] dark:text-[#D4AF37]'
-                        }`}
-                      />
-                      <span
-                        className={`text-xs sm:text-sm font-extrabold truncate ${
-                          isActive ? 'text-white' : 'underline decoration-1 underline-offset-2'
-                        }`}
-                      >
-                        {tile.label}
-                      </span>
-                    </span>
-                    <span
-                      className={`px-2 py-0.5 rounded font-mono-tabular text-[11px] font-extrabold shrink-0 ${
-                        isActive ? 'bg-white/20 text-white' : badgeClass
-                      }`}
-                    >
-                      {tile.count}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-          ))}
-        </div>
+                    {tile.count}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        )}
       </section>
 
       {/* Active Detailed Table Panel */}
-      <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#1E293B] overflow-hidden">
+      <section className="rounded-xl border border-slate-200/80 dark:border-slate-800/80 bg-white dark:bg-[#111827] overflow-hidden">
         <div className="p-4 sm:p-5 border-b border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
             <h3 className="text-base sm:text-lg font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
@@ -1789,47 +1750,61 @@ export function AdminAnalysisTab({
                     searchQuery={searchQuery}
                   />
 
-                  {motherSnapshot.otherCategoriesPriceTables.map((tbl) => (
-                    <div
-                      key={tbl.title}
-                      className="rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden bg-white dark:bg-[#0F172A]"
-                    >
-                      <div className="bg-slate-800 text-white px-4 py-2.5 text-xs font-extrabold">
-                        {tbl.title}
-                      </div>
-                      <div className="overflow-x-auto">
-                        <table className="w-full text-right border-collapse text-xs">
-                          <thead>
-                            <tr className="bg-slate-900 text-white">
-                              <th className="py-2.5 px-3 font-bold">الدور / الفئة</th>
-                              {tbl.headers.map((h) => (
-                                <th key={h} className="py-2.5 px-3 text-center font-bold">
-                                  {h}
-                                </th>
-                              ))}
-                            </tr>
-                          </thead>
-                          <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                            {tbl.rows.map((r) => (
-                              <tr key={r.floor} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
-                                <td className="py-2 px-3 font-bold text-slate-900 dark:text-white">
-                                  {r.floor}
-                                </td>
-                                {r.values.map((v, i) => (
-                                  <td
-                                    key={i}
-                                    className="py-2 px-3 text-center font-mono-tabular font-bold text-[#9c7d1d] dark:text-[#D4AF37]"
-                                  >
-                                    {formatPriceCell(v)}
-                                  </td>
+                  {motherSnapshot.otherCategoriesPriceTables
+                    .map((tbl) => {
+                      if (!searchQuery.trim()) return tbl;
+                      if (
+                        matchesAnyField([tbl.title, ...tbl.headers], searchQuery)
+                      ) {
+                        return tbl;
+                      }
+                      const matchedRows = tbl.rows.filter((r) =>
+                        matchesSearchText(r.floor, searchQuery)
+                      );
+                      return { ...tbl, rows: matchedRows };
+                    })
+                    .filter((tbl) => tbl.rows.length > 0)
+                    .map((tbl) => (
+                      <div
+                        key={tbl.title}
+                        className="rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden bg-white dark:bg-[#0F172A]"
+                      >
+                        <div className="bg-slate-800 text-white px-4 py-2.5 text-xs font-extrabold">
+                          {tbl.title}
+                        </div>
+                        <div className="overflow-x-auto">
+                          <table className="w-full text-right border-collapse text-xs">
+                            <thead>
+                              <tr className="bg-slate-900 text-white">
+                                <th className="py-2.5 px-3 font-bold">الدور / الفئة</th>
+                                {tbl.headers.map((h) => (
+                                  <th key={h} className="py-2.5 px-3 text-center font-bold">
+                                    {h}
+                                  </th>
                                 ))}
                               </tr>
-                            ))}
-                          </tbody>
-                        </table>
+                            </thead>
+                            <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                              {tbl.rows.map((r) => (
+                                <tr key={r.floor} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                                  <td className="py-2 px-3 font-bold text-slate-900 dark:text-white">
+                                    {r.floor}
+                                  </td>
+                                  {r.values.map((v, i) => (
+                                    <td
+                                      key={i}
+                                      className="py-2 px-3 text-center font-mono-tabular font-bold text-[#9c7d1d] dark:text-[#D4AF37]"
+                                    >
+                                      {formatPriceCell(v)}
+                                    </td>
+                                  ))}
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
                       </div>
-                    </div>
-                  ))}
+                    ))}
                 </div>
               )}
 

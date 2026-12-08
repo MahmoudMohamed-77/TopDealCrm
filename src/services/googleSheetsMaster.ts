@@ -1,19 +1,26 @@
 import type { DashboardSummary, LeadsPerSalesRow, SqcReportRow } from '../types';
 
+export const DEFAULT_MASTER_DASHBOARD_SHEET_URL =
+  'https://docs.google.com/spreadsheets/d/1YNJNWZ-Z7yVsQFZskrSq82P2ilPODE_5qS1zjpcGQ0g/edit?gid=900001#gid=900001';
+
 export interface LoadedSheetTab {
   title: string;
   rows: string[][];
+  unformattedRows?: unknown[][];
 }
 
 export interface LoadedMasterWorkbook {
   spreadsheetId: string;
   spreadsheetTitle: string;
+  locale?: string;
   tabs: LoadedSheetTab[];
+  dashboardFormulas?: string[][];
   fetchedAt: string;
 }
 
 export interface SheetTabMapping {
   dashboardTab: string;
+  adsLogTab: string;
   distributorTab: string;
   motherBaseTab: string;
   previewsTab: string;
@@ -48,9 +55,11 @@ function normalizeText(value: unknown): string {
 }
 
 function parseNumberCell(value: unknown): number | null {
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return Math.round(value);
+  }
   const raw = String(value ?? '').trim();
   if (!raw || raw === '-' || raw === '—' || raw === 'لا يوجد' || raw === 'فارغ') return null;
-  // Convert Arabic-Indic digits if present
   const normalized = raw
     .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660))
     .replace(/,/g, '')
@@ -58,6 +67,24 @@ function parseNumberCell(value: unknown): number | null {
   if (!normalized) return null;
   const num = Number(normalized);
   return Number.isFinite(num) ? Math.round(num) : null;
+}
+
+/**
+ * Converts a Google Sheets serial date number (epoch Dec 30, 1899) into exact month & year.
+ * Avoids all DD/MM/YYYY vs MM/DD/YYYY locale ambiguity.
+ */
+function serialNumberToMonthYear(raw: unknown): { month: number; year: number } | null {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) return null;
+  // Valid Google Sheets dates from year ~1995 (34700) to ~2064 (60000)
+  if (raw < 34700 || raw > 60000) return null;
+  const wholeDays = Math.floor(raw);
+  const utcMs = Date.UTC(1899, 11, 30) + wholeDays * 86400000;
+  const dt = new Date(utcMs);
+  if (Number.isNaN(dt.getTime())) return null;
+  const year = dt.getUTCFullYear();
+  const month = dt.getUTCMonth() + 1;
+  if (year < 2015 || year > 2040 || month < 1 || month > 12) return null;
+  return { month, year };
 }
 
 const MONTH_KEYWORDS: Record<number, string[]> = {
@@ -75,7 +102,42 @@ const MONTH_KEYWORDS: Record<number, string[]> = {
   12: ['dec', 'december', 'ديسمبر', 'شهر 12', 'month 12'],
 };
 
-function parseMonthYearFromCell(rawValue: unknown): { month: number; year: number | null } | null {
+function detectColumnDateOrder(
+  rows: string[][],
+  startRow: number,
+  colIdx: number,
+  sheetLocale?: string
+): 'DMY' | 'MDY' {
+  let dmyEvidence = 0;
+  let mdyEvidence = 0;
+  const sampleLimit = Math.min(rows.length, startRow + 600);
+  for (let r = startRow; r < sampleLimit; r++) {
+    const raw = String(rows[r]?.[colIdx] ?? '')
+      .trim()
+      .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660));
+    const m = raw.match(/(\d{1,2})[/-](\d{1,2})[/-](\d{4})/);
+    if (!m) continue;
+    const first = Number(m[1]);
+    const second = Number(m[2]);
+    if (first > 12 && second <= 12) dmyEvidence++;
+    else if (second > 12 && first <= 12) mdyEvidence++;
+  }
+  if (dmyEvidence > mdyEvidence) return 'DMY';
+  if (mdyEvidence > dmyEvidence) return 'MDY';
+  const loc = (sheetLocale || '').toLowerCase();
+  if (loc.startsWith('ar') || loc === 'en_gb' || loc === 'en_au') return 'DMY';
+  return 'MDY';
+}
+
+function parseMonthYearFromCell(
+  rawValue: unknown,
+  unformattedValue?: unknown,
+  dateOrder: 'DMY' | 'MDY' = 'MDY'
+): { month: number; year: number | null } | null {
+  // 1. Prefer exact Google Sheets serial date number when available
+  const fromSerial = serialNumberToMonthYear(unformattedValue);
+  if (fromSerial) return fromSerial;
+
   const raw = String(rawValue ?? '')
     .trim()
     .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660));
@@ -89,22 +151,16 @@ function parseMonthYearFromCell(rawValue: unknown): { month: number; year: numbe
     if (month >= 1 && month <= 12) return { month, year };
   }
 
-  // DD/MM/YYYY or MM/DD/YYYY
+  // DD/MM/YYYY or MM/DD/YYYY using detected column order
   const dmy = raw.match(/(\d{1,2})[/-](\d{1,2})[/-](\d{4})/);
   if (dmy) {
     const first = Number(dmy[1]);
     const second = Number(dmy[2]);
     const year = Number(dmy[3]);
-    if (first > 12 && second >= 1 && second <= 12) {
-      return { month: second, year };
-    }
-    if (second > 12 && first >= 1 && first <= 12) {
-      return { month: first, year };
-    }
-    // In Egyptian sheets DD/MM/YYYY is standard when both <= 12, unless second <= 12
-    if (second >= 1 && second <= 12) {
-      return { month: second, year };
-    }
+    if (first > 12 && second >= 1 && second <= 12) return { month: second, year };
+    if (second > 12 && first >= 1 && first <= 12) return { month: first, year };
+    if (dateOrder === 'DMY' && second >= 1 && second <= 12) return { month: second, year };
+    if (first >= 1 && first <= 12) return { month: first, year };
   }
 
   // YYYY-MM or MM/YYYY
@@ -119,7 +175,7 @@ function parseMonthYearFromCell(rawValue: unknown): { month: number; year: numbe
     if (month >= 1 && month <= 12) return { month, year: Number(my[2]) };
   }
 
-  // Month name text (e.g. "November 2026", "نوفمبر", "December")
+  // Month name text (e.g. "September 2026", "سبتمبر", "شهر 9")
   const lower = normalizeText(raw);
   const yearMatch = lower.match(/(20\d{2})/);
   const detectedYear = yearMatch ? Number(yearMatch[1]) : null;
@@ -138,6 +194,15 @@ function parseMonthYearFromCell(rawValue: unknown): { month: number; year: numbe
   return null;
 }
 
+function colLettersToIndex(letters: string): number {
+  const clean = letters.replace(/\$/g, '').toUpperCase();
+  let index = 0;
+  for (let i = 0; i < clean.length; i++) {
+    index = index * 26 + (clean.charCodeAt(i) - 64);
+  }
+  return index - 1;
+}
+
 export async function fetchMasterWorkbookFromGoogleSheets(
   spreadsheetId: string,
   accessToken: string
@@ -145,7 +210,7 @@ export async function fetchMasterWorkbookFromGoogleSheets(
   const metaRes = await fetch(
     `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
       spreadsheetId
-    )}?fields=properties.title,sheets.properties(title,sheetId,gridProperties)`,
+    )}?fields=properties(title,locale),sheets.properties(title,sheetId,gridProperties)`,
     {
       headers: { Authorization: `Bearer ${accessToken}` },
     }
@@ -165,11 +230,12 @@ export async function fetchMasterWorkbookFromGoogleSheets(
   }
 
   const metaJson = (await metaRes.json()) as {
-    properties?: { title?: string };
+    properties?: { title?: string; locale?: string };
     sheets?: Array<{ properties?: { title?: string } }>;
   };
 
   const spreadsheetTitle = metaJson.properties?.title || 'Master Data Center';
+  const locale = metaJson.properties?.locale || 'en_US';
   const tabTitles = (metaJson.sheets || [])
     .map((s) => s.properties?.title)
     .filter((t): t is string => Boolean(t))
@@ -180,50 +246,91 @@ export async function fetchMasterWorkbookFromGoogleSheets(
   }
 
   const rangesQuery = tabTitles
-    .map((t) => `ranges=${encodeURIComponent(`'${t.replace(/'/g, "''")}'!A1:AZ2500`)}`)
+    .map((t) => `ranges=${encodeURIComponent(`'${t.replace(/'/g, "''")}'!A1:AZ25000`)}`)
     .join('&');
 
-  const batchRes = await fetch(
-    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
-      spreadsheetId
-    )}/values:batchGet?${rangesQuery}&valueRenderOption=FORMATTED_VALUE`,
-    {
-      headers: { Authorization: `Bearer ${accessToken}` },
-    }
-  );
+  const dashTabCandidate =
+    tabTitles.find((t) => normalizeText(t) === 'dashboard') ||
+    tabTitles.find((t) => normalizeText(t).includes('dashboard')) ||
+    tabTitles[0];
 
-  if (!batchRes.ok) {
-    throw new Error(`تعذر تحميل محتوى التبويبات من Google Sheets (${batchRes.status}).`);
+  const [formattedRes, unformattedRes, formulaRes] = await Promise.all([
+    fetch(
+      `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
+        spreadsheetId
+      )}/values:batchGet?${rangesQuery}&valueRenderOption=FORMATTED_VALUE`,
+      { headers: { Authorization: `Bearer ${accessToken}` } }
+    ),
+    fetch(
+      `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
+        spreadsheetId
+      )}/values:batchGet?${rangesQuery}&valueRenderOption=UNFORMATTED_VALUE&dateTimeRenderOption=SERIAL_NUMBER`,
+      { headers: { Authorization: `Bearer ${accessToken}` } }
+    ).catch(() => null),
+    fetch(
+      `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
+        spreadsheetId
+      )}/values/${encodeURIComponent(
+        `'${dashTabCandidate.replace(/'/g, "''")}'!A1:J120`
+      )}?valueRenderOption=FORMULA`,
+      { headers: { Authorization: `Bearer ${accessToken}` } }
+    ).catch(() => null),
+  ]);
+
+  if (!formattedRes.ok) {
+    throw new Error(`تعذر تحميل محتوى التبويبات من Google Sheets (${formattedRes.status}).`);
   }
 
-  const batchJson = (await batchRes.json()) as {
+  const formattedJson = (await formattedRes.json()) as {
     valueRanges?: Array<{ range?: string; values?: string[][] }>;
   };
 
+  let unformattedRanges: Array<{ values?: unknown[][] }> = [];
+  if (unformattedRes && unformattedRes.ok) {
+    const uJson = (await unformattedRes.json()) as {
+      valueRanges?: Array<{ values?: unknown[][] }>;
+    };
+    unformattedRanges = uJson.valueRanges || [];
+  }
+
+  let dashboardFormulas: string[][] | undefined;
+  if (formulaRes && formulaRes.ok) {
+    const fJson = (await formulaRes.json()) as { values?: string[][] };
+    dashboardFormulas = fJson.values || undefined;
+  }
+
   const tabs: LoadedSheetTab[] = tabTitles.map((title, idx) => ({
     title,
-    rows: batchJson.valueRanges?.[idx]?.values || [],
+    rows: formattedJson.valueRanges?.[idx]?.values || [],
+    unformattedRows: unformattedRanges[idx]?.values,
   }));
 
   return {
     spreadsheetId,
     spreadsheetTitle,
+    locale,
     tabs,
+    dashboardFormulas,
     fetchedAt: new Date().toISOString(),
   };
 }
 
 export function autoDetectSheetTabs(workbook: LoadedMasterWorkbook): SheetTabMapping {
-  const findByPattern = (patterns: RegExp[]): string => {
+  const findByPattern = (patterns: RegExp[], exclude?: RegExp): string => {
     for (const pattern of patterns) {
-      const match = workbook.tabs.find((t) => pattern.test(normalizeText(t.title)));
+      const match = workbook.tabs.find((t) => {
+        const norm = normalizeText(t.title);
+        if (exclude && exclude.test(norm)) return false;
+        return pattern.test(norm);
+      });
       if (match) return match.title;
     }
     return '';
   };
 
   const dashboardTab =
-    findByPattern([/dashboard/, /لوح/, /ملخص/, /summary/]) ||
+    findByPattern([/^dashboard$/]) ||
+    findByPattern([/dashboard/, /لوح/, /ملخص/, /summary/], /kpi/) ||
     workbook.tabs.find((t) =>
       t.rows.slice(0, 50).some((r) =>
         r.some((c) => {
@@ -235,26 +342,27 @@ export function autoDetectSheetTabs(workbook: LoadedMasterWorkbook): SheetTabMap
     workbook.tabs[0]?.title ||
     '';
 
+  const adsLogTab = findByPattern([/ads[_\s-]?log/, /^ads$/, /سجل الاعلان/, /اعلانات/]);
+
   const distributorTab = findByPattern([
+    /leads?\s*distributor/,
     /distributor/,
     /موزع/,
     /توزيع/,
-    /leads? dist/,
-    /lead/,
   ]);
-  const motherBaseTab = findByPattern([
-    /mother/,
-    /عملاء/,
-    /clients?/,
-    /قاعده/,
-    /base/,
-    /crm/,
-  ]);
-  const previewsTab = findByPattern([/preview/, /visit/, /معاين/]);
-  const sqcTab = findByPattern([/sqc/, /تقرير/, /report/, /analysis/, /اداء/]);
+
+  const motherBaseTab = findByPattern(
+    [/report\s*mother\s*base/, /mother\s*base/, /mother/, /عملاء/, /قاعده/],
+    /preview|visit|معاين/
+  );
+
+  const previewsTab = findByPattern([/previews?\s*mother\s*base/, /preview/, /visit/, /معاين/]);
+
+  const sqcTab = findByPattern([/report\s*sqc/, /\bsqc\b/, /تقرير sqc/]);
 
   return {
     dashboardTab,
+    adsLogTab: adsLogTab === dashboardTab ? '' : adsLogTab,
     distributorTab: distributorTab === dashboardTab ? '' : distributorTab,
     motherBaseTab: motherBaseTab === dashboardTab ? '' : motherBaseTab,
     previewsTab: previewsTab === dashboardTab ? '' : previewsTab,
@@ -284,17 +392,22 @@ function findColIndex(normHeaders: string[], patterns: RegExp[]): number {
 
 function rowMatchesMonthYear(
   row: string[],
+  unformattedRow: unknown[] | undefined,
   dateCol: number,
   monthCol: number,
   yearCol: number,
   targetMonth: number,
-  targetYear: number
+  targetYear: number,
+  dateOrder: 'DMY' | 'MDY'
 ): boolean {
+  const isAllMonths = targetMonth === 0;
+
   if (monthCol !== -1) {
-    const parsedM = parseMonthYearFromCell(row[monthCol]);
-    if (!parsedM || parsedM.month !== targetMonth) return false;
+    const parsedM = parseMonthYearFromCell(row[monthCol], unformattedRow?.[monthCol], dateOrder);
+    if (!parsedM) return false;
+    if (!isAllMonths && parsedM.month !== targetMonth) return false;
     if (yearCol !== -1) {
-      const y = parseNumberCell(row[yearCol]);
+      const y = parseNumberCell(unformattedRow?.[yearCol] ?? row[yearCol]);
       if (y !== null && y !== targetYear) return false;
     } else if (parsedM.year !== null && parsedM.year !== targetYear) {
       return false;
@@ -303,28 +416,107 @@ function rowMatchesMonthYear(
   }
 
   if (dateCol !== -1) {
-    const parsed = parseMonthYearFromCell(row[dateCol]);
+    const parsed = parseMonthYearFromCell(row[dateCol], unformattedRow?.[dateCol], dateOrder);
     if (!parsed) return false;
-    if (parsed.month !== targetMonth) return false;
+    if (!isAllMonths && parsed.month !== targetMonth) return false;
     if (parsed.year !== null && parsed.year !== targetYear) return false;
     return true;
   }
 
-  // Try scanning first 4 columns for any date cell
-  for (let c = 0; c < Math.min(row.length, 5); c++) {
-    const parsed = parseMonthYearFromCell(row[c]);
-    if (parsed) {
-      if (parsed.month !== targetMonth) return false;
-      if (parsed.year !== null && parsed.year !== targetYear) return false;
+  // Fallback: scan first 6 columns for any serial date or date string
+  for (let c = 0; c < Math.min(Math.max(row.length, unformattedRow?.length ?? 0), 6); c++) {
+    const parsed = parseMonthYearFromCell(row[c], unformattedRow?.[c], dateOrder);
+    if (parsed && parsed.year !== null) {
+      if (!isAllMonths && parsed.month !== targetMonth) return false;
+      if (parsed.year !== targetYear) return false;
       return true;
     }
   }
   return false;
 }
 
+interface ParsedFormulaRefs {
+  sheetName: string;
+  fn: 'SUMIFS' | 'COUNTIFS' | 'OTHER';
+  cols: number[];
+}
+
+function extractFormulaRefs(formula: string | undefined): ParsedFormulaRefs | null {
+  if (!formula || !formula.startsWith('=')) return null;
+  const upper = formula.toUpperCase();
+  const fn: 'SUMIFS' | 'COUNTIFS' | 'OTHER' = upper.includes('SUMIFS')
+    ? 'SUMIFS'
+    : upper.includes('COUNTIFS')
+      ? 'COUNTIFS'
+      : 'OTHER';
+
+  const refRegex = /(?:'([^']+)'|([A-Za-z0-9_\u0600-\u06FF]+))!\$?([A-Z]{1,3})(?:\$?\d+)?(?::\$?([A-Z]{1,3})(?:\$?\d+)?)?/g;
+  let sheetName = '';
+  const cols: number[] = [];
+  let match: RegExpExecArray | null;
+  while ((match = refRegex.exec(formula)) !== null) {
+    const foundSheet = (match[1] || match[2] || '').trim();
+    if (!foundSheet) continue;
+    if (!sheetName) sheetName = foundSheet;
+    if (foundSheet === sheetName) {
+      cols.push(colLettersToIndex(match[3]));
+    }
+  }
+  if (!sheetName || cols.length === 0) return null;
+  return { sheetName, fn, cols };
+}
+
+function isDateColumnInTab(tab: LoadedSheetTab, colIdx: number, startRow: number): boolean {
+  let hits = 0;
+  let checked = 0;
+  for (let r = startRow; r < Math.min(tab.rows.length, startRow + 120); r++) {
+    const fmt = tab.rows[r]?.[colIdx];
+    const unf = tab.unformattedRows?.[r]?.[colIdx];
+    if (!fmt && unf === undefined) continue;
+    checked++;
+    if (serialNumberToMonthYear(unf)) {
+      hits++;
+      continue;
+    }
+    const raw = String(fmt || '').trim();
+    if (/\d{4}[/-]\d{1,2}[/-]\d{1,2}/.test(raw) || /\d{1,2}[/-]\d{1,2}[/-]\d{4}/.test(raw)) {
+      hits++;
+    }
+  }
+  return checked > 0 && hits / checked >= 0.4;
+}
+
+function isNumericColumnInTab(tab: LoadedSheetTab, colIdx: number, startRow: number): boolean {
+  let hits = 0;
+  let checked = 0;
+  for (let r = startRow; r < Math.min(tab.rows.length, startRow + 120); r++) {
+    const unf = tab.unformattedRows?.[r]?.[colIdx];
+    const fmt = tab.rows[r]?.[colIdx];
+    if (!fmt && unf === undefined) continue;
+    checked++;
+    if (typeof unf === 'number' && !serialNumberToMonthYear(unf)) {
+      hits++;
+    } else if (/^\d+(\.\d+)?$/.test(String(fmt || '').trim().replace(/,/g, ''))) {
+      hits++;
+    }
+  }
+  return checked > 0 && hits / checked >= 0.5;
+}
+
 function parseDashboardLayoutFromTab(tab: LoadedSheetTab): {
   detectedMonth: number | null;
   detectedYear: number | null;
+  kpiOverrides: {
+    distributor_leads?: number | null;
+    mother_base_clients?: number | null;
+    previews?: number | null;
+    sqc_ads?: number | null;
+    sqc_data?: number | null;
+    sqc_clients?: number | null;
+    sqc_visits?: number | null;
+  };
+  leadsHeaderIdx: number;
+  sqcHeaderIdx: number;
   leadsRows: LeadsPerSalesRow[];
   sqcRows: SqcReportRow[];
 } {
@@ -332,7 +524,7 @@ function parseDashboardLayoutFromTab(tab: LoadedSheetTab): {
   let detectedMonth: number | null = null;
   let detectedYear: number | null = null;
 
-  // Detect Month & Year cells (e.g. Row 3: "الشهر / Month", "12", "السنة / Year", "2026")
+  // Detect Month & Year cells (e.g. Row 3: "Month / الشهر", "9", "Year / السنة", "2026")
   for (let r = 0; r < Math.min(rows.length, 10); r++) {
     const row = rows[r] || [];
     for (let c = 0; c < row.length; c++) {
@@ -345,6 +537,34 @@ function parseDashboardLayoutFromTab(tab: LoadedSheetTab): {
         const y = parseNumberCell(row[c + 1]);
         if (y && y >= 2020 && y <= 2035) detectedYear = y;
       }
+    }
+  }
+
+  // Detect KPI strip values (Row 5 headers / Row 6 numbers in Master Data Center)
+  const kpiOverrides: {
+    distributor_leads?: number | null;
+    mother_base_clients?: number | null;
+    previews?: number | null;
+    sqc_ads?: number | null;
+    sqc_data?: number | null;
+    sqc_clients?: number | null;
+    sqc_visits?: number | null;
+  } = {};
+
+  for (let r = 0; r < Math.min(rows.length - 1, 10); r++) {
+    const row = rows[r] || [];
+    const nextRow = rows[r + 1] || [];
+    for (let c = 0; c < row.length; c++) {
+      const h = normalizeText(row[c]);
+      const val = parseNumberCell(nextRow[c]);
+      if (val === null) continue;
+      if (h === 'distributor leads') kpiOverrides.distributor_leads = val;
+      else if (h === 'mother base clients') kpiOverrides.mother_base_clients = val;
+      else if (h === 'previews') kpiOverrides.previews = val;
+      else if (h === 'sqc ads') kpiOverrides.sqc_ads = val;
+      else if (h === 'sqc data') kpiOverrides.sqc_data = val;
+      else if (h === 'sqc clients') kpiOverrides.sqc_clients = val;
+      else if (h === 'sqc visits') kpiOverrides.sqc_visits = val;
     }
   }
 
@@ -444,18 +664,94 @@ function parseDashboardLayoutFromTab(tab: LoadedSheetTab): {
     }
   }
 
-  return { detectedMonth, detectedYear, leadsRows, sqcRows };
+  return {
+    detectedMonth,
+    detectedYear,
+    kpiOverrides,
+    leadsHeaderIdx,
+    sqcHeaderIdx,
+    leadsRows,
+    sqcRows,
+  };
+}
+
+function findColumnByRoleFromFormula(
+  tab: LoadedSheetTab,
+  formulaRef: ParsedFormulaRefs | null,
+  startRow: number
+): { dateCol: number; salesCol: number; sumCol: number } {
+  let dateCol = -1;
+  let salesCol = -1;
+  let sumCol = -1;
+  if (!formulaRef || formulaRef.sheetName !== tab.title) {
+    return { dateCol, salesCol, sumCol };
+  }
+
+  const cols = formulaRef.cols;
+  if (formulaRef.fn === 'SUMIFS' && cols.length >= 2) {
+    sumCol = cols[0];
+    for (let i = 1; i < cols.length; i++) {
+      const c = cols[i];
+      if (dateCol === -1 && isDateColumnInTab(tab, c, startRow)) {
+        dateCol = c;
+      } else if (salesCol === -1 && !isNumericColumnInTab(tab, c, startRow)) {
+        salesCol = c;
+      }
+    }
+  } else {
+    for (const c of cols) {
+      if (dateCol === -1 && isDateColumnInTab(tab, c, startRow)) {
+        dateCol = c;
+      } else if (salesCol === -1 && !isNumericColumnInTab(tab, c, startRow)) {
+        salesCol = c;
+      }
+    }
+  }
+
+  return { dateCol, salesCol, sumCol };
 }
 
 function aggregateFromRawTabs(
   workbook: LoadedMasterWorkbook,
   mapping: SheetTabMapping,
   month: number,
-  year: number
+  year: number,
+  parsedDash: ReturnType<typeof parseDashboardLayoutFromTab>
 ): { leadsRows: LeadsPerSalesRow[]; sqcRows: SqcReportRow[]; matchedAnyRow: boolean } {
   const leadsMap = new Map<string, LeadsPerSalesRow>();
   const sqcMap = new Map<string, SqcReportRow>();
   let matchedAnyRow = false;
+
+  // Seed canonical sales order from the Dashboard tab so every rep appears in the exact sheet order
+  for (const r of parsedDash.leadsRows) {
+    if (normalizeText(r.sales_name).includes('blank')) continue;
+    const key = normalizeText(r.sales_name);
+    if (!key) continue;
+    leadsMap.set(key, {
+      id: `raw_lps_${key}`,
+      sales_name: r.sales_name,
+      distributor_first_transfer: 0,
+      distributor_transferred_to: 0,
+      distributor_holding_now: 0,
+      mother_base_clients: 0,
+      mother_base_interested: 0,
+      previews_visits: 0,
+    });
+  }
+
+  for (const r of parsedDash.sqcRows) {
+    const key = normalizeText(r.sales_r);
+    if (!key) continue;
+    sqcMap.set(key, {
+      id: `raw_sqc_${key}`,
+      sales_r: r.sales_r,
+      sales_d: r.sales_d,
+      ads: 0,
+      data: null,
+      clients: null,
+      visits: null,
+    });
+  }
 
   const ensureLeadRep = (rawName: string): LeadsPerSalesRow => {
     const clean = rawName.trim() || 'Blank / unknown name';
@@ -466,7 +762,7 @@ function aggregateFromRawTabs(
         id: `raw_lps_${key}`,
         sales_name: clean,
         distributor_first_transfer: 0,
-        distributor_transferred_to: 0,
+        distributor_transferred_to: clean === 'Blank / unknown name' ? null : 0,
         distributor_holding_now: 0,
         mother_base_clients: 0,
         mother_base_interested: 0,
@@ -487,9 +783,9 @@ function aggregateFromRawTabs(
         sales_r: clean,
         sales_d: clean,
         ads: 0,
-        data: 0,
-        clients: 0,
-        visits: 0,
+        data: null,
+        clients: null,
+        visits: null,
       };
       sqcMap.set(key, entry);
     }
@@ -498,145 +794,382 @@ function aggregateFromRawTabs(
 
   const getTab = (name: string) => workbook.tabs.find((t) => t.title === name);
 
+  // Extract formula hints from Dashboard's first data rows if available
+  const formulas = workbook.dashboardFormulas;
+  const leadsSampleRow =
+    formulas && parsedDash.leadsHeaderIdx !== -1 ? formulas[parsedDash.leadsHeaderIdx + 1] : undefined;
+  const sqcSampleRow =
+    formulas && parsedDash.sqcHeaderIdx !== -1 ? formulas[parsedDash.sqcHeaderIdx + 1] : undefined;
+
+  const fFirstTransfer = extractFormulaRefs(leadsSampleRow?.[1]);
+  const fTransferredTo = extractFormulaRefs(leadsSampleRow?.[2]);
+  const fHoldingNow = extractFormulaRefs(leadsSampleRow?.[3]);
+  const fMbClients = extractFormulaRefs(leadsSampleRow?.[4]);
+  const fMbInterested = extractFormulaRefs(leadsSampleRow?.[5]);
+  const fPreviews = extractFormulaRefs(leadsSampleRow?.[6]);
+
+  const fSqcAds = extractFormulaRefs(sqcSampleRow?.[2]);
+  const fSqcData = extractFormulaRefs(sqcSampleRow?.[3]);
+  const fSqcClients = extractFormulaRefs(sqcSampleRow?.[4]);
+  const fSqcVisits = extractFormulaRefs(sqcSampleRow?.[5]);
+
   // 1. Distributor Leads tab
-  const distTab = getTab(mapping.distributorTab);
+  const distTab =
+    getTab(fFirstTransfer?.sheetName || '') ||
+    getTab(fHoldingNow?.sheetName || '') ||
+    getTab(mapping.distributorTab);
+
   if (distTab && distTab.rows.length > 1) {
     const found = findHeaderRowAndCols(distTab.rows, [
-      /sales|سيلز|موظف|agent|holding|transfer/,
-      /date|تاريخ|طابع|month|شهر|client|عميل|phone|هاتف/,
+      /sales|سيلز|موظف|agent|holding|transfer|محول|اول|مسؤول|مع مين/,
+      /date|تاريخ|طابع|month|شهر|client|عميل|phone|هاتف|رقم/,
     ]);
-    if (found) {
-      const { headerIndex, normCells } = found;
-      const dateCol = findColIndex(normCells, [/date/, /تاريخ/, /طابع/, /timestamp/]);
-      const monthCol = findColIndex(normCells, [/^month$/, /الشهر/, /^شهر$/]);
-      const yearCol = findColIndex(normCells, [/^year$/, /السنه/, /^سنه$/]);
-      const firstCol = findColIndex(normCells, [/first/, /اول/, /sales/, /سيلز/, /agent/]);
-      const transferredCol = findColIndex(normCells, [/transfer.*to/, /محول الي/, /reassigned/]);
-      const holdingCol = findColIndex(normCells, [/holding/, /حالي/, /current/, /owner/]);
+    const headerIndex = found?.headerIndex ?? 0;
+    const normCells = found?.normCells ?? (distTab.rows[0] || []).map(normalizeText);
+    const fHintFirst = findColumnByRoleFromFormula(distTab, fFirstTransfer, headerIndex + 1);
+    const fHintTrans = findColumnByRoleFromFormula(distTab, fTransferredTo, headerIndex + 1);
+    const fHintHold = findColumnByRoleFromFormula(distTab, fHoldingNow, headerIndex + 1);
 
-      for (let r = headerIndex + 1; r < distTab.rows.length; r++) {
-        const row = distTab.rows[r] || [];
-        if (row.every((c) => !String(c || '').trim())) continue;
-        if (!rowMatchesMonthYear(row, dateCol, monthCol, yearCol, month, year)) continue;
-        matchedAnyRow = true;
+    const dateCol =
+      fHintFirst.dateCol !== -1
+        ? fHintFirst.dateCol
+        : findColIndex(normCells, [/date/, /تاريخ/, /طابع/, /timestamp/]);
+    const monthCol = findColIndex(normCells, [/^month$/, /الشهر/, /^شهر$/]);
+    const yearCol = findColIndex(normCells, [/^year$/, /السنه/, /^سنه$/]);
+    const firstCol =
+      fHintFirst.salesCol !== -1
+        ? fHintFirst.salesCol
+        : findColIndex(normCells, [/first/, /اول/, /sales/, /سيلز/, /agent/, /موظف/]);
+    const transferredCol =
+      fHintTrans.salesCol !== -1
+        ? fHintTrans.salesCol
+        : findColIndex(normCells, [/transfer.*to/, /محول الي/, /تحويل ثاني/, /reassigned/]);
+    const holdingCol =
+      fHintHold.salesCol !== -1
+        ? fHintHold.salesCol
+        : findColIndex(normCells, [/holding/, /حالي/, /current/, /مع مين/, /owner/]);
 
-        const firstRep = firstCol !== -1 ? String(row[firstCol] || '').trim() : '';
-        const holdRep =
-          holdingCol !== -1 ? String(row[holdingCol] || '').trim() : firstRep;
-        const transRep = transferredCol !== -1 ? String(row[transferredCol] || '').trim() : '';
+    const dateOrder =
+      dateCol !== -1 ? detectColumnDateOrder(distTab.rows, headerIndex + 1, dateCol, workbook.locale) : 'MDY';
 
-        ensureLeadRep(firstRep).distributor_first_transfer += 1;
-        ensureLeadRep(holdRep).distributor_holding_now += 1;
-        if (transRep) {
-          const entry = ensureLeadRep(transRep);
-          entry.distributor_transferred_to = (entry.distributor_transferred_to ?? 0) + 1;
-        }
+    for (let r = headerIndex + 1; r < distTab.rows.length; r++) {
+      const row = distTab.rows[r] || [];
+      if (row.every((c) => !String(c || '').trim())) continue;
+      if (
+        !rowMatchesMonthYear(
+          row,
+          distTab.unformattedRows?.[r],
+          dateCol,
+          monthCol,
+          yearCol,
+          month,
+          year,
+          dateOrder
+        )
+      ) {
+        continue;
+      }
+      matchedAnyRow = true;
+
+      const firstRep = firstCol !== -1 ? String(row[firstCol] || '').trim() : '';
+      const transRep = transferredCol !== -1 ? String(row[transferredCol] || '').trim() : '';
+      const holdRep =
+        holdingCol !== -1 && String(row[holdingCol] || '').trim()
+          ? String(row[holdingCol] || '').trim()
+          : transRep || firstRep;
+
+      ensureLeadRep(firstRep).distributor_first_transfer += 1;
+      ensureLeadRep(holdRep).distributor_holding_now += 1;
+      if (transRep && normalizeText(transRep) !== normalizeText(firstRep)) {
+        const entry = ensureLeadRep(transRep);
+        entry.distributor_transferred_to = (entry.distributor_transferred_to ?? 0) + 1;
       }
     }
   }
 
   // 2. Mother Base Clients tab
-  const mbTab = getTab(mapping.motherBaseTab);
+  const mbTab =
+    getTab(fMbClients?.sheetName || '') ||
+    getTab(fMbInterested?.sheetName || '') ||
+    getTab(mapping.motherBaseTab);
+
   if (mbTab && mbTab.rows.length > 1) {
     const found = findHeaderRowAndCols(mbTab.rows, [
-      /sales|سيلز|موظف|agent|اسم السيلز/,
-      /date|تاريخ|طابع|month|شهر|client|عميل|status|حاله/,
+      /sales|سيلز|موظف|agent|اسم السيلز|المسؤول/,
+      /date|تاريخ|طابع|month|شهر|client|عميل|status|حاله|مهتم/,
     ]);
-    if (found) {
-      const { headerIndex, normCells } = found;
-      const dateCol = findColIndex(normCells, [/date/, /تاريخ/, /طابع/, /timestamp/]);
-      const monthCol = findColIndex(normCells, [/^month$/, /الشهر/, /^شهر$/]);
-      const yearCol = findColIndex(normCells, [/^year$/, /السنه/, /^سنه$/]);
-      const salesCol = findColIndex(normCells, [/sales/, /سيلز/, /agent/, /موظف/]);
-      const statusCol = findColIndex(normCells, [/interest/, /مهتم/, /status/, /حاله/]);
+    const headerIndex = found?.headerIndex ?? 0;
+    const normCells = found?.normCells ?? (mbTab.rows[0] || []).map(normalizeText);
+    const fHintMb = findColumnByRoleFromFormula(mbTab, fMbClients, headerIndex + 1);
 
-      for (let r = headerIndex + 1; r < mbTab.rows.length; r++) {
-        const row = mbTab.rows[r] || [];
-        if (row.every((c) => !String(c || '').trim())) continue;
-        if (!rowMatchesMonthYear(row, dateCol, monthCol, yearCol, month, year)) continue;
-        matchedAnyRow = true;
+    const dateCol =
+      fHintMb.dateCol !== -1
+        ? fHintMb.dateCol
+        : findColIndex(normCells, [/date/, /تاريخ/, /طابع/, /timestamp/]);
+    const monthCol = findColIndex(normCells, [/^month$/, /الشهر/, /^شهر$/]);
+    const yearCol = findColIndex(normCells, [/^year$/, /السنه/, /^سنه$/]);
+    const salesCol =
+      fHintMb.salesCol !== -1
+        ? fHintMb.salesCol
+        : findColIndex(normCells, [/sales/, /سيلز/, /agent/, /موظف/, /مسؤول/]);
+    const statusCol = findColIndex(normCells, [/interest/, /مهتم/, /اهتمام/, /status/, /حاله/, /تقييم/]);
 
-        const repName = salesCol !== -1 ? String(row[salesCol] || '').trim() : '';
-        const entry = ensureLeadRep(repName);
-        entry.mother_base_clients += 1;
-        if (statusCol !== -1) {
-          const st = normalizeText(row[statusCol]);
-          if (st.includes('interest') || st.includes('مهتم') || st.includes('نعم') || st === 'yes') {
-            entry.mother_base_interested += 1;
-          }
+    const dateOrder =
+      dateCol !== -1 ? detectColumnDateOrder(mbTab.rows, headerIndex + 1, dateCol, workbook.locale) : 'MDY';
+
+    for (let r = headerIndex + 1; r < mbTab.rows.length; r++) {
+      const row = mbTab.rows[r] || [];
+      if (row.every((c) => !String(c || '').trim())) continue;
+      if (
+        !rowMatchesMonthYear(
+          row,
+          mbTab.unformattedRows?.[r],
+          dateCol,
+          monthCol,
+          yearCol,
+          month,
+          year,
+          dateOrder
+        )
+      ) {
+        continue;
+      }
+      matchedAnyRow = true;
+
+      const repName = salesCol !== -1 ? String(row[salesCol] || '').trim() : '';
+      const entry = ensureLeadRep(repName);
+      entry.mother_base_clients += 1;
+      if (statusCol !== -1) {
+        const st = normalizeText(row[statusCol]);
+        const isNotInterested =
+          st.includes('غير مهتم') || st.includes('مش مهتم') || st.includes('not interest') || st === 'no' || st === 'لا';
+        if (
+          !isNotInterested &&
+          (st.includes('interest') || st.includes('مهتم') || st.includes('نعم') || st === 'yes' || st.includes('جاد'))
+        ) {
+          entry.mother_base_interested += 1;
         }
       }
     }
   }
 
   // 3. Previews / Visits tab
-  const prevTab = getTab(mapping.previewsTab);
+  const prevTab = getTab(fPreviews?.sheetName || '') || getTab(mapping.previewsTab);
   if (prevTab && prevTab.rows.length > 1) {
     const found = findHeaderRowAndCols(prevTab.rows, [
-      /sales|سيلز|موظف|agent/,
-      /date|تاريخ|طابع|month|شهر|preview|visit|معاين/,
+      /sales|سيلز|موظف|agent|مسؤول/,
+      /date|تاريخ|طابع|month|شهر|preview|visit|معاين|عميل/,
     ]);
-    if (found) {
-      const { headerIndex, normCells } = found;
-      const dateCol = findColIndex(normCells, [/date/, /تاريخ/, /طابع/, /timestamp/]);
-      const monthCol = findColIndex(normCells, [/^month$/, /الشهر/, /^شهر$/]);
-      const yearCol = findColIndex(normCells, [/^year$/, /السنه/, /^سنه$/]);
-      const salesCol = findColIndex(normCells, [/sales/, /سيلز/, /agent/, /موظف/]);
+    const headerIndex = found?.headerIndex ?? 0;
+    const normCells = found?.normCells ?? (prevTab.rows[0] || []).map(normalizeText);
+    const fHintPrev = findColumnByRoleFromFormula(prevTab, fPreviews, headerIndex + 1);
 
-      for (let r = headerIndex + 1; r < prevTab.rows.length; r++) {
-        const row = prevTab.rows[r] || [];
+    const dateCol =
+      fHintPrev.dateCol !== -1
+        ? fHintPrev.dateCol
+        : findColIndex(normCells, [/date/, /تاريخ/, /طابع/, /timestamp/]);
+    const monthCol = findColIndex(normCells, [/^month$/, /الشهر/, /^شهر$/]);
+    const yearCol = findColIndex(normCells, [/^year$/, /السنه/, /^سنه$/]);
+    const salesCol =
+      fHintPrev.salesCol !== -1
+        ? fHintPrev.salesCol
+        : findColIndex(normCells, [/sales/, /سيلز/, /agent/, /موظف/, /مسؤول/]);
+
+    const dateOrder =
+      dateCol !== -1 ? detectColumnDateOrder(prevTab.rows, headerIndex + 1, dateCol, workbook.locale) : 'MDY';
+
+    for (let r = headerIndex + 1; r < prevTab.rows.length; r++) {
+      const row = prevTab.rows[r] || [];
+      if (row.every((c) => !String(c || '').trim())) continue;
+      if (
+        !rowMatchesMonthYear(
+          row,
+          prevTab.unformattedRows?.[r],
+          dateCol,
+          monthCol,
+          yearCol,
+          month,
+          year,
+          dateOrder
+        )
+      ) {
+        continue;
+      }
+      matchedAnyRow = true;
+
+      const repName = salesCol !== -1 ? String(row[salesCol] || '').trim() : '';
+      ensureLeadRep(repName).previews_visits += 1;
+    }
+  }
+
+  // 4. Ads_Log tab (dedicated SQC Ads log in Master Data Center!)
+  let adsMatchedFromAdsLog = false;
+  const adsTab = getTab(fSqcAds?.sheetName || '') || getTab(mapping.adsLogTab);
+  if (adsTab && adsTab.rows.length > 1) {
+    const found = findHeaderRowAndCols(adsTab.rows, [
+      /sales|سيلز|موظف|agent|اسم/,
+      /date|تاريخ|طابع|month|شهر|ads|اعلان|count|عدد/,
+    ]);
+    const headerIndex = found?.headerIndex ?? 0;
+    const normCells = found?.normCells ?? (adsTab.rows[0] || []).map(normalizeText);
+    const fHintAds = findColumnByRoleFromFormula(adsTab, fSqcAds, headerIndex + 1);
+
+    const dateCol =
+      fHintAds.dateCol !== -1
+        ? fHintAds.dateCol
+        : findColIndex(normCells, [/date/, /تاريخ/, /طابع/, /timestamp/]);
+    const monthCol = findColIndex(normCells, [/^month$/, /الشهر/, /^شهر$/]);
+    const yearCol = findColIndex(normCells, [/^year$/, /السنه/, /^سنه$/]);
+    const salesCol =
+      fHintAds.salesCol !== -1
+        ? fHintAds.salesCol
+        : findColIndex(normCells, [/sales r/, /sales/, /سيلز/, /agent/, /موظف/, /اسم/]);
+    const countCol =
+      fHintAds.sumCol !== -1
+        ? fHintAds.sumCol
+        : findColIndex(normCells, [/ads/, /اعلان/, /count/, /عدد/, /total/, /qty/]);
+
+    const dateOrder =
+      dateCol !== -1 ? detectColumnDateOrder(adsTab.rows, headerIndex + 1, dateCol, workbook.locale) : 'MDY';
+
+    if (dateCol !== -1 || monthCol !== -1) {
+      for (let r = headerIndex + 1; r < adsTab.rows.length; r++) {
+        const row = adsTab.rows[r] || [];
         if (row.every((c) => !String(c || '').trim())) continue;
-        if (!rowMatchesMonthYear(row, dateCol, monthCol, yearCol, month, year)) continue;
-        matchedAnyRow = true;
+        if (
+          !rowMatchesMonthYear(
+            row,
+            adsTab.unformattedRows?.[r],
+            dateCol,
+            monthCol,
+            yearCol,
+            month,
+            year,
+            dateOrder
+          )
+        ) {
+          continue;
+        }
+        const salesName = salesCol !== -1 ? String(row[salesCol] || '').trim() : '';
+        const normSales = normalizeText(salesName);
+        if (!salesName || normSales.includes('total') || normSales.includes('الاجمالي')) continue;
 
-        const repName = salesCol !== -1 ? String(row[salesCol] || '').trim() : '';
-        ensureLeadRep(repName).previews_visits += 1;
+        const addAmount =
+          countCol !== -1
+            ? parseNumberCell(adsTab.unformattedRows?.[r]?.[countCol] ?? row[countCol]) ?? 1
+            : 1;
+        ensureSqcRep(salesName).ads += addAmount;
+        matchedAnyRow = true;
+        adsMatchedFromAdsLog = true;
       }
     }
   }
 
-  // 4. SQC raw tab (either dated logs or explicit Month/Year rows)
-  const sqcTab = getTab(mapping.sqcTab);
+  // 5. Report SQC tab (Data / Clients / Visits, plus Ads if not already loaded from Ads_Log)
+  const sqcTab =
+    getTab(fSqcData?.sheetName || '') ||
+    getTab(fSqcClients?.sheetName || '') ||
+    getTab(fSqcVisits?.sheetName || '') ||
+    getTab(mapping.sqcTab);
+
   if (sqcTab && sqcTab.rows.length > 1) {
     const found = findHeaderRowAndCols(sqcTab.rows, [
-      /sales|سيلز|موظف|agent/,
-      /ads|اعلان|data|داتا|client|عملاء|visit|معاين/,
+      /sales|سيلز|موظف|agent|اسم/,
+      /ads|اعلان|data|داتا|client|عملاء|visit|معاين|date|تاريخ|month|شهر/,
     ]);
-    if (found) {
-      const { headerIndex, normCells } = found;
-      const dateCol = findColIndex(normCells, [/date/, /تاريخ/, /طابع/, /timestamp/]);
-      const monthCol = findColIndex(normCells, [/^month$/, /الشهر/, /^شهر$/]);
-      const yearCol = findColIndex(normCells, [/^year$/, /السنه/, /^سنه$/]);
-      const salesCol = findColIndex(normCells, [/sales r/, /sales/, /سيلز/, /agent/]);
-      const adsCol = findColIndex(normCells, [/ads/, /اعلان/]);
-      const dataCol = findColIndex(normCells, [/data/, /داتا/]);
-      const clientsCol = findColIndex(normCells, [/client/, /عملاء/]);
-      const visitsCol = findColIndex(normCells, [/visit/, /معاين/]);
+    const headerIndex = found?.headerIndex ?? 0;
+    const normCells = found?.normCells ?? (sqcTab.rows[0] || []).map(normalizeText);
+    const fHintData = findColumnByRoleFromFormula(sqcTab, fSqcData, headerIndex + 1);
+    const fHintClients = findColumnByRoleFromFormula(sqcTab, fSqcClients, headerIndex + 1);
+    const fHintVisits = findColumnByRoleFromFormula(sqcTab, fSqcVisits, headerIndex + 1);
 
-      if (dateCol !== -1 || monthCol !== -1) {
-        for (let r = headerIndex + 1; r < sqcTab.rows.length; r++) {
-          const row = sqcTab.rows[r] || [];
-          if (row.every((c) => !String(c || '').trim())) continue;
-          const salesName = salesCol !== -1 ? String(row[salesCol] || '').trim() : '';
-          const normSales = normalizeText(salesName);
-          if (!salesName || normSales.includes('total') || normSales.includes('الاجمالي')) continue;
-          if (!rowMatchesMonthYear(row, dateCol, monthCol, yearCol, month, year)) continue;
-          matchedAnyRow = true;
+    const dateCol =
+      fHintData.dateCol !== -1
+        ? fHintData.dateCol
+        : fHintClients.dateCol !== -1
+          ? fHintClients.dateCol
+          : findColIndex(normCells, [/date/, /تاريخ/, /طابع/, /timestamp/]);
+    const monthCol = findColIndex(normCells, [/^month$/, /الشهر/, /^شهر$/]);
+    const yearCol = findColIndex(normCells, [/^year$/, /السنه/, /^سنه$/]);
+    const salesCol =
+      fHintData.salesCol !== -1
+        ? fHintData.salesCol
+        : findColIndex(normCells, [/sales r/, /sales d/, /sales/, /سيلز/, /agent/, /موظف/, /اسم/]);
+    const adsCol = findColIndex(normCells, [/ads/, /اعلان/]);
+    const dataCol =
+      fHintData.sumCol !== -1 ? fHintData.sumCol : findColIndex(normCells, [/data/, /داتا/]);
+    const clientsCol =
+      fHintClients.sumCol !== -1
+        ? fHintClients.sumCol
+        : findColIndex(normCells, [/client/, /عملاء/]);
+    const visitsCol =
+      fHintVisits.sumCol !== -1
+        ? fHintVisits.sumCol
+        : findColIndex(normCells, [/visit/, /معاين/]);
 
-          const entry = ensureSqcRep(salesName);
-          entry.ads += adsCol !== -1 ? parseNumberCell(row[adsCol]) ?? 0 : 0;
-          entry.data = (entry.data ?? 0) + (dataCol !== -1 ? parseNumberCell(row[dataCol]) ?? 0 : 0);
-          entry.clients =
-            (entry.clients ?? 0) + (clientsCol !== -1 ? parseNumberCell(row[clientsCol]) ?? 0 : 0);
-          entry.visits =
-            (entry.visits ?? 0) + (visitsCol !== -1 ? parseNumberCell(row[visitsCol]) ?? 0 : 0);
+    const dateOrder =
+      dateCol !== -1 ? detectColumnDateOrder(sqcTab.rows, headerIndex + 1, dateCol, workbook.locale) : 'MDY';
+
+    if (dateCol !== -1 || monthCol !== -1) {
+      for (let r = headerIndex + 1; r < sqcTab.rows.length; r++) {
+        const row = sqcTab.rows[r] || [];
+        if (row.every((c) => !String(c || '').trim())) continue;
+        const salesName = salesCol !== -1 ? String(row[salesCol] || '').trim() : '';
+        const normSales = normalizeText(salesName);
+        if (!salesName || normSales.includes('total') || normSales.includes('الاجمالي')) continue;
+        if (
+          !rowMatchesMonthYear(
+            row,
+            sqcTab.unformattedRows?.[r],
+            dateCol,
+            monthCol,
+            yearCol,
+            month,
+            year,
+            dateOrder
+          )
+        ) {
+          continue;
+        }
+        matchedAnyRow = true;
+
+        const entry = ensureSqcRep(salesName);
+        if (!adsMatchedFromAdsLog && adsCol !== -1) {
+          entry.ads += parseNumberCell(sqcTab.unformattedRows?.[r]?.[adsCol] ?? row[adsCol]) ?? 0;
+        }
+        if (dataCol !== -1) {
+          const v = parseNumberCell(sqcTab.unformattedRows?.[r]?.[dataCol] ?? row[dataCol]);
+          if (v !== null) entry.data = (entry.data ?? 0) + v;
+        }
+        if (clientsCol !== -1) {
+          const v = parseNumberCell(sqcTab.unformattedRows?.[r]?.[clientsCol] ?? row[clientsCol]);
+          if (v !== null) entry.clients = (entry.clients ?? 0) + v;
+        }
+        if (visitsCol !== -1) {
+          const v = parseNumberCell(sqcTab.unformattedRows?.[r]?.[visitsCol] ?? row[visitsCol]);
+          if (v !== null) entry.visits = (entry.visits ?? 0) + v;
         }
       }
     }
   }
 
+  // Keep Blank / unknown name at the bottom just like Master Data Center
+  const allLeadRows = Array.from(leadsMap.values()).filter(
+    (r) =>
+      r.sales_name !== 'Blank / unknown name' ||
+      r.distributor_first_transfer > 0 ||
+      r.distributor_holding_now > 0 ||
+      r.mother_base_clients > 0 ||
+      r.previews_visits > 0
+  );
+  allLeadRows.sort((a, b) => {
+    const aBlank = a.sales_name === 'Blank / unknown name' ? 1 : 0;
+    const bBlank = b.sales_name === 'Blank / unknown name' ? 1 : 0;
+    return aBlank - bBlank;
+  });
+
   return {
-    leadsRows: Array.from(leadsMap.values()),
+    leadsRows: allLeadRows,
     sqcRows: Array.from(sqcMap.values()),
     matchedAnyRow,
   };
@@ -653,6 +1186,15 @@ function buildSummaryFromRows(
     available_units: number;
     featured_units: number;
     total_leads: number;
+  },
+  kpiOverrides?: {
+    distributor_leads?: number | null;
+    mother_base_clients?: number | null;
+    previews?: number | null;
+    sqc_ads?: number | null;
+    sqc_data?: number | null;
+    sqc_clients?: number | null;
+    sqc_visits?: number | null;
   }
 ): DashboardSummary {
   const leadsTotals = leadsRows.reduce(
@@ -688,14 +1230,14 @@ function buildSummaryFromRows(
   return {
     month,
     year,
-    available_years: [2026, 2025],
-    distributor_leads: leadsTotals.distributor_holding_now,
-    mother_base_clients: leadsTotals.mother_base_clients,
-    previews: leadsTotals.previews_visits,
-    sqc_ads: sqcTotals.ads,
-    sqc_data: sqcTotals.data,
-    sqc_clients: sqcTotals.clients,
-    sqc_visits: sqcTotals.visits,
+    available_years: [2025, 2026, 2027],
+    distributor_leads: kpiOverrides?.distributor_leads ?? leadsTotals.distributor_holding_now,
+    mother_base_clients: kpiOverrides?.mother_base_clients ?? leadsTotals.mother_base_clients,
+    previews: kpiOverrides?.previews ?? leadsTotals.previews_visits,
+    sqc_ads: kpiOverrides?.sqc_ads ?? sqcTotals.ads,
+    sqc_data: kpiOverrides?.sqc_data ?? sqcTotals.data,
+    sqc_clients: kpiOverrides?.sqc_clients ?? sqcTotals.clients,
+    sqc_visits: kpiOverrides?.sqc_visits ?? sqcTotals.visits,
     ...fallbackMeta,
     leads_per_sales: leadsRows,
     leads_totals: leadsTotals,
@@ -717,70 +1259,102 @@ export function computeMasterDashboardFromWorkbook(
     total_leads: number;
   }
 ): ComputedSheetDashboard {
-  // Strategy 1: Check for a month-named tab (e.g. "November", "December", "11", "12")
-  const monthKeywords = MONTH_KEYWORDS[month] || [];
-  const monthNamedTab = workbook.tabs.find((t) => {
-    const n = normalizeText(t.title);
-    if (n === String(month) || n === `${month}-${year}` || n === `${year}-${month}`) return true;
-    return monthKeywords.some((kw) => n.includes(normalizeText(kw)));
-  });
-
-  if (monthNamedTab) {
-    const parsedMonthTab = parseDashboardLayoutFromTab(monthNamedTab);
-    if (parsedMonthTab.leadsRows.length > 0 || parsedMonthTab.sqcRows.length > 0) {
-      return {
-        summary: buildSummaryFromRows(
-          month,
-          year,
-          parsedMonthTab.leadsRows,
-          parsedMonthTab.sqcRows,
-          fallbackMeta
-        ),
-        sourceMode: 'MONTH_NAMED_TAB',
-        sourceNoteAr: `تمت القراءة مباشرة من تبويب الشهر "${monthNamedTab.title}" داخل "${workbook.spreadsheetTitle}".`,
-        sheetDetectedMonth: month,
-        sheetDetectedYear: year,
-      };
-    }
-  }
-
-  // Strategy 2: Aggregate dynamically from raw dated tabs (Distributor, Mother Base, Previews, SQC)
-  const rawAgg = aggregateFromRawTabs(workbook, mapping, month, year);
   const dashboardTabObj =
     workbook.tabs.find((t) => t.title === mapping.dashboardTab) || workbook.tabs[0];
   const parsedDash = dashboardTabObj
     ? parseDashboardLayoutFromTab(dashboardTabObj)
-    : { detectedMonth: null, detectedYear: null, leadsRows: [], sqcRows: [] };
+    : {
+        detectedMonth: null,
+        detectedYear: null,
+        kpiOverrides: {},
+        leadsHeaderIdx: -1,
+        sqcHeaderIdx: -1,
+        leadsRows: [],
+        sqcRows: [],
+      };
 
-  if (rawAgg.matchedAnyRow) {
-    // Combine dynamically computed raw tables (falling back per-section if one raw tab wasn't present)
-    const leadsRows = rawAgg.leadsRows.length > 0 ? rawAgg.leadsRows : parsedDash.leadsRows;
-    const sqcRows = rawAgg.sqcRows.length > 0 ? rawAgg.sqcRows : parsedDash.sqcRows;
+  // Strategy 1 (EXACT MATCH): If the sheet's Dashboard tab is currently calculated for the exact requested Month/Year,
+  // use Google Sheets' exact calculated KPIs, Leads table, and Report SQC table directly!
+  if (
+    month > 0 &&
+    parsedDash.detectedMonth === month &&
+    (!parsedDash.detectedYear || parsedDash.detectedYear === year) &&
+    (parsedDash.leadsRows.length > 0 || parsedDash.sqcRows.length > 0)
+  ) {
     return {
-      summary: buildSummaryFromRows(month, year, leadsRows, sqcRows, fallbackMeta),
+      summary: buildSummaryFromRows(
+        month,
+        year,
+        parsedDash.leadsRows,
+        parsedDash.sqcRows,
+        fallbackMeta,
+        parsedDash.kpiOverrides
+      ),
+      sourceMode: 'DASHBOARD_TAB_SNAPSHOT',
+      sourceNoteAr: `تمت القراءة المطابقة 100% من تبويب "${dashboardTabObj?.title || 'Dashboard'}" لشهر ${month}/${year} في "${workbook.spreadsheetTitle}".`,
+      sheetDetectedMonth: parsedDash.detectedMonth,
+      sheetDetectedYear: parsedDash.detectedYear,
+    };
+  }
+
+  // Strategy 2: Check for a month-named tab ONLY if it has a complete Dashboard layout (Leads or SQC table)
+  if (month > 0) {
+    const monthKeywords = MONTH_KEYWORDS[month] || [];
+    const monthNamedTab = workbook.tabs.find((t) => {
+      if (t.title === dashboardTabObj?.title) return false;
+      const n = normalizeText(t.title);
+      if (n === String(month) || n === `${month}-${year}` || n === `${year}-${month}`) return true;
+      return monthKeywords.some((kw) => n === normalizeText(kw));
+    });
+
+    if (monthNamedTab) {
+      const parsedMonthTab = parseDashboardLayoutFromTab(monthNamedTab);
+      if (parsedMonthTab.leadsRows.length > 0 && parsedMonthTab.sqcRows.length > 0) {
+        return {
+          summary: buildSummaryFromRows(
+            month,
+            year,
+            parsedMonthTab.leadsRows,
+            parsedMonthTab.sqcRows,
+            fallbackMeta,
+            parsedMonthTab.kpiOverrides
+          ),
+          sourceMode: 'MONTH_NAMED_TAB',
+          sourceNoteAr: `تمت القراءة مباشرة من تبويب الشهر "${monthNamedTab.title}" داخل "${workbook.spreadsheetTitle}".`,
+          sheetDetectedMonth: month,
+          sheetDetectedYear: year,
+        };
+      }
+    }
+  }
+
+  // Strategy 3: Dynamically aggregate from raw dated tabs (Leads Distributor, Report Mother Base, Previews Mother Base, Ads_Log, Report SQC)
+  const hasRawTabsConfigured = Boolean(
+    mapping.distributorTab ||
+      mapping.motherBaseTab ||
+      mapping.previewsTab ||
+      mapping.adsLogTab ||
+      mapping.sqcTab
+  );
+  const rawAgg = aggregateFromRawTabs(workbook, mapping, month, year, parsedDash);
+  const periodLabel = month === 0 ? `سنة ${year}` : `شهر ${month}/${year}`;
+
+  if (rawAgg.matchedAnyRow || hasRawTabsConfigured) {
+    return {
+      summary: buildSummaryFromRows(month, year, rawAgg.leadsRows, rawAgg.sqcRows, fallbackMeta),
       sourceMode: 'DYNAMIC_RAW_TABS',
-      sourceNoteAr: `تمت التصفية الديناميكية لشهر ${month}/${year} من تبويبات البيانات الخام داخل "${workbook.spreadsheetTitle}".`,
+      sourceNoteAr: rawAgg.matchedAnyRow
+        ? `تمت التصفية الديناميكية لـ ${periodLabel} مباشرة من تبويبات "${workbook.spreadsheetTitle}" (Leads Distributor · Mother Base · Previews · Ads_Log · Report SQC).`
+        : `لا توجد صفوف مسجلة لـ ${periodLabel} داخل تبويبات "${workbook.spreadsheetTitle}".`,
       sheetDetectedMonth: month,
       sheetDetectedYear: year,
     };
   }
 
-  // Strategy 3: Read the Master Dashboard tab directly (preserves exact live sheet numbers)
-  const noteSuffix =
-    parsedDash.detectedMonth && parsedDash.detectedMonth !== month
-      ? ` (ملاحظة: تبويب Dashboard داخل الشيت مضبوط حالياً على شهر ${parsedDash.detectedMonth}/${parsedDash.detectedYear || year} — لتصفية الشهور ديناميكياً اختر تبويبات البيانات الخام من زر "تحديد التبويبات")`
-      : '';
-
   return {
-    summary: buildSummaryFromRows(
-      month,
-      year,
-      parsedDash.leadsRows,
-      parsedDash.sqcRows,
-      fallbackMeta
-    ),
+    summary: buildSummaryFromRows(month, year, [], [], fallbackMeta),
     sourceMode: 'DASHBOARD_TAB_SNAPSHOT',
-    sourceNoteAr: `تمت القراءة المباشرة من تبويب "${dashboardTabObj?.title || 'Dashboard'}" في "${workbook.spreadsheetTitle}"${noteSuffix}.`,
+    sourceNoteAr: `تبويب Dashboard مضبوط على ${parsedDash.detectedMonth}/${parsedDash.detectedYear || year} ولا توجد بيانات منفصلة لـ ${periodLabel}.`,
     sheetDetectedMonth: parsedDash.detectedMonth,
     sheetDetectedYear: parsedDash.detectedYear,
   };

@@ -193,6 +193,24 @@ function classifyMediaKind(fileName: string): 'image' | 'video' | null {
   return null;
 }
 
+function isFacadeFolderName(name: string): boolean {
+  const norm = String(name || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[أإآ]/g, 'ا')
+    .replace(/ة/g, 'ه')
+    .replace(/[\u064B-\u065F\u0640]/g, '')
+    .replace(/\s+/g, ' ');
+  return (
+    norm.includes('واجهه') ||
+    norm.includes('واجهات') ||
+    norm.includes('وجهه') ||
+    norm.includes('وجهات') ||
+    norm.includes('facade') ||
+    norm.includes('exterior')
+  );
+}
+
 function toMediaItem(file: RawEmbedItem, kind: 'image' | 'video'): PublicDriveMediaItem {
   return {
     id: file.id,
@@ -274,6 +292,9 @@ export async function crawlPublicDriveCatalog(
       const categoryFolders: RawEmbedItem[] = [];
 
       for (const f of folders) {
+        if (isFacadeFolderName(f.name) || /^sours?e?$/i.test(f.name.trim())) {
+          continue;
+        }
         if (isLikelyUnitFolder(f.name)) {
           unitFolders.push(f);
         } else if (depth < 4 && (isLikelyCategoryFolder(f.name) || depth <= 2)) {

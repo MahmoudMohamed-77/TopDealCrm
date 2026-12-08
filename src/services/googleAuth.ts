@@ -75,6 +75,10 @@ export function formatFirebaseAuthError(err: unknown): string {
   if (code === 'auth/popup-closed-by-user') {
     return 'تم إغلاق نافذة تسجيل الدخول قبل إتمام العملية.';
   }
+  if (code === 'auth/unauthorized-domain') {
+    const host = typeof window !== 'undefined' ? window.location.hostname : 'vercel.app';
+    return `النطاق (${host}) غير مضاف بعد في Firebase Authorized Domains. أضفه من Firebase Console → Authentication → Settings → Authorized domains ثم حاول مجدداً.`;
+  }
   return msg || 'تعذر إتمام تسجيل الدخول. حاول مرة أخرى.';
 }
 

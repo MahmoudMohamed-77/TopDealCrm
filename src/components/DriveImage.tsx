@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { getCachedGoogleAccessToken } from '../services/googleAuth';
 import { loadAuthenticatedDriveImage } from '../services/googleDrivePhotos';
 
@@ -16,6 +16,8 @@ interface DriveImageProps {
 export function DriveImage({ src, alt, className = '', onError }: DriveImageProps) {
   const isDriveRef = src.startsWith('gdrive://');
   const [resolvedSrc, setResolvedSrc] = useState<string | null>(isDriveRef ? null : src);
+  const onErrorRef = useRef(onError);
+  onErrorRef.current = onError;
 
   useEffect(() => {
     if (!isDriveRef) {
@@ -24,6 +26,7 @@ export function DriveImage({ src, alt, className = '', onError }: DriveImageProp
     }
 
     let active = true;
+    setResolvedSrc(null);
     const fileId = src.slice('gdrive://'.length);
     const token = getCachedGoogleAccessToken();
 
@@ -32,14 +35,14 @@ export function DriveImage({ src, alt, className = '', onError }: DriveImageProp
       if (url) {
         setResolvedSrc(url);
       } else {
-        onError?.();
+        onErrorRef.current?.();
       }
     });
 
     return () => {
       active = false;
     };
-  }, [src, isDriveRef, onError]);
+  }, [src, isDriveRef]);
 
   if (!resolvedSrc) {
     return (

@@ -691,9 +691,40 @@ export function createSeedMonthlyDashboards(): Record<string, MonthlyDashboardSe
     { id: 'sqc_m_ayman', sales_r: 'M.Ayman', sales_d: 'M.Ayman', ads: 8, data: 2, clients: 3, visits: 1 },
   ];
 
+  const sep2026Leads: LeadsPerSalesRow[] = [
+    { id: 'lps_adam_1', sales_name: 'ادم', distributor_first_transfer: 10, distributor_transferred_to: 0, distributor_holding_now: 10, mother_base_clients: 0, mother_base_interested: 0, previews_visits: 0 },
+    { id: 'lps_adam', sales_name: 'ادم عصام', distributor_first_transfer: 0, distributor_transferred_to: 0, distributor_holding_now: 0, mother_base_clients: 2, mother_base_interested: 1, previews_visits: 3 },
+    { id: 'lps_saif', sales_name: 'سيف', distributor_first_transfer: 20, distributor_transferred_to: 0, distributor_holding_now: 20, mother_base_clients: 16, mother_base_interested: 16, previews_visits: 4 },
+    { id: 'lps_shimaa', sales_name: 'شيماء', distributor_first_transfer: 10, distributor_transferred_to: 0, distributor_holding_now: 10, mother_base_clients: 4, mother_base_interested: 0, previews_visits: 6 },
+    { id: 'lps_shimaa_taha', sales_name: 'شيماء طه', distributor_first_transfer: 10, distributor_transferred_to: 0, distributor_holding_now: 10, mother_base_clients: 20, mother_base_interested: 18, previews_visits: 4 },
+    { id: 'lps_abdo_taha', sales_name: 'عبده طه', distributor_first_transfer: 0, distributor_transferred_to: 0, distributor_holding_now: 0, mother_base_clients: 0, mother_base_interested: 0, previews_visits: 9 },
+    { id: 'lps_farah', sales_name: 'فرح', distributor_first_transfer: 0, distributor_transferred_to: 0, distributor_holding_now: 0, mother_base_clients: 6, mother_base_interested: 6, previews_visits: 1 },
+    { id: 'lps_kamel', sales_name: 'كامل علاء', distributor_first_transfer: 0, distributor_transferred_to: 0, distributor_holding_now: 0, mother_base_clients: 0, mother_base_interested: 0, previews_visits: 10 },
+    { id: 'lps_mazen', sales_name: 'مازن', distributor_first_transfer: 20, distributor_transferred_to: 0, distributor_holding_now: 20, mother_base_clients: 0, mother_base_interested: 0, previews_visits: 0 },
+    { id: 'lps_mohamed', sales_name: 'محمد', distributor_first_transfer: 10, distributor_transferred_to: 0, distributor_holding_now: 10, mother_base_clients: 0, mother_base_interested: 0, previews_visits: 0 },
+    { id: 'lps_mohamed_ismail', sales_name: 'محمد اسماعيل', distributor_first_transfer: 10, distributor_transferred_to: 0, distributor_holding_now: 10, mother_base_clients: 0, mother_base_interested: 0, previews_visits: 0 },
+    { id: 'lps_ayman', sales_name: 'محمد أيمن', distributor_first_transfer: 0, distributor_transferred_to: 0, distributor_holding_now: 0, mother_base_clients: 31, mother_base_interested: 29, previews_visits: 14 },
+    { id: 'lps_mohamed_m', sales_name: 'محمد محمود', distributor_first_transfer: 0, distributor_transferred_to: 0, distributor_holding_now: 0, mother_base_clients: 28, mother_base_interested: 11, previews_visits: 8 },
+    { id: 'lps_mahmoud_1', sales_name: 'محمود', distributor_first_transfer: 21, distributor_transferred_to: 0, distributor_holding_now: 21, mother_base_clients: 0, mother_base_interested: 0, previews_visits: 0 },
+    { id: 'lps_mahmoud_tawfik', sales_name: 'محمود توفيق', distributor_first_transfer: 0, distributor_transferred_to: 0, distributor_holding_now: 0, mother_base_clients: 13, mother_base_interested: 8, previews_visits: 3 },
+    { id: 'lps_maher', sales_name: 'محمود ماهر', distributor_first_transfer: 0, distributor_transferred_to: 0, distributor_holding_now: 0, mother_base_clients: 2, mother_base_interested: 2, previews_visits: 0 },
+    { id: 'lps_nour', sales_name: 'نور', distributor_first_transfer: 10, distributor_transferred_to: 0, distributor_holding_now: 10, mother_base_clients: 12, mother_base_interested: 7, previews_visits: 10 },
+    { id: 'lps_blank', sales_name: 'Blank / unknown name', distributor_first_transfer: 29, distributor_transferred_to: null, distributor_holding_now: 29, mother_base_clients: 3, mother_base_interested: 3, previews_visits: 0 },
+  ];
+
+  const sep2026Sqc: SqcReportRow[] = [
+    { id: 'sqc_shimaa_taha', sales_r: 'shimaa taha', sales_d: 'shimaa taha', ads: 196, data: 4, clients: 20, visits: 4 },
+    { id: 'sqc_abdo_taha', sales_r: 'Abdo Taha', sales_d: 'Abdo Taha', ads: 59, data: 35, clients: 3, visits: 9 },
+    { id: 'sqc_saif', sales_r: 'saif', sales_d: 'saif', ads: 86, data: 4, clients: 16, visits: 4 },
+    { id: 'sqc_youssef', sales_r: 'YOUSSEF', sales_d: 'YOUSSEF', ads: 0, data: 0, clients: 0, visits: 0 },
+    { id: 'sqc_farah', sales_r: 'Farah Hammam', sales_d: 'Farah Hammam', ads: 23, data: null, clients: 6, visits: 1 },
+    { id: 'sqc_sep_rest', sales_r: 'باقي الفريق (اضغط مزامنة الشيت)', sales_d: 'باقي الفريق', ads: 841, data: 36, clients: 96, visits: 55 },
+  ];
+
   return {
     '2026_12': { month: 12, year: 2026, leads_per_sales: dec2026Leads, sqc_report: dec2026Sqc },
     '2026_11': { month: 11, year: 2026, leads_per_sales: nov2026Leads, sqc_report: nov2026Sqc },
+    '2026_09': { month: 9, year: 2026, leads_per_sales: sep2026Leads, sqc_report: sep2026Sqc },
   };
 }
 
@@ -709,12 +740,16 @@ export function buildLocalPreviewDashboard(
   }
 ) {
   const all = createSeedMonthlyDashboards();
-  const key = `${year}_${String(month).padStart(2, '0')}`;
-  const exactSeed = all[key];
   const baseTemplate = all['2026_12'];
-  const leads_per_sales = exactSeed
-    ? exactSeed.leads_per_sales
-    : baseTemplate.leads_per_sales.map((r) => ({
+
+  let leads_per_sales: LeadsPerSalesRow[];
+  let sqc_report: SqcReportRow[];
+
+  if (month === 0) {
+    // Aggregate all seeded months that belong to the selected year
+    const yearSeeds = Object.values(all).filter((s) => s.year === year);
+    if (yearSeeds.length === 0) {
+      leads_per_sales = baseTemplate.leads_per_sales.map((r) => ({
         ...r,
         distributor_first_transfer: 0,
         distributor_transferred_to: r.distributor_transferred_to === null ? null : 0,
@@ -723,15 +758,85 @@ export function buildLocalPreviewDashboard(
         mother_base_interested: 0,
         previews_visits: 0,
       }));
-  const sqc_report = exactSeed
-    ? exactSeed.sqc_report
-    : baseTemplate.sqc_report.map((r) => ({
+      sqc_report = baseTemplate.sqc_report.map((r) => ({
         ...r,
         ads: 0,
         data: 0,
         clients: 0,
         visits: 0,
       }));
+    } else {
+      const leadsMap = new Map<string, LeadsPerSalesRow>();
+      for (const seed of yearSeeds) {
+        for (const r of seed.leads_per_sales) {
+          const existing = leadsMap.get(r.id);
+          if (!existing) {
+            leadsMap.set(r.id, { ...r });
+          } else {
+            existing.distributor_first_transfer += r.distributor_first_transfer;
+            existing.distributor_transferred_to =
+              existing.distributor_transferred_to === null && r.distributor_transferred_to === null
+                ? null
+                : (existing.distributor_transferred_to ?? 0) + (r.distributor_transferred_to ?? 0);
+            existing.distributor_holding_now += r.distributor_holding_now;
+            existing.mother_base_clients += r.mother_base_clients;
+            existing.mother_base_interested += r.mother_base_interested;
+            existing.previews_visits += r.previews_visits;
+          }
+        }
+      }
+
+      const sqcMap = new Map<string, SqcReportRow>();
+      for (const seed of yearSeeds) {
+        for (const r of seed.sqc_report) {
+          const existing = sqcMap.get(r.id);
+          if (!existing) {
+            sqcMap.set(r.id, { ...r });
+          } else {
+            existing.ads += r.ads;
+            existing.data =
+              existing.data === null && r.data === null
+                ? null
+                : (existing.data ?? 0) + (r.data ?? 0);
+            existing.clients =
+              existing.clients === null && r.clients === null
+                ? null
+                : (existing.clients ?? 0) + (r.clients ?? 0);
+            existing.visits =
+              existing.visits === null && r.visits === null
+                ? null
+                : (existing.visits ?? 0) + (r.visits ?? 0);
+          }
+        }
+      }
+
+      leads_per_sales = Array.from(leadsMap.values());
+      sqc_report = Array.from(sqcMap.values());
+    }
+  } else {
+    const key = `${year}_${String(month).padStart(2, '0')}`;
+    const exactSeed = all[key];
+    leads_per_sales = exactSeed
+      ? exactSeed.leads_per_sales
+      : baseTemplate.leads_per_sales.map((r) => ({
+          ...r,
+          distributor_first_transfer: 0,
+          distributor_transferred_to: r.distributor_transferred_to === null ? null : 0,
+          distributor_holding_now: 0,
+          mother_base_clients: 0,
+          mother_base_interested: 0,
+          previews_visits: 0,
+        }));
+    sqc_report = exactSeed
+      ? exactSeed.sqc_report
+      : baseTemplate.sqc_report.map((r) => ({
+          ...r,
+          ads: 0,
+          data: 0,
+          clients: 0,
+          visits: 0,
+        }));
+  }
 
   const leads_totals = {
     distributor_first_transfer: leads_per_sales.reduce((s, r) => s + r.distributor_first_transfer, 0),

@@ -144,6 +144,24 @@ function isLikelyUnitFolder(name: string): boolean {
   return false;
 }
 
+export function isFacadeFolderName(name: string): boolean {
+  const norm = String(name || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[أإآ]/g, 'ا')
+    .replace(/ة/g, 'ه')
+    .replace(/[\u064B-\u065F\u0640]/g, '')
+    .replace(/\s+/g, ' ');
+  return (
+    norm.includes('واجهه') ||
+    norm.includes('واجهات') ||
+    norm.includes('وجهه') ||
+    norm.includes('وجهات') ||
+    norm.includes('facade') ||
+    norm.includes('exterior')
+  );
+}
+
 export function toDriveImageSrc(file: DriveFileMeta): string {
   return `gdrive://${file.id}`;
 }
@@ -417,28 +435,22 @@ export async function fetchPublicDriveCatalogFromServer(
   };
 }
 
+type RawServerMediaEntry = {
+  id: string;
+  name: string;
+  kind: 'image' | 'video';
+  thumbnailUrl: string;
+  fullImageUrl: string;
+  previewUrl: string;
+  webViewLink?: string;
+};
+
 function mapServerMediaToPayload(raw: {
   folderId: string;
-  photos: Array<{
-    id: string;
-    name: string;
-    kind: 'image' | 'video';
-    thumbnailUrl: string;
-    fullImageUrl: string;
-    previewUrl: string;
-    webViewLink?: string;
-  }>;
-  videos: Array<{
-    id: string;
-    name: string;
-    kind: 'image' | 'video';
-    thumbnailUrl: string;
-    fullImageUrl: string;
-    previewUrl: string;
-    webViewLink?: string;
-  }>;
+  photos: RawServerMediaEntry[];
+  videos: RawServerMediaEntry[];
 }): FolderMediaPayload {
-  const photos: DriveMediaItem[] = raw.photos.map((p) => ({
+  const photos: DriveMediaItem[] = (raw.photos || []).map((p) => ({
     id: p.id,
     name: p.name,
     kind: 'image',
@@ -447,7 +459,7 @@ function mapServerMediaToPayload(raw: {
     previewUrl: p.previewUrl,
     webViewLink: p.webViewLink,
   }));
-  const videos: DriveMediaItem[] = raw.videos.map((v) => ({
+  const videos: DriveMediaItem[] = (raw.videos || []).map((v) => ({
     id: v.id,
     name: v.name,
     kind: 'video',
@@ -498,24 +510,8 @@ export async function fetchPublicDriveMediaBatchFromServer(
       string,
       {
         folderId: string;
-        photos: Array<{
-          id: string;
-          name: string;
-          kind: 'image' | 'video';
-          thumbnailUrl: string;
-          fullImageUrl: string;
-          previewUrl: string;
-          webViewLink?: string;
-        }>;
-        videos: Array<{
-          id: string;
-          name: string;
-          kind: 'image' | 'video';
-          thumbnailUrl: string;
-          fullImageUrl: string;
-          previewUrl: string;
-          webViewLink?: string;
-        }>;
+        photos: RawServerMediaEntry[];
+        videos: RawServerMediaEntry[];
       }
     >;
   };
@@ -888,6 +884,9 @@ export async function scanTopDealDriveCatalog(
     const pathStr = pathParts.join(' / ');
 
     for (const f of folders) {
+      if (isFacadeFolderName(f.name) || /^sours?e?$/i.test(f.name.trim())) {
+        continue;
+      }
       if (isLikelyUnitFolder(f.name)) {
         unitFolders.push(f);
       } else if (depth < 4 && (isLikelyCategoryFolder(f.name) || depth <= 2)) {

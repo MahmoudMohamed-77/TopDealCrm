@@ -5,6 +5,7 @@ import {
   type AdminMotherSnapshot,
   type RealSharedOrIssueRecord,
 } from './adminMotherCsvParser';
+import { deduplicateSalesNames } from './searchNormalize';
 
 export type AdminSheetTabId =
   | 'ahyaa_finished_front'
@@ -285,7 +286,7 @@ function isValidEgyptPhone(phone: string): boolean {
   return /^01[0125]\d{8}$/.test(phone);
 }
 
-function classifyIntoAdminSheetTab(params: {
+export function classifyIntoAdminSheetTab(params: {
   code: string;
   location: string;
   categoryPath?: string;
@@ -1206,11 +1207,7 @@ export function buildAdminSheetDataset(params: {
     byTabMap,
   };
 
-  const salesSet = new Set<string>();
-  for (const r of allRows) {
-    if (r.salesName && r.salesName !== 'غير محدد') salesSet.add(r.salesName);
-  }
-  const availableSalesNames = Array.from(salesSet).sort((a, b) => a.localeCompare(b));
+  const availableSalesNames = deduplicateSalesNames(allRows.map((r) => r.salesName));
 
   return {
     rows: allRows,

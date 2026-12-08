@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { User } from 'firebase/auth';
 import {
   BarChart3,
@@ -169,6 +169,8 @@ export default function App() {
   const [dashboard, setDashboard] = useState<DashboardSummary | null>(null);
   const [dashboardMonth, setDashboardMonth] = useState(12);
   const [dashboardYear, setDashboardYear] = useState(2026);
+  const dashboardPeriodRef = useRef({ month: 12, year: 2026 });
+  const dashboardPeriodReqRef = useRef(0);
   const [masterDb, setMasterDb] = useState<MasterDatabasePayload | null>(null);
   const [motherSnapshot, setMotherSnapshot] = useState<AdminMotherSnapshot | null>(null);
   const [salesForms, setSalesForms] = useState<SalesFormItem[]>([]);
@@ -570,14 +572,18 @@ export default function App() {
         }
 
         if (canDash) {
-          const dashRes = await fetchMonthlyDashboardFromFirestore(dashboardMonth, dashboardYear, {
+          const { month: activeMonth, year: activeYear } = dashboardPeriodRef.current;
+          const reqId = ++dashboardPeriodReqRef.current;
+          const dashRes = await fetchMonthlyDashboardFromFirestore(activeMonth, activeYear, {
             pending_phone_requests: phoneRes.pending_count,
             total_units: unitsRes.length,
             available_units: unitsRes.filter((u) => u.status === 'متاح').length,
             featured_units: unitsRes.filter((u) => u.is_featured).length,
             total_leads: leadsRes.length,
           });
-          setDashboard(dashRes);
+          if (reqId === dashboardPeriodReqRef.current) {
+            setDashboard(dashRes);
+          }
         } else {
           setDashboard(null);
         }
@@ -590,8 +596,6 @@ export default function App() {
     [
       effectiveUser,
       realUser,
-      dashboardMonth,
-      dashboardYear,
       pushToast,
     ]
   );
@@ -757,50 +761,57 @@ export default function App() {
     const all: Array<{
       id: PageKey;
       label: string;
+      group: 'overview' | 'properties' | 'system';
       icon: typeof LayoutDashboard;
       badge?: number;
     }> = [
-      { id: 'dashboard', label: 'لوحة المتابعة', icon: LayoutDashboard },
+      { id: 'dashboard', label: 'لوحة المتابعة', group: 'overview', icon: LayoutDashboard },
       ...(isExec
         ? [
             {
               id: 'admin_sheet' as PageKey,
-              label: 'شيت الداتا الأم (Sheet)',
+              label: 'شيت الداتا الأم',
+              group: 'overview' as const,
               icon: FileSpreadsheet,
               badge: driveSyncedUnits?.length || units.length || undefined,
             },
             {
               id: 'admin_audit' as PageKey,
               label: 'الدوبلكيت والأخطاء',
+              group: 'overview' as const,
               icon: ShieldAlert,
               badge: adminAuditIssueCount,
             },
             {
               id: 'admin_analysis' as PageKey,
               label: 'التحليلات الإدارية',
+              group: 'overview' as const,
               icon: BarChart3,
               badge: 13,
             },
           ]
         : []),
-      { id: 'featured', label: 'وحدات مميزة', icon: Star, badge: featuredUnits.length },
-      { id: 'finished', label: 'وحدات متشطبة', icon: Home, badge: finishedUnits.length },
-      { id: 'half_finished', label: 'نصف تشطيب', icon: Hammer, badge: halfFinishedUnits.length },
-      { id: 'leads', label: 'الليدز والعملاء', icon: Users, badge: leads.length },
+      { id: 'featured', label: 'وحدات مميزة', group: 'properties', icon: Star, badge: featuredUnits.length },
+      { id: 'finished', label: 'وحدات متشطبة', group: 'properties', icon: Home, badge: finishedUnits.length },
+      { id: 'half_finished', label: 'نصف تشطيب', group: 'properties', icon: Hammer, badge: halfFinishedUnits.length },
+      { id: 'leads', label: 'الليدز والعملاء', group: 'properties', icon: Users, badge: leads.length },
       {
         id: 'phone_requests',
         label: isExec ? 'طلبات الأرقام' : 'طلباتي للأرقام',
+        group: 'system',
         icon: KeyRound,
         badge: isExec ? pendingCount : phoneRequests.filter((r) => r.status === 'PENDING').length,
       },
       {
         id: 'master_db',
-        label: isExec ? 'الأكواد ونطاقات السيلز' : 'نطاقي ورابط الفورم',
+        label: isExec ? 'الأكواد والنطاقات' : 'نطاقي والفورم',
+        group: 'system',
         icon: Database,
       },
       {
         id: 'permissions',
-        label: 'المستخدمين والصلاحيات',
+        label: 'الصلاحيات',
+        group: 'system',
         icon: UserCog,
         badge: teamUsers.length || undefined,
       },
@@ -903,6 +914,7 @@ export default function App() {
           const authRes = await signInWithGoogleWorkspace();
           token = authRes.accessToken;
         }
+        clearDrivePhotoCaches();
 
         const scan = await scanTopDealDriveCatalog(targetUrl, token, (status) =>
           setDriveSyncStatus(status)
@@ -1227,31 +1239,32 @@ export default function App() {
   };
 
   const handleChangeDashboardPeriod = async (month: number, year: number) => {
+    dashboardPeriodRef.current = { month, year };
+    const reqId = ++dashboardPeriodReqRef.current;
     setDashboardMonth(month);
     setDashboardYear(year);
-    if (!firebaseUser) {
-      setDashboard(
-        buildLocalPreviewDashboard(month, year, {
-          pending_phone_requests: pendingCount,
-          total_units: units.length,
-          available_units: units.filter((u) => u.status === 'متاح').length,
-          featured_units: units.filter((u) => u.is_featured).length,
-          total_leads: leads.length,
-        })
-      );
-      return;
-    }
+
+    const periodCounts = {
+      pending_phone_requests: pendingCount,
+      total_units: units.length,
+      available_units: units.filter((u) => u.status === 'متاح').length,
+      featured_units: units.filter((u) => u.is_featured).length,
+      total_leads: leads.length,
+    };
+
+    // Immediately switch KPIs, charts, and tables to the newly selected period without waiting or freezing on old month
+    const instantDash = buildLocalPreviewDashboard(month, year, periodCounts);
+    setDashboard(instantDash);
+
+    if (!firebaseUser) return;
+
     try {
-      const dash = await fetchMonthlyDashboardFromFirestore(month, year, {
-        pending_phone_requests: pendingCount,
-        total_units: units.length,
-        available_units: units.filter((u) => u.status === 'متاح').length,
-        featured_units: units.filter((u) => u.is_featured).length,
-        total_leads: leads.length,
-      });
-      setDashboard(dash);
+      const dash = await fetchMonthlyDashboardFromFirestore(month, year, periodCounts);
+      if (reqId === dashboardPeriodReqRef.current) {
+        setDashboard(dash);
+      }
     } catch (err) {
-      pushToast(err instanceof Error ? err.message : 'تعذر تحميل بيانات الشهر المحدد', 'error');
+      console.warn('Dashboard period fetch fallback:', err);
     }
   };
 
@@ -1511,137 +1524,147 @@ export default function App() {
     );
   }
 
-  const canCreateBuyer = effectiveUser.allowed_pages.includes('leads');
-  const canCreateSeller =
-    effectiveUser.allowed_pages.includes('featured') ||
-    effectiveUser.allowed_pages.includes('finished') ||
-    effectiveUser.allowed_pages.includes('half_finished');
   const isRealAdminOrCeo = realUser.role === 'CEO' || realUser.role === 'ADMIN';
+  const activeNavItem = navItems.find((item) => item.id === activeTab);
+
+  const navGroups: Array<{
+    key: 'overview' | 'properties' | 'system';
+    title: string;
+  }> = [
+    { key: 'overview', title: 'الإدارة والتحليل' },
+    { key: 'properties', title: 'العقارات والعملاء' },
+    { key: 'system', title: 'الإعدادات' },
+  ];
 
   const renderSidebarContent = () => (
     <div className="flex flex-col h-full">
-      <div className="px-5 py-5 border-b border-slate-200 dark:border-slate-800">
+      {/* Brand */}
+      <div className="px-5 py-4 border-b border-slate-200/80 dark:border-slate-800/80">
         <TopDealLogo />
-        <p className="mt-2.5 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-          مدينة الشروق · نظام إدارة العقارات والمبيعات
-        </p>
       </div>
 
-      {/* Signed-in User Summary */}
-      <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-[#0F172A]/50">
-        <div className="text-xs font-extrabold text-slate-900 dark:text-white truncate">
-          {effectiveUser.display_name}
-        </div>
-        <div
-          className="text-[11px] font-mono-tabular text-slate-500 dark:text-slate-400 truncate"
-          dir="ltr"
-        >
-          {effectiveUser.email}
-        </div>
-        <div className="mt-1 text-[11px] font-bold text-[#9c7d1d] dark:text-[#D4AF37]">
-          {effectiveUser.role} · {effectiveUser.allowed_pages.length} صفحات مصرحة
-        </div>
-      </div>
-
-      <nav className="flex-1 p-3 space-y-1 overflow-y-auto" aria-label="التنقل الرئيسي">
-        {navItems.map((item) => {
-          const Icon = item.icon;
-          const isActive = activeTab === item.id;
-          const isAlertBadge =
-            (item.id === 'phone_requests' || item.id === 'admin_audit') && (item.badge ?? 0) > 0;
+      {/* Grouped Navigation */}
+      <nav className="flex-1 px-3 py-4 space-y-5 overflow-y-auto" aria-label="التنقل الرئيسي">
+        {navGroups.map((group) => {
+          const items = navItems.filter((i) => i.group === group.key);
+          if (items.length === 0) return null;
           return (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => {
-                setActiveTab(item.id);
-                setMobileMenuOpen(false);
-              }}
-              className={`w-full flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-lg text-sm font-bold transition-colors cursor-pointer whitespace-nowrap ${
-                isActive
-                  ? 'bg-[#D4AF37]/15 text-[#9c7d1d] dark:text-[#D4AF37]'
-                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/70 hover:text-slate-900 dark:hover:text-white'
-              }`}
-            >
-              <span className="flex items-center gap-3 min-w-0">
-                <Icon
-                  className={`w-4 h-4 shrink-0 ${
-                    isActive ? 'text-[#D4AF37]' : 'text-slate-400'
-                  }`}
-                />
-                <span className="truncate">{item.label}</span>
-              </span>
-              {item.badge !== undefined && item.badge > 0 && (
-                <span
-                  className={`font-mono-tabular text-xs font-bold shrink-0 ${
-                    isAlertBadge
-                      ? 'px-2 py-0.5 rounded-md bg-rose-600 text-white'
-                      : 'text-slate-400 dark:text-slate-500'
-                  }`}
-                >
-                  {item.badge}
-                </span>
-              )}
-            </button>
+            <div key={group.key} className="space-y-1">
+              <div className="px-3 pb-1 text-[11px] font-semibold text-slate-400 dark:text-slate-500">
+                {group.title}
+              </div>
+              {items.map((item) => {
+                const Icon = item.icon;
+                const isActive = activeTab === item.id;
+                const isAlert =
+                  (item.id === 'phone_requests' || item.id === 'admin_audit') &&
+                  (item.badge ?? 0) > 0;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => {
+                      setActiveTab(item.id);
+                      setMobileMenuOpen(false);
+                    }}
+                    className={`w-full flex items-center justify-between gap-2.5 px-3 py-2 rounded-lg text-[13px] transition-colors cursor-pointer whitespace-nowrap ${
+                      isActive
+                        ? 'bg-slate-900 text-white dark:bg-[#D4AF37]/15 dark:text-[#E5C158] font-bold'
+                        : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100/80 dark:hover:bg-slate-800/50 hover:text-slate-900 dark:hover:text-white font-medium'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2.5 min-w-0">
+                      <Icon
+                        className={`w-4 h-4 shrink-0 ${
+                          isActive
+                            ? 'text-[#D4AF37]'
+                            : 'text-slate-400 dark:text-slate-500'
+                        }`}
+                      />
+                      <span className="truncate">{item.label}</span>
+                    </span>
+                    {item.badge !== undefined && item.badge > 0 && (
+                      <span
+                        className={`font-mono-tabular text-[11px] font-semibold shrink-0 ${
+                          isAlert
+                            ? isActive
+                              ? 'text-rose-300'
+                              : 'text-rose-600 dark:text-rose-400'
+                            : isActive
+                              ? 'text-slate-300 dark:text-[#D4AF37]'
+                              : 'text-slate-400 dark:text-slate-500'
+                        }`}
+                      >
+                        {item.badge}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
           );
         })}
       </nav>
 
-      <div className="p-4 border-t border-slate-200 dark:border-slate-800 space-y-2.5">
-        <button
-          type="button"
-          onClick={() => {
-            setRegisterLauncherOpen(true);
-            setMobileMenuOpen(false);
-          }}
-          className="w-full flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-lg bg-[#D4AF37] hover:bg-[#c5a02e] text-[#0F172A] text-xs font-extrabold transition-colors cursor-pointer whitespace-nowrap"
-        >
-          <FilePlus2 className="w-4 h-4" />
-          <span>تسجيل داتا جديدة</span>
-        </button>
-        {canCreateBuyer && (
+      {/* Clean Account & Utility Footer */}
+      <div className="p-3.5 border-t border-slate-200/80 dark:border-slate-800/80 space-y-3">
+        <div className="px-1.5">
+          <div className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate">
+            {effectiveUser.display_name}
+          </div>
+          <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
+            {effectiveUser.role} · {effectiveUser.allowed_pages.length} صفحات
+          </div>
+        </div>
+
+        <div className="flex items-center gap-1.5">
           <button
             type="button"
-            onClick={() => {
-              setBuyerModalOpen(true);
-              setMobileMenuOpen(false);
-            }}
-            className="w-full flex items-center justify-center gap-2 px-3.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#0F172A] hover:border-[#D4AF37] text-slate-800 dark:text-slate-100 text-xs font-bold transition-colors cursor-pointer whitespace-nowrap"
+            onClick={() => setDarkMode((prev) => !prev)}
+            aria-label={darkMode ? 'التبديل للوضع النهاري' : 'التبديل للوضع الليلي'}
+            className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap"
           >
-            <Search className="w-3.5 h-3.5 text-[#D4AF37]" />
-            <span>بدور على طلب؟</span>
+            {darkMode ? <Sun className="w-3.5 h-3.5 text-[#D4AF37]" /> : <Moon className="w-3.5 h-3.5" />}
+            <span>{darkMode ? 'نهاري' : 'ليلي'}</span>
           </button>
-        )}
-        {canCreateSeller && (
-          <button
-            type="button"
-            onClick={() => {
-              setSellerModalOpen(true);
-              setMobileMenuOpen(false);
-            }}
-            className="w-full flex items-center justify-center gap-2 px-3.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#0F172A] hover:border-[#D4AF37] text-slate-800 dark:text-slate-100 text-xs font-bold transition-colors cursor-pointer whitespace-nowrap"
-          >
-            <PlusCircle className="w-3.5 h-3.5 text-[#D4AF37]" />
-            <span>عندي وحدة للبيع؟</span>
-          </button>
-        )}
+
+          {firebaseUser ? (
+            <button
+              type="button"
+              onClick={handleLogout}
+              className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:border-rose-400 hover:text-rose-600 dark:hover:text-rose-400 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              <span>خروج</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setShowLoginScreen(true)}
+              className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-200 hover:border-[#D4AF37] text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <KeyRound className="w-3.5 h-3.5 text-[#D4AF37]" />
+              <span>دخول</span>
+            </button>
+          )}
+        </div>
       </div>
     </div>
   );
 
   return (
-    <div className="min-h-screen flex bg-slate-50 dark:bg-[#0F172A] text-slate-900 dark:text-slate-100">
-      <aside className="hidden lg:block w-64 shrink-0 border-l border-slate-200 dark:border-slate-800 bg-white dark:bg-[#1E293B] sticky top-0 h-screen">
+    <div className="min-h-screen flex bg-[#F8FAFC] dark:bg-[#0B1120] text-slate-900 dark:text-slate-100">
+      <aside className="hidden lg:block w-60 shrink-0 border-l border-slate-200/80 dark:border-slate-800/80 bg-white dark:bg-[#111827] sticky top-0 h-screen">
         {renderSidebarContent()}
       </aside>
 
       {mobileMenuOpen && (
         <div
-          className="fixed inset-0 z-50 lg:hidden bg-slate-950/70 backdrop-blur-sm flex"
+          className="fixed inset-0 z-50 lg:hidden bg-slate-950/60 backdrop-blur-xs flex"
           onClick={() => setMobileMenuOpen(false)}
         >
           <aside
-            className="w-72 max-w-[85vw] h-full bg-white dark:bg-[#1E293B] border-l border-slate-200 dark:border-slate-800 shadow-2xl"
+            className="w-68 max-w-[85vw] h-full bg-white dark:bg-[#111827] border-l border-slate-200 dark:border-slate-800 shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
             {renderSidebarContent()}
@@ -1650,9 +1673,10 @@ export default function App() {
       )}
 
       <div className="flex-1 min-w-0 flex flex-col">
-        {/* Top Executive Bar */}
-        <header className="sticky top-0 z-30 border-b border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-[#0F172A]/95 backdrop-blur-md">
-          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4">
+        {/* Clean, Single-Row SaaS Top Bar */}
+        <header className="sticky top-0 z-30 border-b border-slate-200/80 dark:border-slate-800/80 bg-white/90 dark:bg-[#0B1120]/90 backdrop-blur-md">
+          <div className="max-w-[1360px] mx-auto px-4 sm:px-6 lg:px-8 h-14 flex items-center justify-between gap-4">
+            {/* Breadcrumb / Current View */}
             <div className="flex items-center gap-3 min-w-0">
               <button
                 type="button"
@@ -1660,74 +1684,65 @@ export default function App() {
                 onClick={() => setMobileMenuOpen(true)}
                 className="lg:hidden p-2 rounded-lg border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-200 cursor-pointer"
               >
-                <Menu className="w-5 h-5" />
+                <Menu className="w-4 h-4" />
               </button>
               <div className="lg:hidden">
                 <TopDealLogo compact />
               </div>
-              <div className="hidden sm:flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400 truncate">
-                <ShieldCheck className="w-4 h-4 text-[#D4AF37] shrink-0" />
-                <span className="font-bold text-slate-900 dark:text-white truncate">
-                  {effectiveUser.display_name} ({effectiveUser.role})
+              <div className="hidden sm:flex items-center gap-2 text-sm min-w-0">
+                <span className="text-slate-400 dark:text-slate-500 font-medium whitespace-nowrap">
+                  توب ديل
+                </span>
+                <span className="text-slate-300 dark:text-slate-700" aria-hidden="true">/</span>
+                <span className="font-bold text-slate-900 dark:text-slate-100 truncate">
+                  {activeNavItem?.label || 'لوحة المتابعة'}
                 </span>
               </div>
             </div>
 
-            {/* CEO-only Live Preview Switcher */}
-            {realUser.role === 'CEO' && teamUsers.length > 0 && (
-              <div className="hidden md:flex items-center gap-2">
-                <span className="text-xs text-slate-500 dark:text-slate-400 flex items-center gap-1 whitespace-nowrap">
-                  <Eye className="w-3.5 h-3.5 text-[#D4AF37]" />
-                  <span>معاينة بصلاحية:</span>
-                </span>
-                <select
-                  aria-label="معاينة البوابة بصلاحية عضو آخر"
-                  value={previewUserId || realUser.id}
-                  onChange={(e) => {
-                    const nextId = e.target.value === realUser.id ? null : e.target.value;
-                    setPreviewUserId(nextId);
-                    const target = teamUsers.find((u) => u.id === e.target.value);
-                    if (target) {
-                      pushToast(
-                        `معاينة الصفحات المصرحة لـ: ${target.display_name} (${target.role})`,
-                        'info'
-                      );
-                    }
-                  }}
-                  className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#1E293B] text-xs font-bold text-slate-900 dark:text-white focus:outline-none focus:border-[#D4AF37]"
-                >
-                  {teamUsers
-                    .filter((u) => u.is_active)
-                    .map((u) => (
-                      <option key={u.id} value={u.id}>
-                        {u.display_name} — {u.role} ({u.allowed_pages.length} صفحات)
-                      </option>
-                    ))}
-                </select>
-              </div>
-            )}
+            {/* Quiet Actions */}
+            <div className="flex items-center gap-2.5 shrink-0">
+              {realUser.role === 'CEO' && teamUsers.length > 0 && (
+                <div className="hidden md:flex items-center gap-1.5">
+                  <Eye className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                  <select
+                    aria-label="معاينة البوابة بصلاحية عضو آخر"
+                    value={previewUserId || realUser.id}
+                    onChange={(e) => {
+                      const nextId = e.target.value === realUser.id ? null : e.target.value;
+                      setPreviewUserId(nextId);
+                      const target = teamUsers.find((u) => u.id === e.target.value);
+                      if (target) {
+                        pushToast(
+                          `معاينة الصفحات المصرحة لـ: ${target.display_name} (${target.role})`,
+                          'info'
+                        );
+                      }
+                    }}
+                    className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#111827] text-xs font-medium text-slate-700 dark:text-slate-200 focus:outline-none focus:border-[#D4AF37]"
+                  >
+                    {teamUsers
+                      .filter((u) => u.is_active)
+                      .map((u) => (
+                        <option key={u.id} value={u.id}>
+                          {u.display_name} ({u.role})
+                        </option>
+                      ))}
+                  </select>
+                </div>
+              )}
 
-            {/* Utility Controls */}
-            <div className="flex items-center gap-2 shrink-0">
-              <button
-                type="button"
-                onClick={() => setRegisterLauncherOpen(true)}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#D4AF37] hover:bg-[#c5a02e] text-[#0F172A] text-xs font-extrabold transition-colors cursor-pointer whitespace-nowrap"
-              >
-                <FilePlus2 className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">تسجيل داتا جديدة</span>
-              </button>
               {(effectiveUser.role === 'CEO' || effectiveUser.role === 'ADMIN') &&
                 effectiveUser.allowed_pages.includes('phone_requests') && (
                   <button
                     type="button"
                     onClick={() => setActiveTab('phone_requests')}
                     aria-label="طلبات الأرقام المعلقة"
-                    className="relative p-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#1E293B] text-slate-700 dark:text-slate-200 hover:border-[#D4AF37] transition-colors cursor-pointer"
+                    className="relative p-2 rounded-lg border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
                   >
                     <Bell className="w-4 h-4" />
                     {pendingCount > 0 && (
-                      <span className="absolute -top-1.5 -left-1.5 min-w-5 h-5 px-1 rounded-full bg-rose-600 text-white text-[10px] font-extrabold font-mono-tabular flex items-center justify-center">
+                      <span className="absolute -top-1 -left-1 min-w-4 h-4 px-1 rounded-full bg-rose-600 text-white text-[10px] font-bold font-mono-tabular flex items-center justify-center">
                         {pendingCount}
                       </span>
                     )}
@@ -1736,32 +1751,12 @@ export default function App() {
 
               <button
                 type="button"
-                onClick={() => setDarkMode((prev) => !prev)}
-                aria-label={darkMode ? 'التبديل للوضع النهاري' : 'التبديل للوضع الليلي'}
-                className="p-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#1E293B] text-slate-700 dark:text-[#D4AF37] hover:border-[#D4AF37] transition-colors cursor-pointer"
+                onClick={() => setRegisterLauncherOpen(true)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#D4AF37] hover:bg-[#c5a02e] text-[#0F172A] text-xs font-bold transition-colors cursor-pointer whitespace-nowrap"
               >
-                {darkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+                <FilePlus2 className="w-3.5 h-3.5" />
+                <span>تسجيل جديد</span>
               </button>
-
-              {firebaseUser ? (
-                <button
-                  type="button"
-                  onClick={handleLogout}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#1E293B] text-slate-700 dark:text-slate-200 hover:border-rose-500 hover:text-rose-600 dark:hover:text-rose-400 text-xs font-bold transition-colors cursor-pointer whitespace-nowrap"
-                >
-                  <LogOut className="w-3.5 h-3.5" />
-                  <span className="hidden sm:inline">خروج</span>
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => setShowLoginScreen(true)}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#D4AF37]/60 bg-[#D4AF37]/10 hover:bg-[#D4AF37]/20 text-[#9c7d1d] dark:text-[#D4AF37] text-xs font-extrabold transition-colors cursor-pointer whitespace-nowrap"
-                >
-                  <KeyRound className="w-3.5 h-3.5" />
-                  <span className="hidden sm:inline">تسجيل الدخول</span>
-                </button>
-              )}
             </div>
           </div>
         </header>
@@ -1822,7 +1817,7 @@ export default function App() {
           </div>
         )}
 
-        <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-7">
+        <main className="flex-1 max-w-[1360px] w-full mx-auto px-4 sm:px-6 lg:px-8 py-6">
           {activeTab === 'dashboard' && effectiveUser.allowed_pages.includes('dashboard') && (
             <DashboardTab
               summary={dashboard}
@@ -1833,6 +1828,7 @@ export default function App() {
               motherSnapshot={motherSnapshot}
               leads={leads}
               units={units}
+              driveSyncedUnits={driveSyncedUnits}
               onUploadMotherCsv={isRealAdminOrCeo ? handleUploadMotherCsv : undefined}
               onChangePeriod={handleChangeDashboardPeriod}
               onUpdateSqcRow={handleUpdateDashboardSqc}
@@ -1915,6 +1911,7 @@ export default function App() {
 
           {activeTab === 'featured' && effectiveUser.allowed_pages.includes('featured') && (
             <PropertyCatalogTab
+              key="featured"
               title="الوحدات المميزة في مدينة الشروق"
               subtitle="أقوى الفرص الحصرية الجاهزة للمعاينة في الكمبوندات المتشطبة والفيلات من مجلد Google Drive"
               units={featuredUnits}
@@ -1935,6 +1932,7 @@ export default function App() {
 
           {activeTab === 'finished' && effectiveUser.allowed_pages.includes('finished') && (
             <PropertyCatalogTab
+              key="finished"
               title="وحدات متشطبة — استلام فوري"
               subtitle="جميع الوحدات المتشطبة (أحياء، مناطق، كمبوندات، دوبلكسات، فيلات، إسكان) بالصور والفيديوهات الفعلية من Drive"
               units={finishedUnits}
@@ -1956,6 +1954,7 @@ export default function App() {
           {activeTab === 'half_finished' &&
             effectiveUser.allowed_pages.includes('half_finished') && (
               <PropertyCatalogTab
+                key="half_finished"
                 title="وحدات نصف تشطيب — فرص استثمارية"
                 subtitle="جميع وحدات نصف التشطيب (أحياء، مناطق، كمبوندات، دوبلكسات، فيلات، إسكان) بالصور والفيديوهات الفعلية من Drive"
                 units={halfFinishedUnits}

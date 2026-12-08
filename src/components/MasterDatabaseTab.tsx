@@ -29,6 +29,7 @@ import type {
   SalesFormItem,
   UserRole,
 } from '../types';
+import { matchesAnyField } from '../utils/searchNormalize';
 import { computeTopDealCodePreview } from '../utils/topdealCodePreview';
 
 interface MasterDatabaseTabProps {
@@ -105,14 +106,12 @@ export function MasterDatabaseTab({
   const allocations = data?.allocations ?? [];
 
   const filteredAllocations = useMemo(() => {
-    const q = searchAgent.trim().toLowerCase();
     return allocations.filter((a) => {
       if (connectionFilter !== 'ALL' && a.connection_status !== connectionFilter) return false;
-      if (q) {
-        const hay = `${a.sales_name} ${a.report_label} ${a.range_start} ${a.range_end}`.toLowerCase();
-        if (!hay.includes(q)) return false;
-      }
-      return true;
+      return matchesAnyField(
+        [a.sales_name, a.report_label, a.range_start, a.range_end, a.connection_status],
+        searchAgent
+      );
     });
   }, [allocations, searchAgent, connectionFilter]);
 
@@ -786,6 +785,27 @@ export function MasterDatabaseTab({
                   </tr>
                 );
               })}
+              {filteredAllocations.length === 0 && (
+                <tr>
+                  <td colSpan={6} className="py-10 px-4 text-center space-y-2">
+                    <div className="text-sm font-bold text-slate-700 dark:text-slate-200">
+                      لا توجد نتائج مطابقة لهذا الفلتر في جدول النطاقات.
+                    </div>
+                    {(searchAgent.trim() !== '' || connectionFilter !== 'ALL') && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSearchAgent('');
+                          setConnectionFilter('ALL');
+                        }}
+                        className="mt-2 px-3.5 py-1.5 rounded-lg bg-[#D4AF37] hover:bg-[#c5a02e] text-[#0F172A] text-xs font-extrabold cursor-pointer"
+                      >
+                        مسح الفلاتر
+                      </button>
+                    )}
+                  </td>
+                </tr>
+              )}
             </tbody>
           </table>
         </div>

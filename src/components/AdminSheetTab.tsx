@@ -14,7 +14,6 @@ import {
   List,
   RefreshCw,
   Search,
-  ShieldAlert,
 } from 'lucide-react';
 import type { PropertyUnit } from '../types';
 import type { AdminMotherSnapshot } from '../utils/adminMotherCsvParser';
@@ -28,6 +27,7 @@ import {
   type DuplicatePairGroup,
 } from '../utils/adminSheetData';
 import { formatEgp } from '../utils/format';
+import { matchesAnyField, matchesSalesAgent } from '../utils/searchNormalize';
 import { DuplicateComparisonModal } from './DuplicateComparisonModal';
 
 interface AdminSheetTabProps {
@@ -99,7 +99,7 @@ export function AdminSheetTab({
 }: AdminSheetTabProps) {
   const [activeSheetId, setActiveSheetId] = useState<AdminSheetTabId>('manateq_finished_front');
   const [sheetsMenuOpen, setSheetsMenuOpen] = useState(true);
-  const [analysisPanelOpen, setAnalysisPanelOpen] = useState(true);
+  const [analysisPanelOpen, setAnalysisPanelOpen] = useState(false);
   const [rowFilter, setRowFilter] = useState<SheetRowFilter>('all');
   const [salesFilter, setSalesFilter] = useState<string>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
@@ -129,7 +129,6 @@ export function AdminSheetTab({
 
   const sheetRows = useMemo(() => {
     const base = dataset.rowsByTab[activeSheetId] || [];
-    const q = searchQuery.trim().toLowerCase();
 
     return base.filter((row) => {
       if (rowFilter === 'duplicates' && !dataset.duplicateGroupByRowKey.has(row.rowKey)) {
@@ -141,15 +140,40 @@ export function AdminSheetTab({
       if (rowFilter === 'available' && row.status !== 'متاح') {
         return false;
       }
-      if (salesFilter !== 'ALL' && row.salesName !== salesFilter) {
+      if (salesFilter !== 'ALL' && !matchesSalesAgent(row.salesName, salesFilter)) {
         return false;
       }
-      if (!q) return true;
-      return `${row.code} ${row.location} ${row.ownerName} ${row.ownerPhone} ${row.salesName} ${row.floor} ${row.notes} ${row.comment} ${row.action}`
-        .toLowerCase()
-        .includes(q);
+      return matchesAnyField(
+        [
+          row.code,
+          row.location,
+          row.ownerName,
+          row.ownerPhone,
+          row.salesName,
+          row.floor,
+          row.unitType,
+          row.finishing,
+          row.orientation,
+          row.sheetTabLabel,
+          row.notes,
+          row.comment,
+          row.action,
+        ],
+        searchQuery
+      );
     });
   }, [dataset, activeSheetId, rowFilter, salesFilter, searchQuery]);
+
+  const hasActiveFilters =
+    rowFilter !== 'all' || salesFilter !== 'ALL' || searchQuery.trim() !== '';
+
+  const resetAllFilters = () => {
+    setRowFilter('all');
+    setSalesFilter('ALL');
+    setSearchQuery('');
+    setPage(1);
+    setSelectedCell(null);
+  };
 
   const totalPages = Math.max(1, Math.ceil(sheetRows.length / ROWS_PER_PAGE));
   const safePage = Math.min(page, totalPages);
@@ -172,26 +196,22 @@ export function AdminSheetTab({
 
   const switchSheet = (id: AdminSheetTabId) => {
     setActiveSheetId(id);
+    setSearchQuery('');
     setPage(1);
     setSelectedCell(null);
   };
 
   return (
     <div className="space-y-4">
-      {/* Admin-Only Spreadsheet Header Bar */}
-      <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#1E293B] p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+      {/* Clean Page Header */}
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
         <div>
-          <div className="flex items-center gap-2 text-xs font-extrabold text-emerald-700 dark:text-emerald-400">
-            <ShieldAlert className="w-3.5 h-3.5" />
-            <span>Admin Only · Google Sheets Style Master View</span>
-            <span aria-hidden="true">·</span>
-            <span className="font-mono-tabular">
-              {dataset.rows.length.toLocaleString('en-US')} صف إجمالي
-            </span>
-          </div>
-          <h1 className="text-xl sm:text-2xl font-extrabold text-slate-900 dark:text-white tracking-tight mt-0.5 flex items-center gap-2">
+          <h1 className="text-xl font-extrabold text-slate-900 dark:text-white tracking-tight flex items-center gap-2">
             <FileSpreadsheet className="w-5 h-5 text-emerald-600 dark:text-emerald-400 shrink-0" />
-            <span>شيت الداتا الأم — Admin Master Sheet</span>
+            <span>شيت الداتا الأم</span>
+            <span className="text-xs font-mono-tabular font-semibold text-slate-400 dark:text-slate-500">
+              ({dataset.rows.length.toLocaleString('en-US')} صف)
+            </span>
           </h1>
         </div>
 
@@ -202,14 +222,18 @@ export function AdminSheetTab({
             onClick={() => {
               setActiveSheetId('all_sheets');
               setRowFilter('duplicates');
+              setSearchQuery('');
               setPage(1);
             }}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-pink-400/70 bg-[#FCE4EC] hover:bg-[#F8BBD0] dark:bg-[#5E1E3C]/80 dark:hover:bg-[#702448] text-[#880E4F] dark:text-pink-100 text-xs font-extrabold cursor-pointer whitespace-nowrap"
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-bold cursor-pointer whitespace-nowrap transition-colors ${
+              rowFilter === 'duplicates'
+                ? 'border-[#D81B60] bg-[#D81B60] text-white'
+                : 'border-pink-200 dark:border-pink-900/60 bg-white dark:bg-[#111827] hover:bg-[#FCE4EC] dark:hover:bg-[#5E1E3C]/50 text-[#9C1450] dark:text-pink-300'
+            }`}
           >
-            <span className="w-2.5 h-2.5 rounded-full bg-[#D81B60] shrink-0" aria-hidden="true" />
-            <CopyCheck className="w-3.5 h-3.5" />
+            <span className="w-2 h-2 rounded-full bg-[#D81B60] shrink-0" aria-hidden="true" />
             <span>
-              الدوبلكيت (وردي): {dataset.tableAnalysis.totalDuplicateScore} ({dataset.tableAnalysis.totalDuplicateRows} صف)
+              الدوبلكيت: {dataset.tableAnalysis.totalDuplicateScore} ({dataset.tableAnalysis.totalDuplicateRows} صف)
             </span>
           </button>
 
@@ -219,24 +243,26 @@ export function AdminSheetTab({
             onClick={() => {
               setActiveSheetId('all_sheets');
               setRowFilter('errors');
+              setSearchQuery('');
               setPage(1);
             }}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-red-400/80 bg-[#FADBD8] hover:bg-[#F5B7B1] dark:bg-[#5C1A1B]/85 dark:hover:bg-[#7F1D1D] text-[#922B21] dark:text-red-100 text-xs font-extrabold cursor-pointer whitespace-nowrap"
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-bold cursor-pointer whitespace-nowrap transition-colors ${
+              rowFilter === 'errors'
+                ? 'border-red-600 bg-red-600 text-white'
+                : 'border-red-200 dark:border-red-900/60 bg-white dark:bg-[#111827] hover:bg-[#FADBD8]/60 dark:hover:bg-red-950/50 text-red-700 dark:text-red-300'
+            }`}
           >
-            <span className="w-2.5 h-2.5 rounded-full bg-red-600 shrink-0" aria-hidden="true" />
-            <AlertTriangle className="w-3.5 h-3.5" />
-            <span>
-              الأخطاء (أحمر): {dataset.tableAnalysis.totalErrorRows} صف
-            </span>
+            <span className="w-2 h-2 rounded-full bg-red-600 shrink-0" aria-hidden="true" />
+            <span>الأخطاء: {dataset.tableAnalysis.totalErrorRows} صف</span>
           </button>
 
           <button
             type="button"
             onClick={() => setAnalysisPanelOpen((v) => !v)}
-            className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border text-xs font-extrabold cursor-pointer whitespace-nowrap transition-colors ${
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-bold cursor-pointer whitespace-nowrap transition-colors ${
               analysisPanelOpen
-                ? 'border-[#D4AF37] bg-[#D4AF37]/15 text-slate-900 dark:text-[#D4AF37]'
-                : 'border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-[#D4AF37]'
+                ? 'border-slate-900 dark:border-[#D4AF37] bg-slate-900 dark:bg-[#D4AF37] text-white dark:text-[#0F172A]'
+                : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-[#111827] text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
             }`}
           >
             <BarChart3 className="w-3.5 h-3.5" />
@@ -248,7 +274,7 @@ export function AdminSheetTab({
               type="button"
               disabled={syncingDrive}
               onClick={onRefreshDrive}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 hover:border-[#D4AF37] text-slate-700 dark:text-slate-200 text-xs font-bold cursor-pointer whitespace-nowrap disabled:opacity-60"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#111827] hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-bold cursor-pointer whitespace-nowrap disabled:opacity-60"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${syncingDrive ? 'animate-spin' : ''}`} />
               <span>{syncingDrive ? 'جاري التحديث...' : 'تحديث Drive'}</span>
@@ -261,34 +287,34 @@ export function AdminSheetTab({
               downloadSheetCsv(activeTabMeta.shortLabel, sheetRows);
               onToast(`تم تصدير تبويب "${activeTabMeta.label}" (${sheetRows.length} صف)`, 'success');
             }}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#D4AF37] hover:bg-[#c5a02e] text-[#0F172A] text-xs font-extrabold cursor-pointer whitespace-nowrap"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#D4AF37] hover:bg-[#c5a02e] text-[#0F172A] text-xs font-extrabold cursor-pointer whitespace-nowrap"
           >
             <Download className="w-3.5 h-3.5" />
-            <span>تصدير الشيت CSV</span>
+            <span>تصدير CSV</span>
           </button>
         </div>
       </div>
 
-      {/* Live Table Analysis Summary Panel — Duplicates (PINK) & Errors (RED) per Sheet Tab */}
+      {/* Collapsible Live Table Analysis Summary Panel */}
       {analysisPanelOpen && (
-        <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#1E293B] overflow-hidden">
-          <div className="px-4 py-2.5 bg-slate-900 text-white flex flex-wrap items-center justify-between gap-2 text-xs">
-            <div className="flex items-center gap-2 font-extrabold">
+        <section className="rounded-xl border border-slate-200/80 dark:border-slate-800/80 bg-white dark:bg-[#111827] overflow-hidden">
+          <div className="px-4 py-2.5 bg-slate-50 dark:bg-slate-900/60 border-b border-slate-200/80 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex items-center gap-2 font-extrabold text-slate-800 dark:text-slate-100">
               <BarChart3 className="w-4 h-4 text-[#D4AF37]" />
-              <span>Table Analysis — إحصائية الدوبلكيت والأخطاء لكل شيت</span>
+              <span>تحليل الجدول — الدوبلكيت والأخطاء لكل شيت</span>
             </div>
             <div className="flex flex-wrap items-center gap-3 text-[11px] font-bold">
-              <span className="inline-flex items-center gap-1.5 text-pink-200">
-                <span className="w-3 h-3 rounded-sm bg-[#FAD2E1] border border-pink-400 inline-block" />
-                <span>دوبلكيت (وردي): نفس رقم المالك مع سيلز مختلف</span>
-                <strong className="font-mono-tabular px-1.5 py-0.5 rounded bg-[#D81B60] text-white">
+              <span className="inline-flex items-center gap-1.5 text-[#880E4F] dark:text-pink-300">
+                <span className="w-2.5 h-2.5 rounded-sm bg-[#FAD2E1] border border-pink-400 inline-block" />
+                <span>دوبلكيت (وردي):</span>
+                <strong className="font-mono-tabular">
                   {dataset.tableAnalysis.totalDuplicateScore} ({dataset.tableAnalysis.totalDuplicateRows} صف)
                 </strong>
               </span>
-              <span className="inline-flex items-center gap-1.5 text-red-200">
-                <span className="w-3 h-3 rounded-sm bg-[#FADBD8] border border-red-500 inline-block" />
-                <span>أخطاء بيانات (أحمر):</span>
-                <strong className="font-mono-tabular px-1.5 py-0.5 rounded bg-red-600 text-white">
+              <span className="inline-flex items-center gap-1.5 text-red-700 dark:text-red-300">
+                <span className="w-2.5 h-2.5 rounded-sm bg-[#FADBD8] border border-red-400 inline-block" />
+                <span>أخطاء (أحمر):</span>
+                <strong className="font-mono-tabular">
                   {dataset.tableAnalysis.totalErrorRows} صف
                 </strong>
               </span>
@@ -432,14 +458,14 @@ export function AdminSheetTab({
         </section>
       )}
 
-      {/* Quick Clickable Duplicate Pairs Strip (PINK Highlight — Same Owner Phone + Different Sales) */}
-      {activeTabDuplicates.length > 0 && rowFilter !== 'errors' && (
-        <div className="rounded-xl border border-pink-400/60 bg-[#FCE4EC]/80 dark:bg-[#4A1930]/60 p-3.5 space-y-2">
+      {/* Contextual Quick Duplicate Pairs Strip — shown when Duplicates filter is active */}
+      {rowFilter === 'duplicates' && activeTabDuplicates.length > 0 && (
+        <div className="rounded-xl border border-pink-200 dark:border-pink-900/50 bg-white dark:bg-[#111827] p-3 space-y-2">
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-            <span className="font-extrabold text-[#880E4F] dark:text-pink-200 flex items-center gap-1.5">
-              <CopyCheck className="w-4 h-4 shrink-0" />
+            <span className="font-bold text-[#880E4F] dark:text-pink-200 flex items-center gap-1.5">
+              <CopyCheck className="w-4 h-4 text-[#D81B60] shrink-0" />
               <span>
-                دوبلكيت (وردي · نفس رقم المالك مع سيلز مختلف) في "{activeTabMeta.label}" ({activeTabAnalysis?.duplicateScore ?? 0} · {activeTabAnalysis?.duplicateRows ?? 0} صف) — اضغط لعرض الصفّين كاملين:
+                الدوبلكيت في "{activeTabMeta.label}" ({activeTabAnalysis?.duplicateScore ?? 0} · {activeTabAnalysis?.duplicateRows ?? 0} صف) — اضغط لمقارنة الصفّين:
               </span>
             </span>
           </div>
@@ -449,17 +475,17 @@ export function AdminSheetTab({
                 key={grp.id}
                 type="button"
                 onClick={() => setActiveDuplicateGroup(grp)}
-                className="inline-flex items-center gap-2 px-3 py-2 rounded-lg border border-pink-400/70 bg-white dark:bg-[#0F172A] hover:border-pink-600 hover:bg-[#FCE4EC] dark:hover:bg-[#5E1E3C]/80 text-xs transition-colors cursor-pointer"
+                className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border border-pink-200 dark:border-pink-900/60 bg-[#FCE4EC]/50 dark:bg-[#4A1930]/40 hover:bg-[#FAD2E1] dark:hover:bg-[#5E1E3C]/80 text-xs transition-colors cursor-pointer"
               >
                 <span className="font-mono-tabular font-extrabold text-[#AD1457] dark:text-pink-300">
                   {grp.rows.map((r) => r.code).join(' ⇄ ')}
                 </span>
                 <span aria-hidden="true" className="text-slate-400">·</span>
-                <span className="font-mono-tabular font-bold text-slate-800 dark:text-slate-100" dir="ltr">
+                <span className="font-mono-tabular font-semibold text-slate-700 dark:text-slate-200" dir="ltr">
                   {grp.matchedValue}
                 </span>
                 <span aria-hidden="true" className="text-slate-400">·</span>
-                <span className="font-bold text-[#880E4F] dark:text-pink-200">
+                <span className="font-semibold text-[#880E4F] dark:text-pink-200">
                   {grp.salesAgents.join(' ⇄ ')}
                 </span>
               </button>
@@ -468,28 +494,16 @@ export function AdminSheetTab({
         </div>
       )}
 
-      {/* Quick Clickable Red Error Rows Strip */}
-      {activeTabErrors.length > 0 && rowFilter !== 'duplicates' && (
-        <div className="rounded-xl border border-red-400/70 bg-[#FADBD8]/75 dark:bg-[#5C1A1B]/55 p-3.5 space-y-2">
+      {/* Contextual Quick Red Error Rows Strip — shown when Errors filter is active */}
+      {rowFilter === 'errors' && activeTabErrors.length > 0 && (
+        <div className="rounded-xl border border-red-200 dark:border-red-900/50 bg-white dark:bg-[#111827] p-3 space-y-2">
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-            <span className="font-extrabold text-[#922B21] dark:text-red-200 flex items-center gap-1.5">
-              <AlertTriangle className="w-4 h-4 shrink-0 text-red-600 dark:text-red-300" />
+            <span className="font-bold text-[#922B21] dark:text-red-200 flex items-center gap-1.5">
+              <AlertTriangle className="w-4 h-4 shrink-0 text-red-600 dark:text-red-400" />
               <span>
-                أخطاء البيانات (أحمر) في "{activeTabMeta.label}" ({activeTabErrors.length} صف) — الصفوف مظلّلة بالأحمر مع تمييز الخلية الخاطئة:
+                أخطاء البيانات في "{activeTabMeta.label}" ({activeTabErrors.length} صف):
               </span>
             </span>
-            {rowFilter !== 'errors' && (
-              <button
-                type="button"
-                onClick={() => {
-                  setRowFilter('errors');
-                  setPage(1);
-                }}
-                className="px-2.5 py-1 rounded bg-red-600 hover:bg-red-700 text-white text-[11px] font-extrabold cursor-pointer"
-              >
-                تصفية الأخطاء الحمراء فقط
-              </button>
-            )}
           </div>
           <div className="flex flex-wrap gap-2">
             {activeTabErrors.slice(0, 8).map((errRow) => (
@@ -508,13 +522,13 @@ export function AdminSheetTab({
                     value: errRow.errors.join(' · '),
                   });
                 }}
-                className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border border-red-400/80 bg-white dark:bg-[#0F172A] hover:bg-[#FADBD8] dark:hover:bg-[#7F1D1D]/70 text-xs transition-colors cursor-pointer"
+                className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border border-red-200 dark:border-red-900/60 bg-[#FADBD8]/40 dark:bg-[#5C1A1B]/40 hover:bg-[#FADBD8] dark:hover:bg-[#7F1D1D]/70 text-xs transition-colors cursor-pointer"
               >
                 <span className="font-mono-tabular font-extrabold text-red-700 dark:text-red-300">
                   {errRow.code}
                 </span>
                 <span aria-hidden="true" className="text-slate-400">·</span>
-                <span className="text-[#7B241C] dark:text-red-200 font-bold truncate max-w-[220px]">
+                <span className="text-[#7B241C] dark:text-red-200 font-semibold truncate max-w-[220px]">
                   {errRow.errors[0]}
                 </span>
               </button>
@@ -524,9 +538,9 @@ export function AdminSheetTab({
       )}
 
       {/* Main Google Sheets Shell Container */}
-      <div className="rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0F172A] overflow-hidden shadow-sm flex flex-col">
+      <div className="rounded-xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-[#111827] overflow-hidden flex flex-col">
         {/* Google Sheets Top Filter Toolbar */}
-        <div className="px-3 py-2.5 bg-slate-100 dark:bg-[#1E293B] border-b border-slate-200 dark:border-slate-800 flex flex-col xl:flex-row xl:items-center justify-between gap-2.5">
+        <div className="px-3 py-2.5 bg-slate-50/90 dark:bg-slate-900/60 border-b border-slate-200/80 dark:border-slate-800 flex flex-col xl:flex-row xl:items-center justify-between gap-2.5">
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
@@ -614,6 +628,16 @@ export function AdminSheetTab({
                 className="w-full sm:w-64 pr-8 pl-3 py-1.5 text-xs rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0F172A] text-slate-900 dark:text-white focus:outline-none focus:border-sky-500"
               />
             </div>
+
+            {hasActiveFilters && (
+              <button
+                type="button"
+                onClick={resetAllFilters}
+                className="px-2.5 py-1.5 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0F172A] hover:border-[#D4AF37] text-xs font-extrabold text-slate-700 dark:text-slate-200 cursor-pointer whitespace-nowrap"
+              >
+                مسح الفلاتر
+              </button>
+            )}
           </div>
         </div>
 
@@ -706,7 +730,7 @@ export function AdminSheetTab({
           {/* Scrollable Spreadsheet Grid */}
           <div className="flex-1 min-w-0 overflow-auto bg-white dark:bg-[#0F172A]">
             {pagedRows.length === 0 ? (
-              <div className="h-full min-h-[320px] flex flex-col items-center justify-center p-8 text-center space-y-2">
+              <div className="h-full min-h-[320px] flex flex-col items-center justify-center p-8 text-center space-y-2.5">
                 <FileSpreadsheet className="w-8 h-8 text-slate-400" />
                 <div className="text-sm font-extrabold text-slate-800 dark:text-white">
                   لا توجد صفوف مطابقة في "{activeTabMeta.label}"
@@ -714,6 +738,15 @@ export function AdminSheetTab({
                 <p className="text-xs text-slate-500 dark:text-slate-400">
                   جرّب تغيير الفلتر أو اختيار شيت آخر من القائمة الجانبية الملونة.
                 </p>
+                {hasActiveFilters && (
+                  <button
+                    type="button"
+                    onClick={resetAllFilters}
+                    className="px-3.5 py-1.5 rounded-lg bg-[#D4AF37] hover:bg-[#c5a02e] text-[#0F172A] text-xs font-extrabold cursor-pointer"
+                  >
+                    مسح جميع الفلاتر
+                  </button>
+                )}
               </div>
             ) : (
               <table className="w-full text-right border-collapse text-xs">
@@ -737,17 +770,17 @@ export function AdminSheetTab({
                   </tr>
 
                   {/* Column Titles Header (Row 1) */}
-                  <tr className="bg-[#0B5394] text-white">
-                    <th className="py-2 px-2 border border-slate-700 text-center font-mono-tabular sticky right-0 bg-[#0B5394] z-30">
+                  <tr className="bg-slate-800 dark:bg-slate-900 text-white">
+                    <th className="py-2 px-2 border border-slate-700 text-center font-mono-tabular sticky right-0 bg-slate-800 dark:bg-slate-900 z-30">
                       1
                     </th>
-                    <th className="py-2 px-3 border border-slate-700 text-center whitespace-nowrap font-extrabold">
+                    <th className="py-2 px-3 border border-slate-700 text-center whitespace-nowrap font-bold">
                       الحالة / الدوبلكيت
                     </th>
                     {SHEET_FIELD_DEFINITIONS.map((f) => (
                       <th
                         key={f.key}
-                        className="py-2 px-3 border border-slate-700 whitespace-nowrap font-extrabold"
+                        className="py-2 px-3 border border-slate-700 whitespace-nowrap font-bold"
                       >
                         {f.label}
                       </th>

@@ -4,7 +4,6 @@ import {
   BarChart3,
   Calendar,
   Check,
-  Database,
   FileSpreadsheet,
   Filter,
   KeyRound,
@@ -37,11 +36,16 @@ import {
 import {
   autoDetectSheetTabs,
   computeMasterDashboardFromWorkbook,
+  DEFAULT_MASTER_DASHBOARD_SHEET_URL,
   extractSpreadsheetId,
   fetchMasterWorkbookFromGoogleSheets,
   type LoadedMasterWorkbook,
   type SheetTabMapping,
 } from '../services/googleSheetsMaster';
+import { saveSyncedMonthlyDashboardsToFirestore } from '../services/firestoreData';
+import { matchesAnyField, matchesSalesAgent } from '../utils/searchNormalize';
+import { buildAdminSheetDataset } from '../utils/adminSheetData';
+import { buildLocalPreviewDashboard } from '../data/topdealDefaults';
 import type {
   DashboardSummary,
   Lead,
@@ -64,6 +68,7 @@ interface DashboardTabProps {
   motherSnapshot?: AdminMotherSnapshot | null;
   leads?: Lead[];
   units?: PropertyUnit[];
+  driveSyncedUnits?: PropertyUnit[] | null;
   onUploadMotherCsv?: (file: File) => Promise<void>;
   onChangePeriod: (month: number, year: number) => void;
   onUpdateSqcRow: (payload: {
@@ -84,6 +89,7 @@ interface DashboardTabProps {
 type LeadsChartMetric = 'distributor_holding_now' | 'mother_base_clients' | 'previews_visits';
 
 const MONTHS = [
+  { value: 0, label: 'كل الشهور (الكل)' },
   { value: 1, label: '1 — يناير (Jan)' },
   { value: 2, label: '2 — فبراير (Feb)' },
   { value: 3, label: '3 — مارس (Mar)' },
@@ -97,6 +103,49 @@ const MONTHS = [
   { value: 11, label: '11 — نوفمبر (Nov)' },
   { value: 12, label: '12 — ديسمبر (Dec)' },
 ];
+
+function parseDateMonthYear(raw: string | null | undefined): { month: number; year: number } | null {
+  const clean = String(raw ?? '')
+    .trim()
+    .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660));
+  if (!clean || clean === '—') return null;
+
+  // YYYY-MM-DD or YYYY/MM/DD (also handles ISO timestamps & Arabic Google Forms timestamps like "12:00:00 ص 2026/10/25")
+  const ymd = clean.match(/(\d{4})[/-](\d{1,2})[/-](\d{1,2})/);
+  if (ymd) {
+    const year = Number(ymd[1]);
+    const month = Number(ymd[2]);
+    if (month >= 1 && month <= 12) return { month, year };
+  }
+
+  // MM/DD/YYYY (Google Sheets US locale, e.g. 10/15/2026, 9/25/2026) or DD/MM/YYYY when first > 12
+  const mdy = clean.match(/(\d{1,2})[/-](\d{1,2})[/-](\d{4})/);
+  if (mdy) {
+    const first = Number(mdy[1]);
+    const second = Number(mdy[2]);
+    const year = Number(mdy[3]);
+    if (first > 12 && second >= 1 && second <= 12) return { month: second, year };
+    if (second > 12 && first >= 1 && first <= 12) return { month: first, year };
+    if (first >= 1 && first <= 12) return { month: first, year };
+  }
+
+  const dt = new Date(clean);
+  if (!Number.isNaN(dt.getTime())) {
+    return { month: dt.getMonth() + 1, year: dt.getFullYear() };
+  }
+  return null;
+}
+
+function matchesDatePeriod(
+  raw: string | null | undefined,
+  selectedMonth: number,
+  selectedYear: number
+): boolean {
+  const parsed = parseDateMonthYear(raw);
+  if (!parsed) return false;
+  if (parsed.year !== selectedYear) return false;
+  return selectedMonth === 0 ? true : parsed.month === selectedMonth;
+}
 
 export function DashboardTab({
   summary,
@@ -119,9 +168,10 @@ export function DashboardTab({
     useState<LeadsChartMetric>('distributor_holding_now');
   const [sqcSearch, setSqcSearch] = useState('');
   const [selectedSalesFilter, setSelectedSalesFilter] = useState<string>('ALL');
-  const [syncLiveMother, setSyncLiveMother] = useState<boolean>(true);
+  const [syncLiveMother, setSyncLiveMother] = useState<boolean>(false);
   const [uploadingCsv, setUploadingCsv] = useState(false);
   const csvInputRef = useRef<HTMLInputElement | null>(null);
+  const autoSyncedRef = useRef(false);
   const [editingRowId, setEditingRowId] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState({ ads: '0', data: '', clients: '', visits: '' });
   const [savingRow, setSavingRow] = useState(false);
@@ -130,18 +180,22 @@ export function DashboardTab({
   const [googleEmail, setGoogleEmail] = useState<string | null>(auth.currentUser?.email ?? null);
   const [googleToken, setGoogleToken] = useState<string | null>(null);
   const [signingInGoogle, setSigningInGoogle] = useState(false);
-  const [sheetUrlInput, setSheetUrlInput] = useState(savedSheetUrl);
+  const [sheetUrlInput, setSheetUrlInput] = useState(
+    savedSheetUrl || DEFAULT_MASTER_DASHBOARD_SHEET_URL
+  );
   const [syncingSheet, setSyncingSheet] = useState(false);
   const [sheetError, setSheetError] = useState<string | null>(null);
   const [workbook, setWorkbook] = useState<LoadedMasterWorkbook | null>(null);
   const [tabMapping, setTabMapping] = useState<SheetTabMapping>({
     dashboardTab: '',
+    adsLogTab: '',
     distributorTab: '',
     motherBaseTab: '',
     previewsTab: '',
     sqcTab: '',
   });
   const [showTabMapper, setShowTabMapper] = useState(false);
+  const [showDataSources, setShowDataSources] = useState(false);
 
   // Toggleable series visibility on the SQC grouped bar chart
   const [visibleSeries, setVisibleSeries] = useState({
@@ -152,10 +206,10 @@ export function DashboardTab({
   });
 
   useEffect(() => {
-    if (savedSheetUrl && !sheetUrlInput) {
+    if (savedSheetUrl) {
       setSheetUrlInput(savedSheetUrl);
     }
-  }, [savedSheetUrl, sheetUrlInput]);
+  }, [savedSheetUrl]);
 
   useEffect(() => {
     const unsub = subscribeGoogleAccessToken((token) => {
@@ -165,21 +219,126 @@ export function DashboardTab({
     return () => unsub();
   }, []);
 
-  const handleGoogleConnect = async () => {
-    setSigningInGoogle(true);
+  const syncWorkbookWithToken = async (
+    accessToken: string,
+    targetUrl: string,
+    silent = false
+  ) => {
+    const cleanUrl = targetUrl.trim() || DEFAULT_MASTER_DASHBOARD_SHEET_URL;
+    const spreadsheetId = extractSpreadsheetId(cleanUrl);
+    if (!spreadsheetId) {
+      setSheetError('يرجى لصق رابط Google Sheet صحيح (أو معرف الجدول Spreadsheet ID).');
+      return;
+    }
+
+    setSyncingSheet(true);
     setSheetError(null);
     try {
-      const res = await signInWithGoogleSheets();
-      setGoogleEmail(res.user.email || res.user.displayName || 'Google User');
-      setGoogleToken(res.accessToken);
-      onToast?.('تم تفعيل تصريح القراءة من Google Sheets. الصق رابط شيت Master Data Center للمزامنة.', 'success');
+      const loaded = await fetchMasterWorkbookFromGoogleSheets(spreadsheetId, accessToken);
+      setWorkbook(loaded);
+      const detected = autoDetectSheetTabs(loaded);
+      setTabMapping(detected);
+      if (onSaveSheetUrl && cleanUrl) {
+        onSaveSheetUrl(cleanUrl).catch(() => {});
+      }
+
+      // Persist all non-empty months of the active year into Firestore so team members & reloads immediately see real Master Data Center numbers
+      if (activeRole === 'CEO' || activeRole === 'ADMIN') {
+        const metaFallback = {
+          pending_phone_requests: summary?.pending_phone_requests ?? 0,
+          total_units: summary?.total_units ?? units.length,
+          available_units: summary?.available_units ?? units.filter((u) => u.status === 'متاح').length,
+          featured_units: summary?.featured_units ?? units.filter((u) => u.is_featured).length,
+          total_leads: leads.length,
+        };
+        const monthsToSave: Array<{
+          month: number;
+          year: number;
+          leads_per_sales: LeadsPerSalesRow[];
+          sqc_report: SqcReportRow[];
+        }> = [];
+        const persistYear = selectedYear >= 2020 ? selectedYear : 2026;
+        for (let m = 1; m <= 12; m++) {
+          const computed = computeMasterDashboardFromWorkbook(
+            loaded,
+            detected,
+            m,
+            persistYear,
+            metaFallback
+          );
+          const s = computed.summary;
+          const hasAnyData =
+            s.distributor_leads > 0 ||
+            s.mother_base_clients > 0 ||
+            s.previews > 0 ||
+            s.sqc_ads > 0 ||
+            s.sqc_data > 0 ||
+            s.sqc_clients > 0 ||
+            s.sqc_visits > 0;
+          if (hasAnyData) {
+            monthsToSave.push({
+              month: m,
+              year: persistYear,
+              leads_per_sales: s.leads_per_sales,
+              sqc_report: s.sqc_report,
+            });
+          }
+        }
+        if (monthsToSave.length > 0) {
+          saveSyncedMonthlyDashboardsToFirestore(monthsToSave).catch(() => {});
+        }
+      }
+
+      if (!silent) {
+        onToast?.(
+          `تمت المزامنة الحية مع "${loaded.spreadsheetTitle}" (${loaded.tabs.length} تبويب). بدّل أي شهر لعرض أرقامه الفعلية مباشرة.`,
+          'success'
+        );
+      }
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'تعذر تفعيل تصريح Google Sheets.';
+      const msg = err instanceof Error ? err.message : 'تعذر قراءة جدول البيانات من Google Sheets.';
       setSheetError(msg);
-      onToast?.(msg, 'error');
+      if (!silent) {
+        onToast?.(msg, 'error');
+      }
     } finally {
-      setSigningInGoogle(false);
+      setSyncingSheet(false);
     }
+  };
+
+  // Auto-sync Master Data Center immediately if the user already granted Google Sheets/Drive access in this session
+  useEffect(() => {
+    if (googleToken && !workbook && !autoSyncedRef.current) {
+      autoSyncedRef.current = true;
+      syncWorkbookWithToken(googleToken, sheetUrlInput || DEFAULT_MASTER_DASHBOARD_SHEET_URL, true);
+    }
+  }, [googleToken, workbook]);
+
+  const handleQuickSyncMasterSheet = async () => {
+    setSheetError(null);
+    let tokenToUse = googleToken;
+    if (!tokenToUse) {
+      setSigningInGoogle(true);
+      try {
+        const res = await signInWithGoogleSheets();
+        setGoogleEmail(res.user.email || res.user.displayName || 'Google User');
+        setGoogleToken(res.accessToken);
+        tokenToUse = res.accessToken;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'تعذر تفعيل تصريح Google Sheets.';
+        setSheetError(msg);
+        onToast?.(msg, 'error');
+        setSigningInGoogle(false);
+        return;
+      } finally {
+        setSigningInGoogle(false);
+      }
+    }
+    await syncWorkbookWithToken(tokenToUse, sheetUrlInput || DEFAULT_MASTER_DASHBOARD_SHEET_URL, false);
+  };
+
+  const handleGoogleConnect = async () => {
+    await handleQuickSyncMasterSheet();
   };
 
   const handleCloseSheet = () => {
@@ -190,88 +349,114 @@ export function DashboardTab({
 
   const handleSyncMasterSheet = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
-    setSheetError(null);
     if (!googleToken) {
-      setSheetError('يرجى تفعيل تصريح القراءة من Google Sheets أولاً.');
+      await handleQuickSyncMasterSheet();
       return;
     }
-    const spreadsheetId = extractSpreadsheetId(sheetUrlInput);
-    if (!spreadsheetId) {
-      setSheetError('يرجى لصق رابط Google Sheet صحيح (أو معرف الجدول Spreadsheet ID).');
-      return;
-    }
-
-    setSyncingSheet(true);
-    try {
-      const loaded = await fetchMasterWorkbookFromGoogleSheets(spreadsheetId, googleToken);
-      setWorkbook(loaded);
-      const detected = autoDetectSheetTabs(loaded);
-      setTabMapping(detected);
-      if (onSaveSheetUrl && sheetUrlInput.trim()) {
-        onSaveSheetUrl(sheetUrlInput.trim()).catch(() => {});
-      }
-      onToast?.(
-        `تمت قراءة "${loaded.spreadsheetTitle}" بنجاح (${loaded.tabs.length} تبويب). بدّل الشهر (نوفمبر / ديسمبر) للتصفية الفورية.`,
-        'success'
-      );
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'تعذر قراءة جدول البيانات من Google Sheets.';
-      setSheetError(msg);
-      onToast?.(msg, 'error');
-    } finally {
-      setSyncingSheet(false);
-    }
+    await syncWorkbookWithToken(googleToken, sheetUrlInput, false);
   };
+
+  useEffect(() => {
+    setEditingRowId(null);
+  }, [selectedMonth, selectedYear]);
+
+  // Only inspect real CRM & Admin Mother records (exclude Google Drive folders so Drive archives never pollute monthly SQC Data)
+  const sheetDataset = useMemo(
+    () =>
+      buildAdminSheetDataset({
+        units,
+        driveSyncedUnits: null,
+        motherSnapshot,
+      }),
+    [units, motherSnapshot]
+  );
 
   // Dynamically recompute dashboard from live Master workbook whenever Month/Year or tabMapping changes
   const liveComputed = useMemo(() => {
     if (!workbook) return null;
+    const periodLeadsCount = leads.filter((l) =>
+      matchesDatePeriod(l.created_at, selectedMonth, selectedYear)
+    ).length;
     return computeMasterDashboardFromWorkbook(workbook, tabMapping, selectedMonth, selectedYear, {
       pending_phone_requests: summary?.pending_phone_requests ?? 0,
       total_units: motherSnapshot?.totalCompanyUnits ?? summary?.total_units ?? units.length,
       available_units: summary?.available_units ?? units.filter((u) => u.status === 'متاح').length,
       featured_units: summary?.featured_units ?? units.filter((u) => u.is_featured).length,
-      total_leads: leads.length || summary?.total_leads || 0,
+      total_leads: periodLeadsCount,
     });
-  }, [workbook, tabMapping, selectedMonth, selectedYear, summary, motherSnapshot, units, leads.length]);
+  }, [workbook, tabMapping, selectedMonth, selectedYear, summary, motherSnapshot, units, leads]);
 
   const isLiveSheetMode = Boolean(liveComputed);
+  const isAllMonths = selectedMonth === 0;
+  const periodLabel = isAllMonths ? `سنة ${selectedYear}` : `شهر ${selectedMonth} / ${selectedYear}`;
 
-  // Dynamically sync Dashboard KPIs, SQC Data, and Leads with Admin Master Mother Database + live CRM leads/units + Sales filter
+  // Dynamically sync Dashboard KPIs, SQC Data, and Leads strictly for the selected Month/Year + Sales filter
   const { activeSummary, availableSalesFilterNames } = useMemo(() => {
-    const base = liveComputed?.summary ?? summary;
+    const isSyntheticSqcAgent = (name: string) => {
+      const lower = name.trim().toLowerCase();
+      return (
+        !lower ||
+        lower === '—' ||
+        lower === '-' ||
+        lower === 'spare' ||
+        lower.includes('drive') ||
+        lower.includes('قاعدة بيانات ريسيل')
+      );
+    };
+
+    const base =
+      liveComputed?.summary ??
+      (summary && summary.month === selectedMonth && summary.year === selectedYear
+        ? summary
+        : buildLocalPreviewDashboard(selectedMonth, selectedYear, {
+            pending_phone_requests: summary?.pending_phone_requests ?? 0,
+            total_units: summary?.total_units ?? units.length,
+            available_units: summary?.available_units ?? units.filter((u) => u.status === 'متاح').length,
+            featured_units: summary?.featured_units ?? units.filter((u) => u.is_featured).length,
+            total_leads: summary?.total_leads ?? leads.length,
+          }));
+
     if (!base) {
       return { activeSummary: null, availableSalesFilterNames: [] as string[] };
     }
 
     let nextLeadsRows: LeadsPerSalesRow[] = base.leads_per_sales.map((r) => ({ ...r }));
-    let nextSqcRows: SqcReportRow[] = base.sqc_report.map((r) => ({ ...r }));
+    let nextSqcRows: SqcReportRow[] = base.sqc_report
+      .filter((r) => !isSyntheticSqcAgent(r.sales_r))
+      .map((r) => ({ ...r }));
+
+    // Leads strictly matching the selected Month & Year
+    const periodLeads = leads.filter((lead) =>
+      matchesDatePeriod(lead.created_at, selectedMonth, selectedYear)
+    );
 
     if (!isLiveSheetMode && syncLiveMother) {
-      // 1. Sync SQC Data column dynamically with real Admin Master Mother Database (1,010 units across 23 sales agents)
-      if (motherSnapshot && motherSnapshot.salesCounts.length > 0) {
+      // 1. Sync SQC Data column:
+      // - In "All Months / 2026" mode, sync with cumulative Admin Master Mother counts (1,010 units)
+      // - In a specific Month/Year (e.g. Oct 2026, Nov 2026, Dec 2026), keep that month's actual SQC rows
+      //   and augment only with real human-assigned dated CRM/Mother records (NEVER Drive folders).
+      if (isAllMonths && selectedYear === 2026 && motherSnapshot && motherSnapshot.salesCounts.length > 0) {
         const motherByKey = new Map(
           motherSnapshot.salesCounts.map((s) => [normalizeAgentKey(s.salesName), s])
         );
         const matchedKeys = new Set<string>();
 
-        nextSqcRows = nextSqcRows
-          .filter((r) => normalizeAgentKey(r.sales_r) !== 'spare')
-          .map((row) => {
-            const key = normalizeAgentKey(row.sales_r);
-            const m = motherByKey.get(key);
-            if (!m) return row;
-            matchedKeys.add(key);
-            return {
-              ...row,
-              data: m.activeUnits,
-            };
-          });
+        nextSqcRows = nextSqcRows.map((row) => {
+          const key = normalizeAgentKey(row.sales_r);
+          const m = motherByKey.get(key);
+          if (!m) return row;
+          matchedKeys.add(key);
+          return {
+            ...row,
+            data: m.activeUnits,
+          };
+        });
 
-        // Include remaining real agents from Admin Master Mother Database not in the static SQC list
         for (const m of motherSnapshot.salesCounts) {
           const key = normalizeAgentKey(m.salesName);
-          if (matchedKeys.has(key) || m.activeUnits <= 0) continue;
+          if (matchedKeys.has(key) || m.activeUnits <= 0 || isSyntheticSqcAgent(m.salesName)) {
+            continue;
+          }
           nextSqcRows.push({
             id: `mother_${key.replace(/\s+/g, '_')}`,
             sales_r: m.salesName,
@@ -282,25 +467,55 @@ export function DashboardTab({
             visits: null,
           });
         }
+      } else {
+        // Strictly count real human-assigned dated records matching selectedMonth / selectedYear
+        const periodUnitsByAgent = new Map<string, { displayName: string; count: number }>();
+        for (const row of sheetDataset.rows) {
+          if (row.sourceKind === 'DRIVE_UNIT') continue;
+          if (!matchesDatePeriod(row.lastUpdate, selectedMonth, selectedYear)) continue;
+          const rawName = (row.salesName || '').trim();
+          if (isSyntheticSqcAgent(rawName)) continue;
+          const key = normalizeAgentKey(rawName);
+          if (!key) continue;
+          const entry = periodUnitsByAgent.get(key) || { displayName: rawName, count: 0 };
+          entry.count += 1;
+          periodUnitsByAgent.set(key, entry);
+        }
+
+        const matchedKeys = new Set<string>();
+        nextSqcRows = nextSqcRows.map((row) => {
+          const key = normalizeAgentKey(row.sales_r);
+          const dated = periodUnitsByAgent.get(key);
+          if (!dated) return row;
+          matchedKeys.add(key);
+          return {
+            ...row,
+            data: Math.max(row.data ?? 0, dated.count),
+          };
+        });
+
+        for (const [key, dated] of periodUnitsByAgent.entries()) {
+          if (matchedKeys.has(key) || dated.count <= 0) continue;
+          nextSqcRows.push({
+            id: `period_${selectedYear}_${selectedMonth}_${key.replace(/\s+/g, '_')}`,
+            sales_r: dated.displayName,
+            sales_d: dated.displayName,
+            ads: 0,
+            data: dated.count,
+            clients: null,
+            visits: null,
+          });
+        }
       }
 
-      // 2. Sync live CRM leads (created/updated in selected month or live added leads) into Leads per sales & KPIs
-      if (leads.length > 0) {
+      // 2. Sync live CRM leads strictly matching selectedMonth / selectedYear
+      if (periodLeads.length > 0) {
         const liveByKey = new Map<
           string,
           { displayName: string; total: number; holding: number; interested: number; previews: number }
         >();
 
-        for (const lead of leads) {
-          const dt = new Date(lead.created_at);
-          const matchesSelectedPeriod =
-            !Number.isNaN(dt.getTime()) &&
-            dt.getMonth() + 1 === selectedMonth &&
-            dt.getFullYear() === selectedYear;
-          // In Dec 2026 (default live workspace month), include all current CRM leads; in other months, filter by month/year
-          if (!matchesSelectedPeriod && !(selectedMonth === 12 && selectedYear === 2026)) {
-            continue;
-          }
+        for (const lead of periodLeads) {
           const rawName = lead.assigned_sales_name || 'غير محدد';
           const key = normalizeAgentKey(rawName);
           const entry = liveByKey.get(key) || {
@@ -363,13 +578,31 @@ export function DashboardTab({
     const availableSalesFilterNames = Array.from(salesOptionMap.values());
 
     // 3. Apply Sales Filter dynamically across KPIs, Tables, and Charts
-    if (selectedSalesFilter !== 'ALL') {
-      const targetKey = normalizeAgentKey(selectedSalesFilter);
+    const effectiveSalesFilter =
+      selectedSalesFilter !== 'ALL' &&
+      availableSalesFilterNames.some(
+        (n) => normalizeAgentKey(n) === normalizeAgentKey(selectedSalesFilter)
+      )
+        ? selectedSalesFilter
+        : 'ALL';
+
+    if (effectiveSalesFilter !== 'ALL') {
+      const targetKey = normalizeAgentKey(effectiveSalesFilter);
       nextLeadsRows = nextLeadsRows.filter(
         (r) => normalizeAgentKey(r.sales_name) === targetKey
       );
-      nextSqcRows = nextSqcRows.filter((r) => normalizeAgentKey(r.sales_r) === targetKey);
+      nextSqcRows = nextSqcRows.filter(
+        (r) =>
+          normalizeAgentKey(r.sales_r) === targetKey ||
+          normalizeAgentKey(r.sales_d) === targetKey
+      );
     }
+
+    const filteredPeriodLeadsCount =
+      effectiveSalesFilter === 'ALL'
+        ? periodLeads.length
+        : periodLeads.filter((l) => matchesSalesAgent(l.assigned_sales_name, effectiveSalesFilter))
+            .length;
 
     const leads_totals = {
       distributor_first_transfer: nextLeadsRows.reduce((s, r) => s + r.distributor_first_transfer, 0),
@@ -390,17 +623,25 @@ export function DashboardTab({
       visits: nextSqcRows.reduce((s, r) => s + (r.visits ?? 0), 0),
     };
 
+    const useExactSheetKpis = isLiveSheetMode && effectiveSalesFilter === 'ALL';
+
     const computedSummary: DashboardSummary = {
       ...base,
-      distributor_leads: leads_totals.distributor_first_transfer,
-      mother_base_clients: leads_totals.mother_base_clients,
-      previews: leads_totals.previews_visits,
-      sqc_ads: sqc_totals.ads,
-      sqc_data: sqc_totals.data,
-      sqc_clients: sqc_totals.clients,
-      sqc_visits: sqc_totals.visits,
-      total_units: motherSnapshot?.totalCompanyUnits ?? base.total_units,
-      total_leads: leads.length || base.total_leads,
+      distributor_leads: useExactSheetKpis
+        ? base.distributor_leads
+        : leads_totals.distributor_holding_now || leads_totals.distributor_first_transfer,
+      mother_base_clients: useExactSheetKpis
+        ? base.mother_base_clients
+        : leads_totals.mother_base_clients,
+      previews: useExactSheetKpis ? base.previews : leads_totals.previews_visits,
+      sqc_ads: useExactSheetKpis ? base.sqc_ads : sqc_totals.ads,
+      sqc_data: useExactSheetKpis ? base.sqc_data : sqc_totals.data,
+      sqc_clients: useExactSheetKpis ? base.sqc_clients : sqc_totals.clients,
+      sqc_visits: useExactSheetKpis ? base.sqc_visits : sqc_totals.visits,
+      total_units: isAllMonths && selectedYear === 2026
+        ? motherSnapshot?.totalCompanyUnits ?? base.total_units
+        : sqc_totals.data,
+      total_leads: Math.max(filteredPeriodLeadsCount, leads_totals.mother_base_clients),
       leads_per_sales: nextLeadsRows,
       leads_totals,
       sqc_report: nextSqcRows,
@@ -414,14 +655,20 @@ export function DashboardTab({
     isLiveSheetMode,
     syncLiveMother,
     motherSnapshot,
+    sheetDataset.rows,
     leads,
+    units,
     selectedMonth,
     selectedYear,
+    isAllMonths,
     selectedSalesFilter,
   ]);
 
   const canEdit =
-    (activeRole === 'CEO' || activeRole === 'ADMIN') && !isLiveSheetMode && !syncLiveMother;
+    (activeRole === 'CEO' || activeRole === 'ADMIN') &&
+    !isLiveSheetMode &&
+    !syncLiveMother &&
+    !isAllMonths;
 
   const handleUploadCsvFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -445,14 +692,35 @@ export function DashboardTab({
       }));
   }, [activeSummary, leadsChartMetric]);
 
+  useEffect(() => {
+    if (
+      selectedSalesFilter !== 'ALL' &&
+      availableSalesFilterNames.length > 0 &&
+      !availableSalesFilterNames.some(
+        (n) => normalizeAgentKey(n) === normalizeAgentKey(selectedSalesFilter)
+      )
+    ) {
+      setSelectedSalesFilter('ALL');
+    }
+  }, [selectedSalesFilter, availableSalesFilterNames]);
+
   const filteredSqcRows = useMemo(() => {
     if (!activeSummary) return [];
-    const q = sqcSearch.trim().toLowerCase();
-    if (!q) return activeSummary.sqc_report;
-    return activeSummary.sqc_report.filter(
-      (r) => r.sales_r.toLowerCase().includes(q) || r.sales_d.toLowerCase().includes(q)
+    if (!sqcSearch.trim()) return activeSummary.sqc_report;
+    return activeSummary.sqc_report.filter((r) =>
+      matchesAnyField([r.sales_r, r.sales_d], sqcSearch)
     );
   }, [activeSummary, sqcSearch]);
+
+  const filteredSqcTotals = useMemo(
+    () => ({
+      ads: filteredSqcRows.reduce((s, r) => s + r.ads, 0),
+      data: filteredSqcRows.reduce((s, r) => s + (r.data ?? 0), 0),
+      clients: filteredSqcRows.reduce((s, r) => s + (r.clients ?? 0), 0),
+      visits: filteredSqcRows.reduce((s, r) => s + (r.visits ?? 0), 0),
+    }),
+    [filteredSqcRows]
+  );
 
   const sqcChartData = useMemo(() => {
     if (!activeSummary) return [];
@@ -525,6 +793,12 @@ export function DashboardTab({
       accent: 'text-slate-900 dark:text-white',
     },
     {
+      label: 'Previews',
+      sub: 'المعاينات',
+      value: activeSummary.previews,
+      accent: 'text-indigo-600 dark:text-indigo-400',
+    },
+    {
       label: 'SQC Ads',
       sub: 'إعلانات SQC',
       value: activeSummary.sqc_ads,
@@ -557,59 +831,53 @@ export function DashboardTab({
   };
 
   return (
-    <div className="space-y-7">
-      {/* Executive Header + Month / Year / Sales Filter Strip */}
-      <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#1E293B] p-5 flex flex-col xl:flex-row xl:items-center justify-between gap-4">
+    <div className="space-y-6">
+      {/* Clean Page Header & Essential Controls */}
+      <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
         <div>
-          <p className="text-xs font-bold text-[#9c7d1d] dark:text-[#D4AF37] mb-1">
-            {workbook
-              ? `${workbook.spreadsheetTitle} · Live Google Sheets`
-              : syncLiveMother && motherSnapshot
-                ? `متزامن حياً مع ${motherSnapshot.sourceName} (${motherSnapshot.totalCompanyUnits.toLocaleString('en-US')} وحدة) + CRM`
-                : 'Master Data Center — Monthly SQC Report'}
-          </p>
-          <h1 className="text-2xl font-extrabold text-slate-900 dark:text-white tracking-tight">
-            لوحة المتابعة التنفيذية وتقرير SQC الشهري
+          <h1 className="text-2xl font-bold text-slate-900 dark:text-white tracking-tight">
+            لوحة المتابعة وتقرير SQC
           </h1>
+          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+            {workbook
+              ? liveComputed?.sourceNoteAr || `${workbook.spreadsheetTitle} · متصل حياً بـ Google Sheets`
+              : 'اضغط "مزامنة Master Data Center" لقراءة الأرقام الفعلية لكل الشهور مباشرة من Google Sheets'}
+          </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
-          {/* Dynamic Live Sync Mode Toggle */}
-          {!isLiveSheetMode && (
-            <div className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800">
-              <button
-                type="button"
-                onClick={() => setSyncLiveMother(true)}
-                className={`px-2.5 py-1.5 rounded-md text-xs font-extrabold cursor-pointer transition-colors whitespace-nowrap ${
-                  syncLiveMother
-                    ? 'bg-[#D4AF37] text-[#0F172A]'
-                    : 'text-slate-600 dark:text-slate-300'
-                }`}
-              >
-                تزامن حي مع Admin Mother
-              </button>
-              <button
-                type="button"
-                onClick={() => setSyncLiveMother(false)}
-                className={`px-2.5 py-1.5 rounded-md text-xs font-extrabold cursor-pointer transition-colors whitespace-nowrap ${
-                  !syncLiveMother
-                    ? 'bg-[#D4AF37] text-[#0F172A]'
-                    : 'text-slate-600 dark:text-slate-300'
-                }`}
-              >
-                تعديل SQC يدوياً
-              </button>
-            </div>
-          )}
-
-          {/* Sales Agent Dynamic Filter */}
-          <div className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#0F172A] px-2.5 py-1.5">
-            <Filter className="w-3.5 h-3.5 text-[#D4AF37] shrink-0" />
+        <div className="flex flex-wrap items-center gap-2">
+          {/* Direct 1-Click Master Data Center Live Sync Button */}
+          <button
+            type="button"
+            disabled={signingInGoogle || syncingSheet}
+            onClick={handleQuickSyncMasterSheet}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-bold transition-colors cursor-pointer whitespace-nowrap disabled:opacity-60 ${
+              workbook
+                ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/15'
+                : 'border-emerald-600 bg-emerald-600 text-white hover:bg-emerald-700'
+            }`}
+          >
+            <RefreshCw
+              className={`w-3.5 h-3.5 ${signingInGoogle || syncingSheet ? 'animate-spin' : ''}`}
+            />
+            <span>
+              {signingInGoogle
+                ? 'جاري تسجيل الدخول...'
+                : syncingSheet
+                  ? 'جاري قراءة الشيت...'
+                  : workbook
+                    ? 'تحديث Master Data Center'
+                    : 'مزامنة Master Data Center'}
+            </span>
+          </button>
+          {/* Sales Agent Filter */}
+          <div className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] px-2.5 py-1.5">
+            <Filter className="w-3.5 h-3.5 text-slate-400 shrink-0" />
             <select
               aria-label="تصفية لوحة المتابعة حسب السيلز"
               value={selectedSalesFilter}
               onChange={(e) => setSelectedSalesFilter(e.target.value)}
-              className="bg-transparent text-xs font-extrabold text-slate-900 dark:text-white focus:outline-none"
+              className="bg-transparent text-xs font-semibold text-slate-800 dark:text-slate-100 focus:outline-none"
             >
               <option value="ALL">كل السيلز ({availableSalesFilterNames.length})</option>
               {availableSalesFilterNames.map((name) => (
@@ -620,20 +888,15 @@ export function DashboardTab({
             </select>
           </div>
 
-          {/* Month / Year Selectors matching Master Data Center */}
-          <div className="inline-flex items-center gap-2 rounded-lg border border-[#D4AF37]/40 bg-[#D4AF37]/10 px-3 py-1.5">
-            <Calendar className="w-4 h-4 text-[#9c7d1d] dark:text-[#D4AF37] shrink-0" />
-            <label
-              htmlFor="dash-month"
-              className="text-xs font-extrabold text-slate-700 dark:text-amber-100 whitespace-nowrap"
-            >
-              الشهر / Month
-            </label>
+          {/* Month / Year Selector */}
+          <div className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] px-2.5 py-1.5">
+            <Calendar className="w-3.5 h-3.5 text-slate-400 shrink-0" />
             <select
               id="dash-month"
+              aria-label="الشهر"
               value={selectedMonth}
               onChange={(e) => onChangePeriod(Number(e.target.value), selectedYear)}
-              className="bg-white dark:bg-[#0F172A] border border-slate-300 dark:border-slate-700 rounded-md px-2.5 py-1 text-xs font-extrabold font-mono-tabular text-slate-900 dark:text-white focus:outline-none focus:border-[#D4AF37]"
+              className="bg-transparent text-xs font-semibold font-mono-tabular text-slate-800 dark:text-slate-100 focus:outline-none"
             >
               {MONTHS.map((m) => (
                 <option key={m.value} value={m.value}>
@@ -641,20 +904,13 @@ export function DashboardTab({
                 </option>
               ))}
             </select>
-
-            <span className="h-4 w-px bg-[#D4AF37]/40 mx-0.5" />
-
-            <label
-              htmlFor="dash-year"
-              className="text-xs font-extrabold text-slate-700 dark:text-amber-100 whitespace-nowrap"
-            >
-              السنة / Year
-            </label>
+            <span className="text-slate-300 dark:text-slate-700" aria-hidden="true">/</span>
             <select
               id="dash-year"
+              aria-label="السنة"
               value={selectedYear}
               onChange={(e) => onChangePeriod(selectedMonth, Number(e.target.value))}
-              className="bg-white dark:bg-[#0F172A] border border-slate-300 dark:border-slate-700 rounded-md px-2.5 py-1 text-xs font-extrabold font-mono-tabular text-slate-900 dark:text-white focus:outline-none focus:border-[#D4AF37]"
+              className="bg-transparent text-xs font-semibold font-mono-tabular text-slate-800 dark:text-slate-100 focus:outline-none"
             >
               {activeSummary.available_years.map((y) => (
                 <option key={y} value={y}>
@@ -664,35 +920,67 @@ export function DashboardTab({
             </select>
           </div>
 
+          {/* Collapsible Data Sources & Sheet Settings Button */}
+          <button
+            type="button"
+            onClick={() => setShowDataSources((v) => !v)}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+              showDataSources
+                ? 'border-slate-900 bg-slate-900 text-white dark:border-[#D4AF37] dark:bg-[#D4AF37]/15 dark:text-[#E5C158]'
+                : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] text-slate-700 dark:text-slate-200 hover:border-slate-300 dark:hover:border-slate-700'
+            }`}
+          >
+            <SlidersHorizontal className="w-3.5 h-3.5" />
+            <span>مصادر البيانات</span>
+          </button>
+
           {activeSummary.pending_phone_requests > 0 && (
             <button
               type="button"
               onClick={() => onNavigateTab('phone_requests')}
-              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-[#D4AF37] text-[#0F172A] text-xs font-extrabold hover:bg-[#c5a02e] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-600/10 hover:bg-rose-600/15 text-rose-700 dark:text-rose-300 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <KeyRound className="w-3.5 h-3.5 shrink-0" />
-              <span>
-                <span className="font-mono-tabular">{activeSummary.pending_phone_requests}</span>{' '}
-                طلبات أرقام
-              </span>
+              <span className="font-mono-tabular">{activeSummary.pending_phone_requests} طلبات</span>
               <ArrowUpLeft className="w-3.5 h-3.5 shrink-0" />
             </button>
           )}
         </div>
       </div>
 
-      {/* Live Admin Master Mother Database Executive Strip (Admin & CEO) */}
-      {motherSnapshot && (activeRole === 'CEO' || activeRole === 'ADMIN') && (
-        <section className="rounded-xl border border-[#D4AF37]/35 bg-white dark:bg-[#1E293B] p-4 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2 text-xs font-extrabold text-slate-900 dark:text-white">
-              <Database className="w-4 h-4 text-[#D4AF37]" />
-              <span>
-                مؤشرات Admin Master Mother Database الحية (تتحدث تلقائياً مع تحديث الشيت أو CSV)
-              </span>
-            </div>
+      {/* Expandable Data Sources Panel (Live Sync Mode + CSV Upload + Google Sheets Connector) */}
+      {showDataSources && (
+        <section className="rounded-xl border border-slate-200/80 dark:border-slate-800/80 bg-white dark:bg-[#111827] p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-slate-100 dark:border-slate-800/80">
             <div className="flex flex-wrap items-center gap-2">
-              {onUploadMotherCsv && (
+              {!isLiveSheetMode && (
+                <div className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-[#0B1120] border border-slate-200/80 dark:border-slate-800">
+                  <button
+                    type="button"
+                    onClick={() => setSyncLiveMother(true)}
+                    className={`px-3 py-1.5 rounded-md text-xs font-semibold cursor-pointer transition-colors whitespace-nowrap ${
+                      syncLiveMother
+                        ? 'bg-white dark:bg-[#1E293B] text-slate-900 dark:text-white shadow-xs'
+                        : 'text-slate-500 dark:text-slate-400'
+                    }`}
+                  >
+                    تزامن حي مع Admin Mother
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSyncLiveMother(false)}
+                    className={`px-3 py-1.5 rounded-md text-xs font-semibold cursor-pointer transition-colors whitespace-nowrap ${
+                      !syncLiveMother
+                        ? 'bg-white dark:bg-[#1E293B] text-slate-900 dark:text-white shadow-xs'
+                        : 'text-slate-500 dark:text-slate-400'
+                    }`}
+                  >
+                    تعديل SQC يدوياً
+                  </button>
+                </div>
+              )}
+
+              {onUploadMotherCsv && (activeRole === 'CEO' || activeRole === 'ADMIN') && (
                 <>
                   <input
                     ref={csvInputRef}
@@ -705,251 +993,211 @@ export function DashboardTab({
                     type="button"
                     disabled={uploadingCsv}
                     onClick={() => csvInputRef.current?.click()}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#D4AF37] hover:bg-[#c5a02e] text-[#0F172A] text-xs font-extrabold cursor-pointer disabled:opacity-60"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:border-[#D4AF37] text-slate-700 dark:text-slate-200 text-xs font-semibold cursor-pointer disabled:opacity-60"
                   >
-                    <Upload className="w-3.5 h-3.5" />
+                    <Upload className="w-3.5 h-3.5 text-[#D4AF37]" />
                     <span>{uploadingCsv ? 'جاري التحديث...' : 'تحديث CSV (Admin Mother)'}</span>
                   </button>
                 </>
               )}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setShowDataSources(false)}
+              className="text-xs font-medium text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
+            >
+              إغلاق
+            </button>
+          </div>
+
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <FileSpreadsheet className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+              <div>
+                <h2 className="text-xs font-bold text-slate-900 dark:text-white">
+                  الربط المباشر بشيت Master Data Center (Google Sheets)
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  {workbook
+                    ? liveComputed?.sourceNoteAr
+                    : 'اربط حساب Google والصق رابط الشيت لقراءة جميع الشهور حياً.'}
+                </p>
+              </div>
+            </div>
+
+            {!googleToken ? (
               <button
                 type="button"
-                onClick={() => onNavigateTab('admin_analysis')}
-                className="text-xs font-extrabold text-[#9c7d1d] dark:text-[#D4AF37] hover:underline cursor-pointer"
+                disabled={signingInGoogle}
+                onClick={handleGoogleConnect}
+                className="inline-flex items-center justify-center gap-2 px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white hover:bg-slate-50 text-slate-800 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-60"
               >
-                فتح التحليلات الإدارية (13 جدول) ←
+                <svg className="w-3.5 h-3.5 shrink-0" viewBox="0 0 48 48" aria-hidden="true">
+                  <path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z" />
+                  <path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z" />
+                  <path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z" />
+                  <path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z" />
+                </svg>
+                <span>{signingInGoogle ? 'جاري الربط...' : 'Sign in with Google'}</span>
               </button>
+            ) : (
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <span className="text-xs font-mono-tabular text-emerald-600 dark:text-emerald-400" dir="ltr">
+                  {googleEmail}
+                </span>
+                {workbook && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => setShowTabMapper((prev) => !prev)}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer"
+                    >
+                      <span>التبويبات ({workbook.tabs.length})</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleCloseSheet}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-500 hover:text-rose-500 cursor-pointer"
+                    >
+                      <LogOut className="w-3.5 h-3.5" />
+                      <span>إغلاق الشيت</span>
+                    </button>
+                  </>
+                )}
+              </div>
+            )}
+          </div>
+
+          {googleToken && (
+            <form onSubmit={handleSyncMasterSheet} className="flex flex-col sm:flex-row gap-2">
+              <input
+                type="text"
+                dir="ltr"
+                value={sheetUrlInput}
+                onChange={(e) => setSheetUrlInput(e.target.value)}
+                placeholder="https://docs.google.com/spreadsheets/d/YOUR_MASTER_SHEET_ID/edit"
+                className="flex-1 px-3 py-2 text-xs font-mono-tabular rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0B1120] text-slate-900 dark:text-white focus:outline-none focus:border-[#D4AF37]"
+              />
+              <button
+                type="submit"
+                disabled={syncingSheet}
+                className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-[#D4AF37] hover:bg-[#c5a02e] text-[#0F172A] text-xs font-bold transition-colors cursor-pointer disabled:opacity-60 whitespace-nowrap"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${syncingSheet ? 'animate-spin' : ''}`} />
+                <span>{syncingSheet ? 'جاري المزامنة...' : workbook ? 'تحديث الشيت' : 'قراءة الشيت'}</span>
+              </button>
+            </form>
+          )}
+
+          {sheetError && (
+            <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs font-medium text-rose-600 dark:text-rose-300">
+              {sheetError}
             </div>
-          </div>
+          )}
 
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-            <button
-              type="button"
-              onClick={() => onNavigateTab('admin_analysis')}
-              className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0F172A] hover:border-[#D4AF37] p-3 text-right transition-colors cursor-pointer"
-            >
-              <div className="text-[11px] font-bold text-slate-500 dark:text-slate-400">
-                إجمالي وحدات Admin Mother
-              </div>
-              <div className="text-xl font-extrabold font-mono-tabular text-[#9c7d1d] dark:text-[#D4AF37] mt-0.5">
-                {motherSnapshot.totalCompanyUnits.toLocaleString('en-US')}
-              </div>
-              <div className="text-[10px] text-slate-500 mt-0.5">
-                {motherSnapshot.salesCounts.length} سيلز · {motherSnapshot.companyUnitsMatrix.flat.length} تبويب
-              </div>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => onNavigateTab('admin_audit')}
-              className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0F172A] hover:border-rose-500 p-3 text-right transition-colors cursor-pointer"
-            >
-              <div className="text-[11px] font-bold text-slate-500 dark:text-slate-400">
-                الدوبلكيت والأخطاء والأدوار
-              </div>
-              <div className="text-xl font-extrabold font-mono-tabular text-rose-600 dark:text-rose-400 mt-0.5">
-                {motherSnapshot.duplicatesMatrix.total} / {motherSnapshot.dataErrorsMatrix.total} /{' '}
-                {motherSnapshot.floorReviewMatrix.total}
-              </div>
-              <div className="text-[10px] text-slate-500 mt-0.5">
-                دوبلكيت · أخطاء بيانات · مراجعة أدوار
-              </div>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => onNavigateTab('admin_analysis')}
-              className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0F172A] hover:border-amber-500 p-3 text-right transition-colors cursor-pointer"
-            >
-              <div className="text-[11px] font-bold text-slate-500 dark:text-slate-400">
-                إنذارات السحب والمتابعة
-              </div>
-              <div className="text-xl font-extrabold font-mono-tabular text-amber-600 dark:text-amber-400 mt-0.5">
-                {motherSnapshot.withdrawalDetailedMatrix.grandTotal} /{' '}
-                {motherSnapshot.followUpDetailedMatrix.grandTotal}
-              </div>
-              <div className="text-[10px] text-slate-500 mt-0.5">
-                إنذار سحب · وحدة متابعة
-              </div>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => onNavigateTab('admin_analysis')}
-              className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0F172A] hover:border-sky-500 p-3 text-right transition-colors cursor-pointer"
-            >
-              <div className="text-[11px] font-bold text-slate-500 dark:text-slate-400">
-                بدون صور · بروكر · شير
-              </div>
-              <div className="text-xl font-extrabold font-mono-tabular text-sky-600 dark:text-sky-400 mt-0.5">
-                {motherSnapshot.missingPhotosMatrix.total} / {motherSnapshot.brokersMatrix.total} /{' '}
-                {motherSnapshot.sharedAndFlaggedRecords.length}
-              </div>
-              <div className="text-[10px] text-slate-500 mt-0.5">
-                وحدة بدون صور · بروكر · داتا مشتركة
-              </div>
-            </button>
-          </div>
+          {workbook && showTabMapper && (
+            <div className="pt-3 border-t border-slate-100 dark:border-slate-800 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2.5">
+              {(
+                [
+                  ['dashboardTab', 'تبويب Dashboard'],
+                  ['distributorTab', 'تبويب Distributor'],
+                  ['motherBaseTab', 'تبويب Mother Base'],
+                  ['previewsTab', 'تبويب Previews'],
+                  ['adsLogTab', 'تبويب Ads_Log'],
+                  ['sqcTab', 'تبويب SQC'],
+                ] as const
+              ).map(([key, label]) => (
+                <div key={key} className="space-y-1">
+                  <label className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                    {label}
+                  </label>
+                  <select
+                    value={tabMapping[key]}
+                    onChange={(e) =>
+                      setTabMapping((prev) => ({ ...prev, [key]: e.target.value }))
+                    }
+                    className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0B1120] text-slate-900 dark:text-white focus:outline-none focus:border-[#D4AF37]"
+                  >
+                    <option value="">تلقائي</option>
+                    {workbook.tabs.map((t) => (
+                      <option key={t.title} value={t.title}>
+                        {t.title} ({t.rows.length})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              ))}
+            </div>
+          )}
         </section>
       )}
 
-      {/* Live Google Sheets Master Data Center Connector */}
-      <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#1E293B] p-4 space-y-3">
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-lg bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center shrink-0">
-              <FileSpreadsheet className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-            </div>
-            <div>
-              <h2 className="text-sm font-extrabold text-slate-900 dark:text-white">
-                القراءة الديناميكية المباشرة من شيت Master Data Center (Google Sheets)
-              </h2>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                {workbook
-                  ? liveComputed?.sourceNoteAr
-                  : 'اربط حساب Google والصق رابط شيت Master Data Center لقراءة بيانات نوفمبر وديسمبر وكل الشهور حياً من الشيت.'}
-              </p>
-            </div>
-          </div>
-
-          {!googleToken ? (
-            <button
-              type="button"
-              disabled={signingInGoogle}
-              onClick={handleGoogleConnect}
-              className="inline-flex items-center justify-center gap-2.5 px-4 py-2 rounded-lg border border-slate-300 dark:border-slate-600 bg-white hover:bg-slate-50 text-slate-800 text-xs font-bold shadow-xs transition-colors cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-60"
-            >
-              <svg className="w-4 h-4 shrink-0" viewBox="0 0 48 48" aria-hidden="true">
-                <path
-                  fill="#EA4335"
-                  d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"
-                />
-                <path
-                  fill="#4285F4"
-                  d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"
-                />
-                <path
-                  fill="#FBBC05"
-                  d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"
-                />
-                <path
-                  fill="#34A853"
-                  d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"
-                />
-              </svg>
-              <span>{signingInGoogle ? 'جاري الربط...' : 'Sign in with Google'}</span>
-            </button>
-          ) : (
-            <div className="flex flex-wrap items-center gap-2 shrink-0">
-              <span
-                className="text-xs font-mono-tabular font-semibold text-emerald-600 dark:text-emerald-400"
-                dir="ltr"
-              >
-                {googleEmail}
-              </span>
-              {workbook && (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => setShowTabMapper((prev) => !prev)}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 hover:border-[#D4AF37] text-xs font-bold text-slate-700 dark:text-slate-200 cursor-pointer"
-                  >
-                    <SlidersHorizontal className="w-3.5 h-3.5 text-[#D4AF37]" />
-                    <span>تحديد التبويبات ({workbook.tabs.length})</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleCloseSheet}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 hover:border-rose-500 text-xs font-bold text-slate-500 hover:text-rose-500 cursor-pointer"
-                    title="إغلاق الشيت الحي"
-                  >
-                    <LogOut className="w-3.5 h-3.5" />
-                    <span>إغلاق الشيت</span>
-                  </button>
-                </>
-              )}
-            </div>
-          )}
-        </div>
-
-        {googleToken && (
-          <form onSubmit={handleSyncMasterSheet} className="flex flex-col sm:flex-row gap-2">
-            <input
-              type="text"
-              dir="ltr"
-              value={sheetUrlInput}
-              onChange={(e) => setSheetUrlInput(e.target.value)}
-              placeholder="https://docs.google.com/spreadsheets/d/YOUR_MASTER_SHEET_ID/edit"
-              className="flex-1 px-3 py-2 text-xs font-mono-tabular rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#0F172A] text-slate-900 dark:text-white focus:outline-none focus:border-[#D4AF37]"
-            />
-            <button
-              type="submit"
-              disabled={syncingSheet}
-              className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-[#D4AF37] hover:bg-[#c5a02e] text-[#0F172A] text-xs font-extrabold transition-colors cursor-pointer disabled:opacity-60 whitespace-nowrap"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${syncingSheet ? 'animate-spin' : ''}`} />
-              <span>{syncingSheet ? 'جاري المزامنة...' : workbook ? 'تحديث من الشيت' : 'قراءة Master Sheet'}</span>
-            </button>
-          </form>
-        )}
-
-        {sheetError && (
-          <div className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs font-bold text-rose-600 dark:text-rose-300">
-            {sheetError}
-          </div>
-        )}
-
-        {/* Dynamic Tab Mapping Drawer for custom Master Sheet structures */}
-        {workbook && showTabMapper && (
-          <div className="pt-3 border-t border-slate-200 dark:border-slate-800 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
-            {(
-              [
-                ['dashboardTab', 'تبويب Dashboard'],
-                ['distributorTab', 'تبويب Distributor (خام)'],
-                ['motherBaseTab', 'تبويب Mother Base (خام)'],
-                ['previewsTab', 'تبويب Previews (خام)'],
-                ['sqcTab', 'تبويب SQC (خام)'],
-              ] as const
-            ).map(([key, label]) => (
-              <div key={key} className="space-y-1">
-                <label className="text-[11px] font-bold text-slate-500 dark:text-slate-400">
-                  {label}
-                </label>
-                <select
-                  value={tabMapping[key]}
-                  onChange={(e) =>
-                    setTabMapping((prev) => ({ ...prev, [key]: e.target.value }))
-                  }
-                  className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#0F172A] text-slate-900 dark:text-white focus:outline-none focus:border-[#D4AF37]"
+      {/* Helpful Notice when selected Month/Year has zero SQC & Leads activity */}
+      {activeSummary.distributor_leads === 0 &&
+        activeSummary.mother_base_clients === 0 &&
+        activeSummary.previews === 0 &&
+        activeSummary.sqc_ads === 0 &&
+        activeSummary.sqc_data === 0 &&
+        activeSummary.sqc_clients === 0 &&
+        activeSummary.sqc_visits === 0 && (
+          <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-[#111827] px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="text-slate-600 dark:text-slate-300 font-medium">
+              {!workbook
+                ? `لجلب الأرقام الفعلية لـ ${periodLabel} مباشرة من شيت Master Data Center، اضغط على زر المزامنة.`
+                : `لا توجد بيانات مسجلة في ${periodLabel}${selectedSalesFilter !== 'ALL' ? ` للسيلز "${selectedSalesFilter}"` : ''}.`}
+            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              {!workbook && (
+                <button
+                  type="button"
+                  disabled={signingInGoogle || syncingSheet}
+                  onClick={handleQuickSyncMasterSheet}
+                  className="px-2.5 py-1 rounded-md bg-emerald-600 hover:bg-emerald-700 font-bold text-white cursor-pointer disabled:opacity-60"
                 >
-                  <option value="">— غير محدد (تلقائي) —</option>
-                  {workbook.tabs.map((t) => (
-                    <option key={t.title} value={t.title}>
-                      {t.title} ({t.rows.length} صف)
-                    </option>
-                  ))}
-                </select>
-              </div>
-            ))}
+                  {signingInGoogle || syncingSheet ? 'جاري المزامنة...' : 'مزامنة Master Data Center'}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => onChangePeriod(9, 2026)}
+                className="px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 font-bold text-slate-700 dark:text-slate-200 cursor-pointer"
+              >
+                سبتمبر 2026
+              </button>
+              <button
+                type="button"
+                onClick={() => onChangePeriod(0, 2026)}
+                className="px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 font-bold text-slate-700 dark:text-slate-200 cursor-pointer"
+              >
+                عرض إجمالي 2026
+              </button>
+              <button
+                type="button"
+                onClick={() => onChangePeriod(12, 2026)}
+                className="px-2.5 py-1 rounded-md bg-[#D4AF37] hover:bg-[#c5a02e] font-bold text-[#0F172A] cursor-pointer"
+              >
+                ديسمبر 2026
+              </button>
+            </div>
           </div>
         )}
-      </section>
 
-      {/* 6-Column Master Data Center KPI Strip */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-3">
+      {/* 7-Column Master Data Center KPI Strip */}
+      <div className="grid grid-cols-2 sm:grid-cols-4 xl:grid-cols-7 gap-3">
         {kpiCards.map((card) => (
           <div
             key={card.label}
-            className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#1E293B] px-4 py-3.5 text-center flex flex-col justify-between"
+            className="rounded-xl border border-slate-200/80 dark:border-slate-800/80 bg-white dark:bg-[#111827] px-4 py-4 flex flex-col justify-between"
           >
-            <div className="text-[11px] font-bold text-slate-600 dark:text-slate-300 leading-tight">
-              {card.label}
+            <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400 leading-tight">
+              {card.sub}
             </div>
-            <div className={`text-2xl sm:text-3xl font-extrabold font-mono-tabular mt-2 ${card.accent}`}>
+            <div className={`text-2xl font-bold font-mono-tabular mt-2 ${card.accent}`}>
               {card.value}
             </div>
-            <div className="text-[10px] font-medium text-slate-400 dark:text-slate-500 mt-1">
-              {card.sub}
+            <div className="text-[10px] text-slate-400 dark:text-slate-500 mt-1 truncate">
+              {card.label}
             </div>
           </div>
         ))}
@@ -966,7 +1214,7 @@ export function DashboardTab({
                 <span>Leads per sales / عدد الليدز لكل سيلز</span>
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                توزيع ليدز الموزع وعملاء القاعدة الأم والمعاينات لشهر {selectedMonth} / {selectedYear}
+                توزيع ليدز الموزع وعملاء القاعدة الأم والمعاينات لـ {periodLabel}
               </p>
             </div>
             <button
@@ -1020,7 +1268,7 @@ export function DashboardTab({
                   const isBlank = row.sales_name === 'Blank / unknown name';
                   return (
                     <tr
-                      key={row.id}
+                      key={`${selectedYear}-${selectedMonth}-${row.id}`}
                       className={`hover:bg-slate-50 dark:hover:bg-slate-800/40 transition-colors ${
                         isBlank ? 'bg-slate-50/70 dark:bg-slate-900/40 italic' : ''
                       }`}
@@ -1112,6 +1360,7 @@ export function DashboardTab({
           <div className="flex-1 min-h-[300px] w-full" dir="ltr">
             <ResponsiveContainer width="100%" height={320}>
               <BarChart
+                key={`leads-chart-${selectedYear}-${selectedMonth}-${selectedSalesFilter}-${leadsChartMetric}`}
                 data={leadsChartData}
                 layout="vertical"
                 margin={{ top: 6, right: 24, left: 10, bottom: 6 }}
@@ -1163,8 +1412,8 @@ export function DashboardTab({
               <span>SQC: Ads / Data / Clients / Visits per sales</span>
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              مقارنة مرئية لأداء جميع أعضاء المبيعات عبر الإعلانات، الداتا، العملاء، والمعاينات لشهر{' '}
-              {selectedMonth} / {selectedYear}
+              مقارنة مرئية لأداء جميع أعضاء المبيعات عبر الإعلانات، الداتا، العملاء، والمعاينات لـ{' '}
+              {periodLabel}
             </p>
           </div>
 
@@ -1202,6 +1451,7 @@ export function DashboardTab({
           <div className="min-w-[820px] h-[390px]">
             <ResponsiveContainer width="100%" height="100%">
               <BarChart
+                key={`sqc-chart-${selectedYear}-${selectedMonth}-${selectedSalesFilter}`}
                 data={sqcChartData}
                 margin={{ top: 24, right: 16, left: 4, bottom: 38 }}
                 barCategoryGap="16%"
@@ -1289,8 +1539,10 @@ export function DashboardTab({
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
               {isLiveSheetMode
-                ? `بيانات مقروءة مباشرة من شيت Master Data Center لشهر ${selectedMonth} / ${selectedYear}`
-                : `تفاصيل أرقام كل عضو لشهر ${selectedMonth} / ${selectedYear} — يمكن للإدارة تعديل أي صف مباشرة لإعادة حساب المؤشرات والرسوم البيانية فوراً`}
+                ? `بيانات مقروءة مباشرة من شيت Master Data Center لـ ${periodLabel}`
+                : isAllMonths
+                  ? `تجميع إجمالي أرقام كل عضو لـ ${periodLabel}`
+                  : `تفاصيل أرقام كل عضو لـ ${periodLabel} — يمكن للإدارة تعديل أي صف مباشرة لإعادة حساب المؤشرات والرسوم البيانية فوراً`}
             </p>
           </div>
 
@@ -1324,7 +1576,7 @@ export function DashboardTab({
                 const isEditing = editingRowId === row.id;
                 return (
                   <tr
-                    key={row.id}
+                    key={`${selectedYear}-${selectedMonth}-${row.id}`}
                     className="hover:bg-slate-50 dark:hover:bg-slate-800/40 transition-colors"
                   >
                     <td className="py-2.5 px-5 font-bold text-sky-600 dark:text-sky-400 whitespace-nowrap">
@@ -1452,6 +1704,25 @@ export function DashboardTab({
                   </tr>
                 );
               })}
+              {filteredSqcRows.length === 0 && (
+                <tr>
+                  <td
+                    colSpan={canEdit ? 7 : 6}
+                    className="py-8 px-4 text-center text-xs text-slate-500 dark:text-slate-400"
+                  >
+                    لا يوجد سيلز مطابق لبحثك في تقرير SQC.
+                    {sqcSearch.trim() !== '' && (
+                      <button
+                        type="button"
+                        onClick={() => setSqcSearch('')}
+                        className="mr-2 font-extrabold text-[#9c7d1d] dark:text-[#D4AF37] hover:underline cursor-pointer"
+                      >
+                        مسح البحث
+                      </button>
+                    )}
+                  </td>
+                </tr>
+              )}
             </tbody>
             <tfoot className="sticky bottom-0">
               <tr className="bg-[#D4AF37]/25 dark:bg-[#D4AF37]/20 border-t-2 border-[#D4AF37] font-extrabold text-slate-900 dark:text-white">
@@ -1459,16 +1730,16 @@ export function DashboardTab({
                   TOTAL / الإجمالي
                 </td>
                 <td className="py-3 px-4 text-center font-mono-tabular">
-                  {activeSummary.sqc_totals.ads}
+                  {filteredSqcTotals.ads}
                 </td>
                 <td className="py-3 px-4 text-center font-mono-tabular">
-                  {activeSummary.sqc_totals.data}
+                  {filteredSqcTotals.data}
                 </td>
                 <td className="py-3 px-4 text-center font-mono-tabular">
-                  {activeSummary.sqc_totals.clients}
+                  {filteredSqcTotals.clients}
                 </td>
                 <td className="py-3 px-4 text-center font-mono-tabular">
-                  {activeSummary.sqc_totals.visits}
+                  {filteredSqcTotals.visits}
                 </td>
                 {canEdit && <td />}
               </tr>

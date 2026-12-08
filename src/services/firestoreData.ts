@@ -15,6 +15,7 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import {
+  buildLocalPreviewDashboard,
   createSeedLeads,
   createSeedMonthlyDashboards,
   createSeedSalesAllocations,
@@ -1351,9 +1352,86 @@ export async function fetchMonthlyDashboardFromFirestore(
     total_leads: number;
   }
 ): Promise<DashboardSummary> {
-  const periodKey = `${year}_${month}`;
+  const paddedKey = `${year}_${String(month).padStart(2, '0')}`;
+  const unpaddedKey = `${year}_${month}`;
+
   try {
-    const snap = await getDoc(doc(db, 'monthly_dashboards', periodKey));
+    if (month === 0) {
+      if (year < 2020) {
+        const localAll = buildLocalPreviewDashboard(0, year, counts);
+        return buildSummaryFromRows(0, year, localAll.leads_per_sales, localAll.sqc_report, counts);
+      }
+
+      // Constrain by year so the query strictly satisfies firestore.rules (resource.data.year >= 2020)
+      const yearQuery = query(
+        collection(db, 'monthly_dashboards'),
+        where('year', '==', year)
+      );
+      const allSnap = await getDocs(yearQuery);
+      const matchingDocs = allSnap.docs
+        .map((d) => d.data())
+        .filter((d) => Number(d.year) === year && Number(d.month) >= 1 && Number(d.month) <= 12);
+
+      if (matchingDocs.length > 0) {
+        const leadsMap = new Map<string, LeadsPerSalesRow>();
+        const sqcMap = new Map<string, SqcReportRow>();
+        for (const docData of matchingDocs) {
+          for (const r of (docData.leads_per_sales as LeadsPerSalesRow[]) || []) {
+            const existing = leadsMap.get(r.id);
+            if (!existing) {
+              leadsMap.set(r.id, { ...r });
+            } else {
+              existing.distributor_first_transfer += r.distributor_first_transfer;
+              existing.distributor_transferred_to =
+                existing.distributor_transferred_to === null &&
+                r.distributor_transferred_to === null
+                  ? null
+                  : (existing.distributor_transferred_to ?? 0) +
+                    (r.distributor_transferred_to ?? 0);
+              existing.distributor_holding_now += r.distributor_holding_now;
+              existing.mother_base_clients += r.mother_base_clients;
+              existing.mother_base_interested += r.mother_base_interested;
+              existing.previews_visits += r.previews_visits;
+            }
+          }
+          for (const r of (docData.sqc_report as SqcReportRow[]) || []) {
+            const existing = sqcMap.get(r.id);
+            if (!existing) {
+              sqcMap.set(r.id, { ...r });
+            } else {
+              existing.ads += r.ads;
+              existing.data =
+                existing.data === null && r.data === null
+                  ? null
+                  : (existing.data ?? 0) + (r.data ?? 0);
+              existing.clients =
+                existing.clients === null && r.clients === null
+                  ? null
+                  : (existing.clients ?? 0) + (r.clients ?? 0);
+              existing.visits =
+                existing.visits === null && r.visits === null
+                  ? null
+                  : (existing.visits ?? 0) + (r.visits ?? 0);
+            }
+          }
+        }
+        return buildSummaryFromRows(
+          0,
+          year,
+          Array.from(leadsMap.values()),
+          Array.from(sqcMap.values()),
+          counts
+        );
+      }
+
+      const localAll = buildLocalPreviewDashboard(0, year, counts);
+      return buildSummaryFromRows(0, year, localAll.leads_per_sales, localAll.sqc_report, counts);
+    }
+
+    let snap = await getDoc(doc(db, 'monthly_dashboards', paddedKey));
+    if (!snap.exists() && paddedKey !== unpaddedKey) {
+      snap = await getDoc(doc(db, 'monthly_dashboards', unpaddedKey));
+    }
     if (snap.exists()) {
       const data = snap.data();
       return buildSummaryFromRows(
@@ -1366,33 +1444,24 @@ export async function fetchMonthlyDashboardFromFirestore(
     }
 
     // Fallback cleanly: use exact seed if available, otherwise return clean zeroed rows for unsaved months
-    const defaults = createSeedMonthlyDashboards();
-    const paddedKey = `${year}_${String(month).padStart(2, '0')}`;
-    const exactSeed = defaults[paddedKey] || defaults[periodKey];
-    const baseTemplate = defaults['2026_12'];
-    const fallbackLeads = exactSeed
-      ? exactSeed.leads_per_sales
-      : baseTemplate.leads_per_sales.map((r) => ({
-          ...r,
-          distributor_first_transfer: 0,
-          distributor_transferred_to: r.distributor_transferred_to === null ? null : 0,
-          distributor_holding_now: 0,
-          mother_base_clients: 0,
-          mother_base_interested: 0,
-          previews_visits: 0,
-        }));
-    const fallbackSqc = exactSeed
-      ? exactSeed.sqc_report
-      : baseTemplate.sqc_report.map((r) => ({
-          ...r,
-          ads: 0,
-          data: 0,
-          clients: 0,
-          visits: 0,
-        }));
-    return buildSummaryFromRows(month, year, fallbackLeads, fallbackSqc, counts);
+    const localMonth = buildLocalPreviewDashboard(month, year, counts);
+    return buildSummaryFromRows(
+      month,
+      year,
+      localMonth.leads_per_sales,
+      localMonth.sqc_report,
+      counts
+    );
   } catch (error) {
-    handleFirestoreError(error, OperationType.GET, `monthly_dashboards/${periodKey}`);
+    console.warn(`Monthly dashboard fallback for ${paddedKey}:`, error);
+    const localFallback = buildLocalPreviewDashboard(month, year, counts);
+    return buildSummaryFromRows(
+      month,
+      year,
+      localFallback.leads_per_sales,
+      localFallback.sqc_report,
+      counts
+    );
   }
 }
 
@@ -1408,7 +1477,7 @@ export async function updateMonthlyDashboardSqcInFirestore(
   },
   currentSummary: DashboardSummary
 ): Promise<DashboardSummary> {
-  const periodKey = `${payload.year}_${payload.month}`;
+  const periodKey = `${payload.year}_${String(payload.month).padStart(2, '0')}`;
   const updatedSqc = currentSummary.sqc_report.map((row) =>
     row.id === payload.row_id
       ? {
@@ -1456,4 +1525,44 @@ export async function updateMonthlyDashboardSqcInFirestore(
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `monthly_dashboards/${periodKey}`);
   }
+}
+
+export async function saveSyncedMonthlyDashboardsToFirestore(
+  items: Array<{
+    month: number;
+    year: number;
+    leads_per_sales: LeadsPerSalesRow[];
+    sqc_report: SqcReportRow[];
+  }>
+): Promise<number> {
+  let savedCount = 0;
+  for (const item of items) {
+    if (item.month < 1 || item.month > 12 || item.year < 2020 || item.year > 2040) continue;
+    const periodKey = `${item.year}_${String(item.month).padStart(2, '0')}`;
+    const leadsSlice = item.leads_per_sales.slice(0, 60);
+    const sqcSlice = item.sqc_report.slice(0, 60);
+    try {
+      const ref = doc(db, 'monthly_dashboards', periodKey);
+      const snap = await getDoc(ref);
+      if (snap.exists()) {
+        await updateDoc(ref, {
+          leads_per_sales: leadsSlice,
+          sqc_report: sqcSlice,
+          updated_at: serverTimestamp(),
+        });
+      } else {
+        await setDoc(ref, {
+          month: item.month,
+          year: item.year,
+          leads_per_sales: leadsSlice,
+          sqc_report: sqcSlice,
+          updated_at: serverTimestamp(),
+        });
+      }
+      savedCount += 1;
+    } catch (err) {
+      console.warn(`Could not persist monthly_dashboards/${periodKey}:`, err);
+    }
+  }
+  return savedCount;
 }

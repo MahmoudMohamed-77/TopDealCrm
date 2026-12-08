@@ -1,5 +1,6 @@
 import type { Lead, PropertyUnit, SalesRangeAllocation } from '../types';
 import { normalizeAgentKey } from './adminMotherCsvParser';
+import { deduplicateSalesNames, matchesSalesAgent } from './searchNormalize';
 
 export type AnalysisTableId =
   | 'duplicates'
@@ -220,24 +221,20 @@ export function computeAdminAnalysis(
   leads: Lead[],
   selectedSalesFilter: string
 ): AdminAnalysisReport {
-  const salesNameSet = new Set<string>();
-  for (const u of allUnits) {
-    if (u.assigned_sales_name) salesNameSet.add(u.assigned_sales_name);
-  }
-  for (const a of allocations) {
-    if (a.sales_name) salesNameSet.add(a.sales_name);
-  }
-  const availableSalesNames = Array.from(salesNameSet).sort((a, b) => a.localeCompare(b));
+  const availableSalesNames = deduplicateSalesNames([
+    ...allUnits.map((u) => u.assigned_sales_name),
+    ...allocations.map((a) => a.sales_name),
+  ]);
 
-  const filterKey = selectedSalesFilter.trim().toLowerCase();
+  const filterKey = selectedSalesFilter.trim();
   const units =
-    filterKey && filterKey !== 'all'
-      ? allUnits.filter((u) => u.assigned_sales_name.toLowerCase() === filterKey)
+    filterKey && filterKey.toUpperCase() !== 'ALL'
+      ? allUnits.filter((u) => matchesSalesAgent(u.assigned_sales_name, filterKey))
       : allUnits;
 
   const filteredAllocations =
-    filterKey && filterKey !== 'all'
-      ? allocations.filter((a) => a.sales_name.toLowerCase() === filterKey)
+    filterKey && filterKey.toUpperCase() !== 'ALL'
+      ? allocations.filter((a) => matchesSalesAgent(a.sales_name, filterKey))
       : allocations;
 
   // 1. جدول الدوبلكيت (Duplicates: SAME owner phone number with DIFFERENT sales names)
@@ -751,10 +748,10 @@ export function computeSheetAuditReport(
     }
   }
 
-  const filterKey = selectedSalesFilter.trim().toLowerCase();
+  const filterKey = selectedSalesFilter.trim();
   const visibleUnits =
-    filterKey && filterKey !== 'all'
-      ? allUnits.filter((u) => u.assigned_sales_name.toLowerCase() === filterKey)
+    filterKey && filterKey.toUpperCase() !== 'ALL'
+      ? allUnits.filter((u) => matchesSalesAgent(u.assigned_sales_name, filterKey))
       : allUnits;
 
   const tabLabelById = new Map<MasterSheetTabId, string>(
