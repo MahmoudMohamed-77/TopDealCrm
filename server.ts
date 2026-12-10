@@ -1360,11 +1360,31 @@ async function startServer() {
     }
   });
 
+  app.get('/api/drive/public-media-batch', async (req, res) => {
+    try {
+      const idsParam = String(req.query.ids || '').trim();
+      const folderIds = idsParam
+        .split(',')
+        .map((x) => x.trim())
+        .filter(Boolean)
+        .slice(0, 24);
+      const fast = req.query.fast === '1' || req.query.fast === 'true';
+      const results = await fetchPublicDriveMediaBatch(folderIds, fast);
+      res.setHeader('Cache-Control', 'public, max-age=300, stale-while-revalidate=600');
+      res.json({ results });
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'تعذر تحميل دفعة الوسائط من Google Drive.',
+      });
+    }
+  });
+
   app.post('/api/drive/public-media-batch', async (req, res) => {
     try {
       const rawIds = Array.isArray(req.body?.folderIds) ? req.body.folderIds : [];
       const folderIds = rawIds.map((x: unknown) => String(x || '')).slice(0, 24);
-      const results = await fetchPublicDriveMediaBatch(folderIds);
+      const fast = Boolean(req.body?.fast);
+      const results = await fetchPublicDriveMediaBatch(folderIds, fast);
       res.json({ results });
     } catch (err) {
       res.status(502).json({

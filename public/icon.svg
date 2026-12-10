@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#1E293B"/>
+      <stop offset="100%" stop-color="#0F172A"/>
+    </linearGradient>
+    <linearGradient id="gold" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#F1D06B"/>
+      <stop offset="55%" stop-color="#D4AF37"/>
+      <stop offset="100%" stop-color="#B8901F"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="108" fill="url(#bg)"/>
+  <rect x="28" y="28" width="456" height="456" rx="86" fill="none" stroke="url(#gold)" stroke-opacity="0.38" stroke-width="10"/>
+  <!-- Top Deal Architectural Emblem -->
+  <path d="M126 372V214L256 112L386 214V372" fill="none" stroke="url(#gold)" stroke-width="28" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M196 372V250H316V372" fill="none" stroke="url(#gold)" stroke-width="22" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M256 112V250" fill="none" stroke="url(#gold)" stroke-width="20" stroke-linecap="round"/>
+  <rect x="234" y="294" width="44" height="78" rx="10" fill="url(#gold)"/>
+</svg>

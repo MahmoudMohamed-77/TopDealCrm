@@ -197,6 +197,15 @@ export function createSeedTeamMembers(): Omit<DemoUserProfile, 'id' | 'username'
       range_end: 250,
       responder_form_url: `${DEFAULT_RESPONDER_FORM_URL}&entry.sales=saif`,
     },
+    {
+      email: 'client.viewer@topdeal.investments',
+      display_name: 'ضيف — عرض الوحدات',
+      role: 'VIEWER',
+      sales_alias: 'Viewer',
+      title_ar: 'مشاهد وحدات (عميل / ضيف)',
+      allowed_pages: ['featured', 'finished', 'half_finished'],
+      is_active: true,
+    },
   ];
 }
 

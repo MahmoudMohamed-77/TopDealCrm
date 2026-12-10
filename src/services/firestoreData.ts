@@ -93,6 +93,9 @@ function sanitizeId(raw: string): string {
 function sanitizePages(pages: PageKey[], role: UserRole): PageKey[] {
   const filtered = pages.filter((p) => {
     if (!VALID_PAGES.includes(p)) return false;
+    if (role === 'VIEWER') {
+      return p === 'featured' || p === 'finished' || p === 'half_finished';
+    }
     if ((p === 'admin_sheet' || p === 'admin_analysis' || p === 'admin_audit') && role === 'SALES')
       return false;
     return true;
@@ -161,7 +164,15 @@ export async function resolveSignedInProfile(user: User): Promise<ProfileResolut
           display_name: clampStr(data.display_name, 120, displayName),
           role,
           sales_alias: clampStr(data.sales_alias, 80, displayName),
-          title_ar: clampStr(data.title_ar, 140, role === 'CEO' ? 'المدير التنفيذي' : 'عضو فريق توب ديل'),
+          title_ar: clampStr(
+            data.title_ar,
+            140,
+            role === 'CEO'
+              ? 'المدير التنفيذي'
+              : role === 'VIEWER'
+                ? 'مشاهد وحدات (عرض فقط)'
+                : 'عضو فريق توب ديل'
+          ),
           allowed_pages: allowedPages,
           is_active: true,
           range_start: typeof data.range_start === 'number' ? data.range_start : undefined,
@@ -468,7 +479,9 @@ export async function fetchUnitsForUser(
     const unlockUnitIds = new Set<string>();
     const requestStatusByUnitId = new Map<string, 'PENDING' | 'APPROVED' | 'REJECTED'>();
 
-    if (!effectiveIsAdmin) {
+    const effectiveIsViewer = effectiveUser.role === 'VIEWER';
+
+    if (!effectiveIsAdmin && !effectiveIsViewer) {
       const unlockQ = realIsAdmin
         ? query(collection(db, 'unit_unlocks'), where('sales_email', '==', effectiveEmail), limit(200))
         : query(collection(db, 'unit_unlocks'), where('sales_email', '==', realUser.email.toLowerCase()), limit(200));
@@ -1171,7 +1184,11 @@ export async function deleteSalesFormInFirestore(formId: string): Promise<void> 
 export async function fetchTeamMembersFromFirestore(): Promise<DemoUserProfile[]> {
   try {
     const snap = await getDocs(
-      query(collection(db, 'team_members'), where('role', 'in', ['CEO', 'ADMIN', 'SALES']), limit(100))
+      query(
+        collection(db, 'team_members'),
+        where('role', 'in', ['CEO', 'ADMIN', 'SALES', 'VIEWER']),
+        limit(100)
+      )
     );
     const list: DemoUserProfile[] = snap.docs.map((d) => {
       const data = d.data();
@@ -1197,7 +1214,7 @@ export async function fetchTeamMembersFromFirestore(): Promise<DemoUserProfile[]
       };
     });
 
-    const roleOrder: Record<UserRole, number> = { CEO: 0, ADMIN: 1, SALES: 2 };
+    const roleOrder: Record<UserRole, number> = { CEO: 0, ADMIN: 1, SALES: 2, VIEWER: 3 };
     list.sort((a, b) => roleOrder[a.role] - roleOrder[b.role] || a.display_name.localeCompare(b.display_name));
     return list;
   } catch (error) {
@@ -1212,12 +1229,21 @@ export async function createTeamMemberInFirestore(
   const memberKey = emailToKey(email);
   const pages = sanitizePages(payload.allowed_pages, payload.role);
 
+  const defaultTitle =
+    payload.role === 'VIEWER'
+      ? 'مشاهد وحدات (عميل / ضيف)'
+      : payload.role === 'ADMIN'
+        ? 'مدير عمليات'
+        : payload.role === 'CEO'
+          ? 'المدير التنفيذي'
+          : 'استشاري مبيعات';
+
   const docData: Record<string, unknown> = {
     email,
     display_name: clampStr(payload.display_name, 120),
     role: payload.role,
     sales_alias: clampStr(payload.display_name, 80),
-    title_ar: clampStr(payload.title_ar || 'استشاري مبيعات', 140),
+    title_ar: clampStr(payload.title_ar || defaultTitle, 140),
     allowed_pages: pages,
     is_active: true,
     created_at: serverTimestamp(),
@@ -1238,7 +1264,7 @@ export async function createTeamMemberInFirestore(
       display_name: clampStr(payload.display_name, 120),
       role: payload.role,
       sales_alias: clampStr(payload.display_name, 80),
-      title_ar: clampStr(payload.title_ar || 'استشاري مبيعات', 140),
+      title_ar: clampStr(payload.title_ar || defaultTitle, 140),
       allowed_pages: pages,
       is_active: true,
       range_start: payload.range_start,

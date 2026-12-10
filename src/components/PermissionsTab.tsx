@@ -17,6 +17,8 @@ import { BOOTSTRAPPED_CEO_EMAIL } from '../services/firebaseClient';
 import {
   ALL_PAGE_DEFINITIONS,
   ROLE_DEFAULT_PAGES,
+  ROLE_LABELS_AR,
+  VIEWER_ALLOWED_PAGES,
   type CreateTeamUserPayload,
   type DemoUserProfile,
   type PageKey,
@@ -64,6 +66,12 @@ const ROLE_TIERS: Array<{
     subtitle: 'وصول محدد للصفحات المختارة، أرقام الملاك محمية بطلب موافقة، وأرقام عملائه الموزعين متاحة مباشرة',
     accent: 'text-sky-600 dark:text-sky-400',
   },
+  {
+    role: 'VIEWER',
+    title: '4. مشاهد وحدات فقط (Viewer / عميل)',
+    subtitle: 'للعملاء أو الضيوف لمشاهدة الوحدات والصور والأسعار فقط بالبريد الإلكتروني — بدون أرقام ملاك أو ليدز أو صفحات إدارية',
+    accent: 'text-violet-600 dark:text-violet-400',
+  },
 ];
 
 export function PermissionsTab({
@@ -110,9 +118,15 @@ export function PermissionsTab({
   const isAdminOnlyPage = (pageKey: PageKey) =>
     pageKey === 'admin_sheet' || pageKey === 'admin_analysis' || pageKey === 'admin_audit';
 
+  const isPageBlockedForRole = (pageKey: PageKey, role: UserRole) => {
+    if (role === 'VIEWER') return !VIEWER_ALLOWED_PAGES.includes(pageKey);
+    if (role === 'SALES') return isAdminOnlyPage(pageKey);
+    return false;
+  };
+
   const toggleUserPage = (u: DemoUserProfile, pageKey: PageKey) => {
     if (isPrimaryCeo(u) && pageKey === 'permissions') return;
-    if (isAdminOnlyPage(pageKey) && getEffectiveRole(u) === 'SALES') return;
+    if (isPageBlockedForRole(pageKey, getEffectiveRole(u))) return;
     const current = getEffectivePages(u);
     const exists = current.includes(pageKey);
     const next = exists ? current.filter((p) => p !== pageKey) : [...current, pageKey];
@@ -131,13 +145,10 @@ export function PermissionsTab({
     setSavingId(u.id);
     try {
       const nextRole = getEffectiveRole(u);
-      const nextPages =
-        nextRole === 'SALES'
-          ? getEffectivePages(u).filter((p) => !isAdminOnlyPage(p))
-          : getEffectivePages(u);
+      const nextPages = getEffectivePages(u).filter((p) => !isPageBlockedForRole(p, nextRole));
       await onUpdateUser(u.id, {
         role: nextRole,
-        allowed_pages: nextPages,
+        allowed_pages: nextPages.length > 0 ? nextPages : [...ROLE_DEFAULT_PAGES[nextRole]],
       });
       setDraftRoles((prev) => {
         const copy = { ...prev };
@@ -174,8 +185,10 @@ export function PermissionsTab({
         password: newPassword.trim() || undefined,
         role: newRole,
         title_ar: newTitle.trim(),
-        allowed_pages:
-          newRole === 'SALES' ? newPages.filter((p) => !isAdminOnlyPage(p)) : newPages,
+        allowed_pages: (() => {
+          const filtered = newPages.filter((p) => !isPageBlockedForRole(p, newRole));
+          return filtered.length > 0 ? filtered : [...ROLE_DEFAULT_PAGES[newRole]];
+        })(),
         responder_form_url: newResponderUrl.trim() || undefined,
       });
       setNewName('');
@@ -217,8 +230,8 @@ export function PermissionsTab({
         </button>
       </div>
 
-      {/* 3 Role Tiers Overview */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+      {/* 4 Role Tiers Overview */}
+      <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
         {ROLE_TIERS.map((tier) => {
           const count = users.filter((u) => u.role === tier.role).length;
           return (
@@ -305,7 +318,7 @@ export function PermissionsTab({
                       role="group"
                       aria-label={`اختيار دور ${user.display_name}`}
                     >
-                      {(['CEO', 'ADMIN', 'SALES'] as const).map((r) => {
+                      {(['CEO', 'ADMIN', 'SALES', 'VIEWER'] as const).map((r) => {
                         const disabled =
                           lockedForNonCeo ||
                           (primaryCeo && r !== 'CEO') ||
@@ -316,13 +329,13 @@ export function PermissionsTab({
                             type="button"
                             disabled={disabled}
                             onClick={() => applyRoleTemplate(user, r)}
-                            className={`px-3 py-1.5 rounded-md text-xs font-bold transition-colors whitespace-nowrap cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                            className={`px-2.5 py-1.5 rounded-md text-xs font-bold transition-colors whitespace-nowrap cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
                               effRole === r
                                 ? 'bg-[#D4AF37] text-[#0F172A]'
                                 : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                             }`}
                           >
-                            {r}
+                            {r === 'VIEWER' ? 'VIEWER' : r}
                           </button>
                         );
                       })}
@@ -367,13 +380,12 @@ export function PermissionsTab({
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
                     {ALL_PAGE_DEFINITIONS.map((page) => {
-                      const isAdminOnlyForSales =
-                        isAdminOnlyPage(page.key) && effRole === 'SALES';
-                      const checked = effPages.includes(page.key) && !isAdminOnlyForSales;
+                      const blockedForRole = isPageBlockedForRole(page.key, effRole);
+                      const checked = effPages.includes(page.key) && !blockedForRole;
                       const isLockedPage =
                         lockedForNonCeo ||
                         (primaryCeo && page.key === 'permissions') ||
-                        isAdminOnlyForSales;
+                        blockedForRole;
                       return (
                         <button
                           key={page.key}
@@ -381,8 +393,10 @@ export function PermissionsTab({
                           disabled={isLockedPage}
                           onClick={() => toggleUserPage(user, page.key)}
                           title={
-                            isAdminOnlyForSales
-                              ? 'صفحة التحليلات الإدارية مخصصة للأدمن والمدير التنفيذي فقط'
+                            blockedForRole
+                              ? effRole === 'VIEWER'
+                                ? 'حساب المشاهد (Viewer) مخصص لعرض الوحدات فقط'
+                                : 'صفحة التحليلات الإدارية مخصصة للأدمن والمدير التنفيذي فقط'
                               : undefined
                           }
                           className={`text-right p-3 rounded-lg border transition-colors flex items-start gap-2.5 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
@@ -405,8 +419,10 @@ export function PermissionsTab({
                               {page.label_ar}
                             </span>
                             <span className="block text-[11px] text-slate-500 dark:text-slate-400 line-clamp-1 mt-0.5">
-                              {isAdminOnlyForSales
-                                ? 'مقفول للسيلز — للأدمن والمدير التنفيذي فقط'
+                              {blockedForRole
+                                ? effRole === 'VIEWER'
+                                  ? 'مقفول للمشاهد — عرض الوحدات فقط'
+                                  : 'مقفول للسيلز — للأدمن والمدير التنفيذي فقط'
                                 : page.description_ar}
                             </span>
                           </span>
@@ -567,7 +583,7 @@ export function PermissionsTab({
                 </div>
                 <div className="space-y-1">
                   <label className="text-xs font-bold text-slate-700 dark:text-slate-300">
-                    المستوى الوظيفي (3 مستويات) *
+                    المستوى الوظيفي (4 مستويات) *
                   </label>
                   <select
                     value={newRole}
@@ -575,10 +591,12 @@ export function PermissionsTab({
                       const role = e.target.value as UserRole;
                       setNewRole(role);
                       setNewPages([...ROLE_DEFAULT_PAGES[role]]);
+                      setNewTitle(ROLE_LABELS_AR[role]);
                     }}
                     className="w-full px-3 py-2.5 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#1E293B] text-slate-900 dark:text-white focus:outline-none focus:border-[#D4AF37]"
                   >
                     <option value="SALES">Sales — فريق المبيعات</option>
+                    <option value="VIEWER">Viewer — مشاهد وحدات فقط (عميل / ضيف)</option>
                     <option value="ADMIN">Admin — مدير عمليات</option>
                     {currentUser.role === 'CEO' && <option value="CEO">CEO — مدير تنفيذي</option>}
                   </select>
@@ -596,19 +614,21 @@ export function PermissionsTab({
                 </div>
               </div>
 
-              <div className="space-y-1">
-                <label className="text-xs font-bold text-slate-700 dark:text-slate-300">
-                  رابط فورم تسجيل الداتا الخاص به (Google Form Responder Link — اختياري)
-                </label>
-                <input
-                  type="url"
-                  dir="ltr"
-                  value={newResponderUrl}
-                  onChange={(e) => setNewResponderUrl(e.target.value)}
-                  placeholder="https://docs.google.com/forms/d/e/.../viewform"
-                  className="w-full px-3 py-2.5 text-xs font-mono-tabular rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#1E293B] text-slate-900 dark:text-white focus:outline-none focus:border-[#D4AF37]"
-                />
-              </div>
+              {newRole !== 'VIEWER' && (
+                <div className="space-y-1">
+                  <label className="text-xs font-bold text-slate-700 dark:text-slate-300">
+                    رابط فورم تسجيل الداتا الخاص به (Google Form Responder Link — اختياري)
+                  </label>
+                  <input
+                    type="url"
+                    dir="ltr"
+                    value={newResponderUrl}
+                    onChange={(e) => setNewResponderUrl(e.target.value)}
+                    placeholder="https://docs.google.com/forms/d/e/.../viewform"
+                    className="w-full px-3 py-2.5 text-xs font-mono-tabular rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#1E293B] text-slate-900 dark:text-white focus:outline-none focus:border-[#D4AF37]"
+                  />
+                </div>
+              )}
 
               <div className="space-y-2">
                 <label className="text-xs font-bold text-slate-700 dark:text-slate-300">
@@ -616,16 +636,15 @@ export function PermissionsTab({
                 </label>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   {ALL_PAGE_DEFINITIONS.map((page) => {
-                    const isAdminOnlyForSales =
-                      isAdminOnlyPage(page.key) && newRole === 'SALES';
-                    const checked = newPages.includes(page.key) && !isAdminOnlyForSales;
+                    const blockedForRole = isPageBlockedForRole(page.key, newRole);
+                    const checked = newPages.includes(page.key) && !blockedForRole;
                     return (
                       <button
                         key={page.key}
                         type="button"
-                        disabled={isAdminOnlyForSales}
+                        disabled={blockedForRole}
                         onClick={() => {
-                          if (isAdminOnlyForSales) return;
+                          if (blockedForRole) return;
                           setNewPages((prev) => {
                             if (prev.includes(page.key)) {
                               const next = prev.filter((p) => p !== page.key);
@@ -651,7 +670,11 @@ export function PermissionsTab({
                         </span>
                         <span className="truncate">
                           {page.label_ar}
-                          {isAdminOnlyForSales ? ' (أدمن فقط)' : ''}
+                          {blockedForRole
+                            ? newRole === 'VIEWER'
+                              ? ' (للفريق فقط)'
+                              : ' (أدمن فقط)'
+                            : ''}
                         </span>
                       </button>
                     );

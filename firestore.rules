@@ -61,6 +61,13 @@ service cloud.firestore {
       );
     }
 
+    function isSalesOrAbove() {
+      return isVerifiedUser() && (
+        isBootstrappedCeo() ||
+        (hasMemberDoc() && myMemberData().is_active == true && myMemberData().role in ['CEO', 'ADMIN', 'SALES'])
+      );
+    }
+
     function isAdminOrCeo() {
       return isVerifiedUser() && (
         isBootstrappedCeo() ||
@@ -83,7 +90,7 @@ service cloud.firestore {
         ])
         && data.email is string && data.email.size() >= 5 && data.email.size() <= 160
         && data.display_name is string && data.display_name.size() >= 1 && data.display_name.size() <= 120
-        && data.role in ['CEO', 'ADMIN', 'SALES']
+        && data.role in ['CEO', 'ADMIN', 'SALES', 'VIEWER']
         && data.sales_alias is string && data.sales_alias.size() <= 80
         && data.title_ar is string && data.title_ar.size() <= 140
         && data.allowed_pages is list
@@ -94,6 +101,7 @@ service cloud.firestore {
           'leads', 'phone_requests', 'master_db', 'permissions'
         ])
         && (data.role in ['CEO', 'ADMIN'] || (!('admin_sheet' in data.allowed_pages) && !('admin_analysis' in data.allowed_pages) && !('admin_audit' in data.allowed_pages)))
+        && (data.role != 'VIEWER' || data.allowed_pages.hasOnly(['featured', 'finished', 'half_finished']))
         && data.is_active is bool
         && (!('range_start' in data) || (data.range_start is number && data.range_start >= 0 && data.range_start <= 100000))
         && (!('range_end' in data) || (data.range_end is number && data.range_end >= 0 && data.range_end <= 100000))
@@ -299,7 +307,7 @@ service cloud.firestore {
     match /team_members/{memberId} {
       // PII Isolation: non-admins can ONLY get their own profile document; list is Admin/CEO only
       allow get: if isVerifiedUser() && isValidId(memberId) && (memberId == myEmailKey() || isAdminOrCeo());
-      allow list: if isAdminOrCeo() && resource.data.role in ['CEO', 'ADMIN', 'SALES'];
+      allow list: if isAdminOrCeo() && resource.data.role in ['CEO', 'ADMIN', 'SALES', 'VIEWER'];
 
       allow create: if isAdminOrCeo()
         && isValidId(memberId)
@@ -332,7 +340,7 @@ service cloud.firestore {
         && isValidUnit(incoming())
         && incoming().created_at == request.time
         && incoming().updated_at == request.time
-        && isActiveTeamMember()
+        && isSalesOrAbove()
         && (isAdminOrCeo() || incoming().created_by_email == myEmail());
 
       allow update: if isValidId(unitId)
@@ -355,7 +363,7 @@ service cloud.firestore {
       match /private/{docId} {
         allow get: if isValidId(unitId)
           && docId == 'contact'
-          && isVerifiedUser()
+          && isSalesOrAbove()
           && exists(/databases/$(database)/documents/units/$(unitId))
           && (
             isAdminOrCeo() ||
@@ -368,7 +376,7 @@ service cloud.firestore {
           && docId == 'contact'
           && isValidUnitPrivateContact(incoming())
           && incoming().updated_at == request.time
-          && isActiveTeamMember()
+          && isSalesOrAbove()
           && existsAfter(/databases/$(database)/documents/units/$(unitId));
 
         allow update: if isValidId(unitId)
@@ -390,17 +398,17 @@ service cloud.firestore {
     // -------------------------------------------------------------------------
     match /phone_requests/{requestId} {
       allow get: if isValidId(requestId)
-        && isVerifiedUser()
+        && isSalesOrAbove()
         && (isAdminOrCeo() || resource.data.requested_by_email == myEmail());
 
-      allow list: if isVerifiedUser()
+      allow list: if isSalesOrAbove()
         && (isAdminOrCeo() || resource.data.requested_by_email == myEmail());
 
       allow create: if isValidId(requestId)
         && isValidPhoneRequest(incoming())
         && incoming().status == 'PENDING'
         && incoming().created_at == request.time
-        && isActiveTeamMember()
+        && isSalesOrAbove()
         && incoming().requested_by_uid == request.auth.uid
         && incoming().requested_by_email == myEmail()
         && incoming().requested_by_email_key == myEmailKey()
@@ -432,10 +440,10 @@ service cloud.firestore {
     // -------------------------------------------------------------------------
     match /unit_unlocks/{unlockId} {
       allow get: if isValidId(unlockId)
-        && isVerifiedUser()
+        && isSalesOrAbove()
         && (isAdminOrCeo() || resource.data.sales_email == myEmail());
 
-      allow list: if isVerifiedUser()
+      allow list: if isSalesOrAbove()
         && (isAdminOrCeo() || resource.data.sales_email == myEmail());
 
       allow create: if isValidId(unlockId)
@@ -455,17 +463,17 @@ service cloud.firestore {
     // -------------------------------------------------------------------------
     match /leads/{leadId} {
       allow get: if isValidId(leadId)
-        && isVerifiedUser()
+        && isSalesOrAbove()
         && (isAdminOrCeo() || resource.data.assigned_sales_email == myEmail());
 
-      allow list: if isVerifiedUser()
+      allow list: if isSalesOrAbove()
         && (isAdminOrCeo() || resource.data.assigned_sales_email == myEmail());
 
       allow create: if isValidId(leadId)
         && isValidLead(incoming())
         && incoming().created_at == request.time
         && incoming().updated_at == request.time
-        && isActiveTeamMember()
+        && isSalesOrAbove()
         && (isAdminOrCeo() || incoming().assigned_sales_email == myEmail());
 
       allow update: if isValidId(leadId)
@@ -473,7 +481,7 @@ service cloud.firestore {
         && incoming().created_at == existing().created_at
         && incoming().ref_code == existing().ref_code
         && incoming().updated_at == request.time
-        && isVerifiedUser()
+        && isSalesOrAbove()
         && (
           (isAdminOrCeo() && incoming().diff(existing()).affectedKeys().hasOnly([
             'client_name', 'client_phone', 'interest_district', 'budget_egp',
@@ -491,8 +499,8 @@ service cloud.firestore {
     // 6. Sales Code Range Allocations (/sales_allocations/{allocId})
     // -------------------------------------------------------------------------
     match /sales_allocations/{allocId} {
-      allow get: if isValidId(allocId) && isActiveTeamMember();
-      allow list: if isActiveTeamMember() && resource.data.is_active_range == true;
+      allow get: if isValidId(allocId) && isSalesOrAbove();
+      allow list: if isSalesOrAbove() && resource.data.is_active_range == true;
 
       allow create: if isValidId(allocId)
         && isValidSalesAllocation(incoming())
@@ -516,10 +524,10 @@ service cloud.firestore {
     // -------------------------------------------------------------------------
     match /sales_forms/{formId} {
       allow get: if isValidId(formId)
-        && isActiveTeamMember()
+        && isSalesOrAbove()
         && (isAdminOrCeo() || resource.data.assigned_user_email == 'ALL' || resource.data.assigned_user_email == myEmail());
 
-      allow list: if isActiveTeamMember()
+      allow list: if isSalesOrAbove()
         && (isAdminOrCeo() || resource.data.assigned_user_email == 'ALL' || resource.data.assigned_user_email == myEmail());
 
       allow create: if isValidId(formId)

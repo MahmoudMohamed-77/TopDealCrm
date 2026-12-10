@@ -1,4 +1,13 @@
-export type UserRole = 'CEO' | 'ADMIN' | 'SALES';
+export type UserRole = 'CEO' | 'ADMIN' | 'SALES' | 'VIEWER';
+
+export const VIEWER_ALLOWED_PAGES: PageKey[] = ['featured', 'finished', 'half_finished'];
+
+export const ROLE_LABELS_AR: Record<UserRole, string> = {
+  CEO: 'مدير تنفيذي',
+  ADMIN: 'أدمن',
+  SALES: 'مبيعات',
+  VIEWER: 'مشاهد وحدات',
+};
 
 export type PageKey =
   | 'dashboard'
@@ -105,6 +114,7 @@ export const ROLE_DEFAULT_PAGES: Record<UserRole, PageKey[]> = {
     'permissions',
   ],
   SALES: ['featured', 'finished', 'half_finished', 'leads', 'phone_requests', 'master_db'],
+  VIEWER: ['featured', 'finished', 'half_finished'],
 };
 
 export interface DemoUserProfile {

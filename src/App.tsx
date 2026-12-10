@@ -35,9 +35,11 @@ import { BuyerRequestModal, SellerUnitModal } from './components/IntakeModals';
 import { LeadsTab } from './components/LeadsTab';
 import { LoginScreen } from './components/LoginScreen';
 import { MasterDatabaseTab } from './components/MasterDatabaseTab';
+import { OfflineIndicator } from './components/OfflineIndicator';
 import { PermissionsTab } from './components/PermissionsTab';
 import { PhoneRequestsTab } from './components/PhoneRequestsTab';
 import { PropertyCatalogTab, type DriveSyncMeta } from './components/PropertyCatalogTab';
+import { PWAInstallButton } from './components/PWAInstallButton';
 import { AddSalesFormModal, RegisterDataLauncherModal } from './components/SalesFormsModal';
 import { TopDealLogo } from './components/TopDealLogo';
 import { UnitModal } from './components/UnitModal';
@@ -108,19 +110,21 @@ import {
   scanTopDealDriveCatalog,
 } from './services/googleDrivePhotos';
 import { readMasterMotherDatabaseSheet } from './services/masterMotherImporter';
-import type {
-  BuyerRequestPayload,
-  CreateSalesFormPayload,
-  CreateTeamUserPayload,
-  DashboardSummary,
-  DemoUserProfile,
-  LeadStatus,
-  MasterDatabasePayload,
-  PageKey,
-  SalesFormItem,
-  SellerUnitPayload,
-  UnitStatus,
-  UserRole,
+import {
+  ROLE_LABELS_AR,
+  VIEWER_ALLOWED_PAGES,
+  type BuyerRequestPayload,
+  type CreateSalesFormPayload,
+  type CreateTeamUserPayload,
+  type DashboardSummary,
+  type DemoUserProfile,
+  type LeadStatus,
+  type MasterDatabasePayload,
+  type PageKey,
+  type SalesFormItem,
+  type SellerUnitPayload,
+  type UnitStatus,
+  type UserRole,
 } from './types';
 import { computeSheetAuditReport } from './utils/adminAnalysisEngine';
 import {
@@ -495,16 +499,21 @@ export default function App() {
     realUser && effectiveUser && realUser.role === 'CEO' && effectiveUser.id !== realUser.id
   );
 
-  // Keep activeTab strictly within effectiveUser.allowed_pages (and block admin-only tabs for SALES)
+  // Keep activeTab strictly within effectiveUser.allowed_pages (and enforce role boundaries for SALES & VIEWER)
   useEffect(() => {
     if (!effectiveUser) return;
     const isAdminOnlyTab = (p: PageKey) =>
       p === 'admin_sheet' || p === 'admin_analysis' || p === 'admin_audit';
     const isExec = effectiveUser.role === 'CEO' || effectiveUser.role === 'ADMIN';
-    const isAdminOnlyBlocked = isAdminOnlyTab(activeTab) && !isExec;
-    if (isAdminOnlyBlocked || !effectiveUser.allowed_pages.includes(activeTab)) {
+    const isViewer = effectiveUser.role === 'VIEWER';
+    const isTabPermittedForRole = (p: PageKey) => {
+      if (isViewer) return VIEWER_ALLOWED_PAGES.includes(p);
+      if (!isExec && isAdminOnlyTab(p)) return false;
+      return true;
+    };
+    if (!isTabPermittedForRole(activeTab) || !effectiveUser.allowed_pages.includes(activeTab)) {
       const firstAllowed =
-        effectiveUser.allowed_pages.find((p) => !isAdminOnlyTab(p) || isExec) || 'featured';
+        effectiveUser.allowed_pages.find((p) => isTabPermittedForRole(p)) || 'featured';
       setActiveTab(firstAllowed);
     }
   }, [effectiveUser, activeTab]);
@@ -516,6 +525,7 @@ export default function App() {
       try {
         const pages = effectiveUser.allowed_pages;
         const isExec = effectiveUser.role === 'CEO' || effectiveUser.role === 'ADMIN';
+        const isViewer = effectiveUser.role === 'VIEWER';
         const canAdminTools =
           isExec &&
           (pages.includes('admin_sheet') ||
@@ -527,19 +537,23 @@ export default function App() {
           pages.includes('featured') ||
           pages.includes('finished') ||
           pages.includes('half_finished');
-        const canLeads = canAdminTools || pages.includes('leads') || pages.includes('dashboard');
-        const canPhone = pages.includes('phone_requests') || pages.includes('dashboard');
+        const canLeads =
+          !isViewer && (canAdminTools || pages.includes('leads') || pages.includes('dashboard'));
+        const canPhone =
+          !isViewer && (pages.includes('phone_requests') || pages.includes('dashboard'));
         const canMaster =
-          canAdminTools ||
-          pages.includes('master_db') ||
-          pages.includes('featured') ||
-          pages.includes('finished') ||
-          pages.includes('half_finished');
-        const canDash = pages.includes('dashboard');
+          !isViewer &&
+          (canAdminTools ||
+            pages.includes('master_db') ||
+            pages.includes('featured') ||
+            pages.includes('finished') ||
+            pages.includes('half_finished'));
+        const canDash = !isViewer && pages.includes('dashboard');
         const canUsers =
-          realUser.role === 'CEO' ||
-          realUser.role === 'ADMIN' ||
-          pages.includes('permissions');
+          !isViewer &&
+          (realUser.role === 'CEO' ||
+            realUser.role === 'ADMIN' ||
+            pages.includes('permissions'));
 
         const [metaRes, unitsRes, leadsRes, phoneRes, masterRes, usersRes, formsRes] =
           await Promise.all([
@@ -557,7 +571,7 @@ export default function App() {
               : Promise.resolve({ results: [], pending_count: 0 }),
             canMaster ? fetchMasterDatabaseFromFirestore(effectiveUser) : Promise.resolve(null),
             canUsers ? fetchTeamMembersFromFirestore() : Promise.resolve(null),
-            fetchSalesFormsForUser(effectiveUser, realUser),
+            isViewer ? Promise.resolve([]) : fetchSalesFormsForUser(effectiveUser, realUser),
           ]);
 
         setAppMeta(metaRes);
@@ -671,9 +685,11 @@ export default function App() {
     const source = driveSyncedUnits && driveSyncedUnits.length > 0 ? driveSyncedUnits : units;
     const nonBackFacing = source.filter((u) => !isBackFacingUnit(u));
     const isExec = effectiveUser?.role === 'CEO' || effectiveUser?.role === 'ADMIN';
+    const isViewer = effectiveUser?.role === 'VIEWER';
     if (isExec) return nonBackFacing;
     return nonBackFacing.map((u) => ({
       ...u,
+      owner_name: isViewer ? null : u.owner_name,
       owner_phone: null,
       private_admin_notes: null,
       phone_unlocked: false,
@@ -817,14 +833,20 @@ export default function App() {
       },
     ];
 
-    return all.filter(
-      (item) =>
-        allowed.has(item.id) &&
-        ((item.id !== 'admin_sheet' &&
-          item.id !== 'admin_analysis' &&
-          item.id !== 'admin_audit') ||
-          isExec)
-    );
+    const isViewer = effectiveUser.role === 'VIEWER';
+    return all.filter((item) => {
+      if (!allowed.has(item.id)) return false;
+      if (isViewer) return VIEWER_ALLOWED_PAGES.includes(item.id);
+      if (
+        (item.id === 'admin_sheet' ||
+          item.id === 'admin_analysis' ||
+          item.id === 'admin_audit') &&
+        !isExec
+      ) {
+        return false;
+      }
+      return true;
+    });
   }, [
     effectiveUser,
     driveSyncedUnits?.length,
@@ -1038,7 +1060,7 @@ export default function App() {
 
   // Data action handlers (Firestore)
   const handleRequestUnitPhone = async (unitCode: string, reason: string) => {
-    if (!effectiveUser || !firebaseUser) return;
+    if (!effectiveUser || !firebaseUser || effectiveUser.role === 'VIEWER') return;
     const unit = catalogUnits.find((u) => u.code === unitCode);
     if (!unit) {
       pushToast('تعذر العثور على الوحدة المطلوبة', 'error');
@@ -1503,24 +1525,27 @@ export default function App() {
   // Show Login Screen only when explicitly requested or when a signed-in user is unauthorized
   if (showLoginScreen || Boolean(unauthorizedAccount) || !realUser || !effectiveUser) {
     return (
-      <LoginScreen
-        darkMode={darkMode}
-        onToggleDark={() => setDarkMode((prev) => !prev)}
-        onEmailSignIn={handleEmailSignIn}
-        onEmailRegister={handleEmailRegister}
-        onPasswordReset={handlePasswordReset}
-        onGoogleSignIn={handleGoogleSignIn}
-        unauthorizedAccount={unauthorizedAccount}
-        onSignOutUnauthorized={handleLogout}
-        onEnterPreview={
-          !unauthorizedAccount
-            ? () => {
-                loadLocalPreviewWorkspace();
-                setShowLoginScreen(false);
-              }
-            : undefined
-        }
-      />
+      <>
+        <OfflineIndicator />
+        <LoginScreen
+          darkMode={darkMode}
+          onToggleDark={() => setDarkMode((prev) => !prev)}
+          onEmailSignIn={handleEmailSignIn}
+          onEmailRegister={handleEmailRegister}
+          onPasswordReset={handlePasswordReset}
+          onGoogleSignIn={handleGoogleSignIn}
+          unauthorizedAccount={unauthorizedAccount}
+          onSignOutUnauthorized={handleLogout}
+          onEnterPreview={
+            !unauthorizedAccount
+              ? () => {
+                  loadLocalPreviewWorkspace();
+                  setShowLoginScreen(false);
+                }
+              : undefined
+          }
+        />
+      </>
     );
   }
 
@@ -1607,13 +1632,15 @@ export default function App() {
       </nav>
 
       {/* Clean Account & Utility Footer */}
-      <div className="p-3.5 border-t border-slate-200/80 dark:border-slate-800/80 space-y-3">
+      <div className="p-3.5 border-t border-slate-200/80 dark:border-slate-800/80 space-y-2.5">
+        <PWAInstallButton fullWidth />
+
         <div className="px-1.5">
           <div className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate">
             {effectiveUser.display_name}
           </div>
           <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
-            {effectiveUser.role} · {effectiveUser.allowed_pages.length} صفحات
+            {ROLE_LABELS_AR[effectiveUser.role]} · {effectiveUser.allowed_pages.length} صفحات
           </div>
         </div>
 
@@ -1652,8 +1679,31 @@ export default function App() {
     </div>
   );
 
+  // Pick up to 4 priority tabs for the native-feel mobile bottom navigation bar
+  const mobileBottomNavItems = (() => {
+    const preferredOrder: PageKey[] =
+      effectiveUser.role === 'VIEWER'
+        ? ['featured', 'finished', 'half_finished']
+        : effectiveUser.role === 'SALES'
+          ? ['featured', 'finished', 'leads', 'phone_requests']
+          : ['dashboard', 'featured', 'finished', 'permissions'];
+    const selected: typeof navItems = [];
+    for (const key of preferredOrder) {
+      const found = navItems.find((i) => i.id === key);
+      if (found && selected.length < 4) selected.push(found);
+    }
+    for (const item of navItems) {
+      if (selected.length >= 4) break;
+      if (!selected.some((s) => s.id === item.id)) selected.push(item);
+    }
+    return selected;
+  })();
+
+  const hasMoreMobileTabs = navItems.length > mobileBottomNavItems.length;
+
   return (
     <div className="min-h-screen flex bg-[#F8FAFC] dark:bg-[#0B1120] text-slate-900 dark:text-slate-100">
+      <OfflineIndicator />
       <aside className="hidden lg:block w-60 shrink-0 border-l border-slate-200/80 dark:border-slate-800/80 bg-white dark:bg-[#111827] sticky top-0 h-screen">
         {renderSidebarContent()}
       </aside>
@@ -1701,7 +1751,7 @@ export default function App() {
             </div>
 
             {/* Quiet Actions */}
-            <div className="flex items-center gap-2.5 shrink-0">
+            <div className="flex items-center gap-2 shrink-0">
               {realUser.role === 'CEO' && teamUsers.length > 0 && (
                 <div className="hidden md:flex items-center gap-1.5">
                   <Eye className="w-3.5 h-3.5 text-slate-400 shrink-0" />
@@ -1714,7 +1764,7 @@ export default function App() {
                       const target = teamUsers.find((u) => u.id === e.target.value);
                       if (target) {
                         pushToast(
-                          `معاينة الصفحات المصرحة لـ: ${target.display_name} (${target.role})`,
+                          `معاينة الصفحات المصرحة لـ: ${target.display_name} (${ROLE_LABELS_AR[target.role]})`,
                           'info'
                         );
                       }
@@ -1725,12 +1775,14 @@ export default function App() {
                       .filter((u) => u.is_active)
                       .map((u) => (
                         <option key={u.id} value={u.id}>
-                          {u.display_name} ({u.role})
+                          {u.display_name} ({ROLE_LABELS_AR[u.role]})
                         </option>
                       ))}
                   </select>
                 </div>
               )}
+
+              <PWAInstallButton compact />
 
               {(effectiveUser.role === 'CEO' || effectiveUser.role === 'ADMIN') &&
                 effectiveUser.allowed_pages.includes('phone_requests') && (
@@ -1749,14 +1801,16 @@ export default function App() {
                   </button>
                 )}
 
-              <button
-                type="button"
-                onClick={() => setRegisterLauncherOpen(true)}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#D4AF37] hover:bg-[#c5a02e] text-[#0F172A] text-xs font-bold transition-colors cursor-pointer whitespace-nowrap"
-              >
-                <FilePlus2 className="w-3.5 h-3.5" />
-                <span>تسجيل جديد</span>
-              </button>
+              {effectiveUser.role !== 'VIEWER' && (
+                <button
+                  type="button"
+                  onClick={() => setRegisterLauncherOpen(true)}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#D4AF37] hover:bg-[#c5a02e] text-[#0F172A] text-xs font-bold transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <FilePlus2 className="w-3.5 h-3.5" />
+                  <span>تسجيل جديد</span>
+                </button>
+              )}
             </div>
           </div>
         </header>
@@ -1817,7 +1871,7 @@ export default function App() {
           </div>
         )}
 
-        <main className="flex-1 max-w-[1360px] w-full mx-auto px-4 sm:px-6 lg:px-8 py-6">
+        <main className="flex-1 max-w-[1360px] w-full mx-auto px-4 sm:px-6 lg:px-8 py-5 pb-24 lg:pb-8">
           {activeTab === 'dashboard' && effectiveUser.allowed_pages.includes('dashboard') && (
             <DashboardTab
               summary={dashboard}
@@ -2037,16 +2091,66 @@ export default function App() {
           )}
         </main>
 
-        <footer className="border-t border-slate-200 dark:border-slate-800 py-4 px-4 sm:px-6 lg:px-8">
+        <footer className="hidden lg:block border-t border-slate-200 dark:border-slate-800 py-4 px-4 sm:px-6 lg:px-8">
           <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
             <div className="flex items-center gap-2">
               <Building2 className="w-3.5 h-3.5 text-[#D4AF37]" />
               <span>توب ديل للاستثمار العقاري — مدينة الشروق</span>
             </div>
-            <span>Top Deal Hub Executive Portal</span>
+            <span>Top Deal Hub · Web & Mobile App</span>
           </div>
         </footer>
       </div>
+
+      {/* Native-Feel Mobile Bottom Navigation Bar */}
+      <nav
+        aria-label="شريط التنقل السريع للموبايل"
+        className="lg:hidden fixed bottom-0 inset-x-0 z-40 border-t border-slate-200/90 dark:border-slate-800/90 bg-white/95 dark:bg-[#0F172A]/95 backdrop-blur-md pb-[env(safe-area-inset-bottom)]"
+      >
+        <div className="flex items-stretch justify-around px-1 h-16">
+          {mobileBottomNavItems.map((item) => {
+            const Icon = item.icon;
+            const isActive = activeTab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setActiveTab(item.id)}
+                className={`relative flex-1 flex flex-col items-center justify-center gap-1 min-w-0 px-1 transition-colors cursor-pointer ${
+                  isActive
+                    ? 'text-[#9c7d1d] dark:text-[#D4AF37]'
+                    : 'text-slate-500 dark:text-slate-400'
+                }`}
+              >
+                {isActive && (
+                  <span className="absolute top-0 inset-x-3 h-0.5 rounded-full bg-[#D4AF37]" />
+                )}
+                <span className="relative">
+                  <Icon className="w-5 h-5" />
+                  {item.id === 'phone_requests' && (item.badge ?? 0) > 0 && (
+                    <span className="absolute -top-1 -left-2 min-w-4 h-4 px-1 rounded-full bg-rose-600 text-white text-[9px] font-bold font-mono-tabular flex items-center justify-center">
+                      {item.badge}
+                    </span>
+                  )}
+                </span>
+                <span className="text-[10px] font-bold truncate max-w-full leading-none">
+                  {item.label}
+                </span>
+              </button>
+            );
+          })}
+          {hasMoreMobileTabs && (
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen(true)}
+              className="flex-1 flex flex-col items-center justify-center gap-1 min-w-0 px-1 text-slate-500 dark:text-slate-400 cursor-pointer"
+            >
+              <Menu className="w-5 h-5" />
+              <span className="text-[10px] font-bold leading-none">المزيد</span>
+            </button>
+          )}
+        </div>
+      </nav>
 
       <UnitModal
         unit={selectedUnit}
@@ -2099,7 +2203,7 @@ export default function App() {
         onSubmit={handleCreateSalesForm}
       />
 
-      <div className="fixed bottom-5 left-5 z-50 space-y-2 max-w-sm w-[calc(100vw-2.5rem)] pointer-events-none">
+      <div className="fixed bottom-20 lg:bottom-5 left-5 z-50 space-y-2 max-w-sm w-[calc(100vw-2.5rem)] pointer-events-none">
         {toasts.map((toast) => (
           <div
             key={toast.id}

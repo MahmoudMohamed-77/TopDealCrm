@@ -11,6 +11,7 @@ import {
   ShieldCheck,
   Sun,
 } from 'lucide-react';
+import { PWAInstallButton } from './PWAInstallButton';
 import { TopDealLogo } from './TopDealLogo';
 
 interface LoginScreenProps {
@@ -119,16 +120,19 @@ export function LoginScreen({
   return (
     <div className="min-h-screen bg-slate-50 dark:bg-[#0F172A] text-slate-900 dark:text-slate-100 flex flex-col">
       {/* Minimal Header */}
-      <header className="px-6 py-4 flex items-center justify-between max-w-5xl w-full mx-auto">
+      <header className="px-6 py-4 flex items-center justify-between max-w-5xl w-full mx-auto gap-3">
         <TopDealLogo />
-        <button
-          type="button"
-          onClick={onToggleDark}
-          aria-label={darkMode ? 'التبديل للوضع النهاري' : 'التبديل للوضع الليلي'}
-          className="p-2.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#1E293B] text-slate-700 dark:text-[#D4AF37] hover:border-[#D4AF37] transition-colors cursor-pointer"
-        >
-          {darkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
-        </button>
+        <div className="flex items-center gap-2">
+          <PWAInstallButton />
+          <button
+            type="button"
+            onClick={onToggleDark}
+            aria-label={darkMode ? 'التبديل للوضع النهاري' : 'التبديل للوضع الليلي'}
+            className="p-2.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#1E293B] text-slate-700 dark:text-[#D4AF37] hover:border-[#D4AF37] transition-colors cursor-pointer"
+          >
+            {darkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+          </button>
+        </div>
       </header>
 
       {/* Main Centered Login Card */}

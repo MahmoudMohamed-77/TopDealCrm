@@ -27,6 +27,7 @@ import {
   extractDriveFolderId,
   fetchMediaInDriveFolder,
   fetchPublicDriveMediaBatchFromServer,
+  getCachedFolderMedia,
   type FolderMediaPayload,
 } from '../services/googleDrivePhotos';
 import { EL_SHOROUK_DISTRICTS, type PropertyUnit, type UserRole } from '../types';
@@ -181,12 +182,28 @@ export function PropertyCatalogTab({
     return filteredUnits.slice(start, start + PAGE_SIZE);
   }, [filteredUnits, safePage]);
 
-  // Batch-load REAL Google Drive photos & videos for the currently visible 24 cards
+  // Progressively load REAL Google Drive photos & videos in fast 6-card chunks + preload next page
   useEffect(() => {
-    const missingFolderIds = pagedUnits
+    const visibleFolderIds = pagedUnits
       .map((u) => u.drive_folder_id || extractDriveFolderId(u.drive_folder_url))
-      .filter((fid): fid is string => Boolean(fid))
-      .filter((fid) => !mediaByFolderId[fid]);
+      .filter((fid): fid is string => Boolean(fid));
+
+    // Hydrate any folder already cached in memory/sessionStorage immediately (0ms, no spinner!)
+    const cachedHits: Record<string, FolderMediaPayload> = {};
+    const missingFolderIds: string[] = [];
+    for (const fid of visibleFolderIds) {
+      if (mediaByFolderId[fid]) continue;
+      const hit = getCachedFolderMedia(fid);
+      if (hit) {
+        cachedHits[fid] = hit;
+      } else {
+        missingFolderIds.push(fid);
+      }
+    }
+
+    if (Object.keys(cachedHits).length > 0) {
+      setMediaByFolderId((prev) => ({ ...prev, ...cachedHits }));
+    }
 
     const uniqueMissing = Array.from(new Set(missingFolderIds));
     if (uniqueMissing.length === 0) return;
@@ -200,53 +217,92 @@ export function PropertyCatalogTab({
 
     const token = getCachedGoogleAccessToken();
 
-    const loadBatch = async () => {
+    // Split into 6-card micro-batches so the first row of cards renders immediately (~0.5s) instead of waiting for all 24
+    const chunks: string[][] = [];
+    for (let i = 0; i < uniqueMissing.length; i += 6) {
+      chunks.push(uniqueMissing.slice(i, i + 6));
+    }
+
+    const loadChunk = async (chunk: string[]) => {
       try {
         if (token) {
-          // Authenticated Drive API v3 (supports private folders too)
-          const batchEntries: Record<string, FolderMediaPayload> = {};
-          for (let i = 0; i < uniqueMissing.length; i += 6) {
-            if (!active) break;
-            const chunk = uniqueMissing.slice(i, i + 6);
-            const settled = await Promise.all(
-              chunk.map(async (fid) => {
-                const payload = await fetchMediaInDriveFolder(fid, token);
-                return [fid, payload] as const;
-              })
-            );
-            for (const [fid, payload] of settled) {
-              batchEntries[fid] = payload;
-            }
-            if (active) {
-              setMediaByFolderId((prev) => ({ ...prev, ...batchEntries }));
-            }
+          const settled = await Promise.all(
+            chunk.map(async (fid) => {
+              const payload = await fetchMediaInDriveFolder(fid, token);
+              return [fid, payload] as const;
+            })
+          );
+          if (active) {
+            const batchEntries: Record<string, FolderMediaPayload> = {};
+            for (const [fid, payload] of settled) batchEntries[fid] = payload;
+            setMediaByFolderId((prev) => ({ ...prev, ...batchEntries }));
           }
         } else {
-          // Fast server-side batch proxy for public Google Drive folder (1 single HTTP request for all 24 cards!)
-          const res = await fetchPublicDriveMediaBatchFromServer(uniqueMissing);
+          const res = await fetchPublicDriveMediaBatchFromServer(chunk, { fast: true });
           if (active) {
             setMediaByFolderId((prev) => ({ ...prev, ...res }));
           }
         }
       } catch {
-        // Ignore transient network errors
+        // Ignore transient chunk error so remaining chunks still complete
       } finally {
         if (active) {
           setLoadingFolderIds((prev) => {
             const next = { ...prev };
-            for (const fid of uniqueMissing) delete next[fid];
+            for (const fid of chunk) delete next[fid];
             return next;
           });
         }
       }
     };
 
-    loadBatch();
+    const loadProgressively = async () => {
+      // Fire first 2 chunks (top 12 cards) right away, then the remaining chunks in parallel
+      const firstWave = chunks.slice(0, 2);
+      const secondWave = chunks.slice(2);
+      await Promise.all(firstWave.map(loadChunk));
+      if (active && secondWave.length > 0) {
+        await Promise.all(secondWave.map(loadChunk));
+      }
+    };
+
+    loadProgressively();
 
     return () => {
       active = false;
     };
   }, [pagedUnits, driveSyncMeta?.syncedAt, mediaByFolderId]);
+
+  // Quietly pre-warm the NEXT page's first 12 cards in the background so clicking "Next Page" feels instant
+  useEffect(() => {
+    if (safePage >= totalPages) return;
+    const token = getCachedGoogleAccessToken();
+    if (token) return; // Avoid background OAuth quota bursts
+
+    const nextStart = safePage * PAGE_SIZE;
+    const nextUnits = filteredUnits.slice(nextStart, nextStart + 12);
+    const nextMissing = Array.from(
+      new Set(
+        nextUnits
+          .map((u) => u.drive_folder_id || extractDriveFolderId(u.drive_folder_url))
+          .filter((fid): fid is string => Boolean(fid))
+          .filter((fid) => !mediaByFolderId[fid] && !getCachedFolderMedia(fid))
+      )
+    );
+    if (nextMissing.length === 0) return;
+
+    const timer = setTimeout(() => {
+      const first6 = nextMissing.slice(0, 6);
+      const next6 = nextMissing.slice(6, 12);
+      void fetchPublicDriveMediaBatchFromServer(first6, { fast: true }).then(() => {
+        if (next6.length > 0) {
+          void fetchPublicDriveMediaBatchFromServer(next6, { fast: true });
+        }
+      });
+    }, 900);
+
+    return () => clearTimeout(timer);
+  }, [filteredUnits, safePage, totalPages, mediaByFolderId]);
 
   const hasActiveFilters =
     searchQuery.trim() !== '' ||
@@ -278,7 +334,7 @@ export function PropertyCatalogTab({
               </strong>{' '}
               من <span className="font-mono-tabular">{units.length}</span> وحدة
             </span>
-            {typeof realMotherCount === 'number' && realMotherCount > 0 && (
+            {typeof realMotherCount === 'number' && realMotherCount > 0 && activeRole !== 'VIEWER' && (
               <>
                 <span aria-hidden="true">·</span>
                 <span>
@@ -295,10 +351,18 @@ export function PropertyCatalogTab({
                 </span>
               </>
             )}
+            {activeRole === 'VIEWER' && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="inline-flex items-center gap-1 text-violet-600 dark:text-violet-400 font-semibold">
+                  كتالوج عرض الوحدات المتاحة
+                </span>
+              </>
+            )}
           </div>
         </div>
 
-        {(onRefreshPublicDrive || onSyncGoogleDrive) && (
+        {activeRole !== 'VIEWER' && (onRefreshPublicDrive || onSyncGoogleDrive) && (
           <div className="flex items-center gap-2 shrink-0">
             {onRefreshPublicDrive && (
               <button
@@ -332,7 +396,7 @@ export function PropertyCatalogTab({
       </div>
 
       {/* On-Demand Google Drive & Sheet Settings Drawer */}
-      {(onRefreshPublicDrive || onSyncGoogleDrive) && (showDrivePanel || (syncingDrive && Boolean(driveSyncStatus))) && (
+      {activeRole !== 'VIEWER' && (onRefreshPublicDrive || onSyncGoogleDrive) && (showDrivePanel || (syncingDrive && Boolean(driveSyncStatus))) && (
         <div className="rounded-xl border border-slate-200/80 dark:border-slate-800/80 bg-white dark:bg-[#111827] p-4 space-y-3">
           <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
             <div className="min-w-0">
@@ -535,23 +599,25 @@ export function PropertyCatalogTab({
                 إظهار جميع الوحدات
               </button>
             )}
-            <button
-              type="button"
-              onClick={onOpenSellerModal}
-              className="px-4 py-2 rounded-lg bg-[#D4AF37] text-[#0F172A] text-sm font-bold hover:bg-[#c5a02e] cursor-pointer"
-            >
-              إضافة وحدة للبيع
-            </button>
+            {activeRole !== 'VIEWER' && (
+              <button
+                type="button"
+                onClick={onOpenSellerModal}
+                className="px-4 py-2 rounded-lg bg-[#D4AF37] text-[#0F172A] text-sm font-bold hover:bg-[#c5a02e] cursor-pointer"
+              >
+                إضافة وحدة للبيع
+              </button>
+            )}
           </div>
         </div>
       ) : (
         <>
           <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
-            {pagedUnits.map((unit) => {
+            {pagedUnits.map((unit, cardIndex) => {
               const isAvailable = unit.status === 'متاح';
               const isPaused = unit.status === 'إيقاف بيع';
               const fId = unit.drive_folder_id || extractDriveFolderId(unit.drive_folder_url);
-              const folderMedia = fId ? mediaByFolderId[fId] : undefined;
+              const folderMedia = fId ? mediaByFolderId[fId] || getCachedFolderMedia(fId) : undefined;
               const isMediaLoading = Boolean(fId && loadingFolderIds[fId] && !folderMedia);
 
               const realPhotosCount =
@@ -603,6 +669,7 @@ export function PropertyCatalogTab({
                       <DriveImage
                         src={effectiveCover}
                         alt={`${unit.district} - ${unit.code}`}
+                        priority={cardIndex < 6}
                         onError={() =>
                           setBrokenImages((prev) => ({
                             ...prev,
@@ -728,12 +795,12 @@ export function PropertyCatalogTab({
 
                     {/* Footer Role-Aware Status Line */}
                     <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2 text-xs">
-                      {unit.phone_unlocked && unit.owner_phone ? (
+                      {activeRole !== 'VIEWER' && unit.phone_unlocked && unit.owner_phone ? (
                         <span className="inline-flex items-center gap-1.5 text-emerald-600 dark:text-emerald-400 font-semibold truncate">
                           <Unlock className="w-3.5 h-3.5 shrink-0" />
                           <span className="truncate">{unit.owner_name}</span>
                         </span>
-                      ) : unit.phone_request_status === 'PENDING' ? (
+                      ) : activeRole !== 'VIEWER' && unit.phone_request_status === 'PENDING' ? (
                         <span className="inline-flex items-center gap-1.5 text-amber-600 dark:text-amber-400 font-semibold">
                           <Lock className="w-3.5 h-3.5 shrink-0" />
                           <span>طلب الرقم قيد المراجعة</span>
@@ -746,7 +813,9 @@ export function PropertyCatalogTab({
                               ? `${realPhotosCount} صورة · ${realVideosCount} فيديو`
                               : isMediaLoading
                                 ? 'جاري التحميل...'
-                                : 'عرض مجلد Drive'}
+                                : activeRole === 'VIEWER'
+                                  ? 'معرض صور الوحدة'
+                                  : 'عرض مجلد Drive'}
                           </span>
                         </span>
                       )}

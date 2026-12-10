@@ -29,6 +29,7 @@ import { getCachedGoogleAccessToken } from '../services/googleAuth';
 import {
   extractDriveFolderId,
   fetchMediaInDriveFolder,
+  getCachedFolderMedia,
 } from '../services/googleDrivePhotos';
 import type { DriveMediaItem, PropertyUnit, UnitStatus, UserRole } from '../types';
 import { buildWhatsAppUnitPitch, formatEgp } from '../utils/format';
@@ -78,23 +79,28 @@ export function UnitModal({
     setLoadingDriveMedia(false);
   }, [unit?.id, unit?.drive_media]);
 
-  // Load ALL real photos & videos from the unit's Google Drive folder (works both publicly and with OAuth)
+  // Load ALL real photos & videos from the unit's Google Drive folder (including subfolders if fast card scan skipped them)
   useEffect(() => {
     if (!unit || !unitDriveFolderId) return;
-    if (unit.drive_media && unit.drive_media.length > 0) return;
+    const cached = getCachedFolderMedia(unitDriveFolderId);
+    const hasExisting = Boolean(unit.drive_media && unit.drive_media.length > 0);
+    const needsSubfolderUpgrade = Boolean(cached?.partial);
+    if (hasExisting && !needsSubfolderUpgrade) return;
 
     let active = true;
     const token = getCachedGoogleAccessToken();
-    setLoadingDriveMedia(true);
+    if (!hasExisting) setLoadingDriveMedia(true);
 
-    fetchMediaInDriveFolder(unitDriveFolderId, token)
+    fetchMediaInDriveFolder(unitDriveFolderId, token, { full: true })
       .then((res) => {
         if (!active) return;
-        setFetchedMedia(res.media);
-        setActiveMediaIndex(0);
+        if (res.media.length > 0 || !hasExisting) {
+          setFetchedMedia(res.media);
+          if (!hasExisting) setActiveMediaIndex(0);
+        }
       })
       .catch(() => {
-        if (active) setFetchedMedia([]);
+        if (active && !hasExisting) setFetchedMedia([]);
       })
       .finally(() => {
         if (active) setLoadingDriveMedia(false);
@@ -162,12 +168,18 @@ export function UnitModal({
 
   const handleCopyWhatsApp = async () => {
     try {
-      const pitch = driveFolderHref
-        ? `${buildWhatsAppUnitPitch(unit)}\n\nرابط الصور والفيديوهات (Google Drive):\n${driveFolderHref}`
-        : buildWhatsAppUnitPitch(unit);
+      const pitch =
+        driveFolderHref && activeRole !== 'VIEWER'
+          ? `${buildWhatsAppUnitPitch(unit)}\n\nرابط الصور والفيديوهات (Google Drive):\n${driveFolderHref}`
+          : buildWhatsAppUnitPitch(unit);
       await navigator.clipboard.writeText(pitch);
       setCopiedWhatsApp(true);
-      onToast('تم نسخ تفاصيل الوحدة + رابط Drive جاهزة للإرسال عبر واتساب', 'success');
+      onToast(
+        activeRole === 'VIEWER'
+          ? 'تم نسخ مواصفات الوحدة بنجاح'
+          : 'تم نسخ تفاصيل الوحدة + رابط Drive جاهزة للإرسال عبر واتساب',
+        'success'
+      );
       setTimeout(() => setCopiedWhatsApp(false), 2200);
     } catch {
       onToast('تعذر النسخ التلقائي — يرجى النسخ يدوياً', 'error');
@@ -337,7 +349,7 @@ export function UnitModal({
                 </button>
               </div>
 
-              {driveFolderHref && (
+              {driveFolderHref && activeRole !== 'VIEWER' && (
                 <a
                   href={driveFolderHref}
                   target="_blank"
@@ -557,18 +569,26 @@ export function UnitModal({
             {copiedWhatsApp ? (
               <>
                 <Check className="w-4 h-4" />
-                <span>تم نسخ تفاصيل الوحدة ورابط الصور للواتساب</span>
+                <span>
+                  {activeRole === 'VIEWER'
+                    ? 'تم نسخ مواصفات الوحدة'
+                    : 'تم نسخ تفاصيل الوحدة ورابط الصور للواتساب'}
+                </span>
               </>
             ) : (
               <>
                 <MessageCircle className="w-4 h-4" />
-                <span>نسخ تفاصيل الوحدة ورابط Drive للواتساب</span>
+                <span>
+                  {activeRole === 'VIEWER'
+                    ? 'نسخ مواصفات الوحدة للاستفسار مع توب ديل'
+                    : 'نسخ تفاصيل الوحدة ورابط Drive للواتساب'}
+                </span>
               </>
             )}
           </button>
 
           {/* Private Admin Notes (CEO / Admin Only) */}
-          {unit.private_admin_notes && (
+          {activeRole !== 'VIEWER' && unit.private_admin_notes && (
             <div className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-100/80 dark:bg-slate-800/70 p-4 space-y-1">
               <div className="flex items-center gap-2 text-xs font-bold text-slate-700 dark:text-[#D4AF37]">
                 <ShieldAlert className="w-4 h-4" />
@@ -580,8 +600,24 @@ export function UnitModal({
             </div>
           )}
 
-          {/* Role-Aware Owner Contact Box */}
-          {unit.phone_unlocked && unit.owner_phone ? (
+          {/* Role-Aware Owner Contact Box (Hidden from VIEWER — external guests see clean Top Deal inquiry note) */}
+          {activeRole === 'VIEWER' ? (
+            <div className="rounded-xl border border-[#D4AF37]/40 bg-[#D4AF37]/8 dark:bg-[#1E293B] p-4 flex items-start gap-3">
+              <Building2 className="w-5 h-5 text-[#D4AF37] shrink-0 mt-0.5" />
+              <div className="space-y-1">
+                <div className="text-sm font-bold text-slate-900 dark:text-white">
+                  لحجز معاينة أو معرفة تفاصيل التفاوض — كود الوحدة {unit.code}
+                </div>
+                <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                  تواصل مباشرة مع فريق مبيعات شركة توب ديل للاستثمار العقاري واذكر كود الوحدة{' '}
+                  <span className="font-mono-tabular font-bold text-[#9c7d1d] dark:text-[#D4AF37]">
+                    {unit.code}
+                  </span>{' '}
+                  لترتيب المعاينة في مدينة الشروق.
+                </p>
+              </div>
+            </div>
+          ) : unit.phone_unlocked && unit.owner_phone ? (
             <div className="rounded-xl bg-emerald-600 text-white p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
               <div className="space-y-1">
                 <div className="flex items-center gap-2 text-xs font-semibold text-emerald-100">

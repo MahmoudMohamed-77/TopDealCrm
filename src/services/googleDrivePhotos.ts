@@ -54,6 +54,7 @@ export interface FolderMediaPayload {
   photos: DriveMediaItem[];
   videos: DriveMediaItem[];
   media: DriveMediaItem[];
+  partial?: boolean;
   photoIds: string[];
   videoIds: string[];
   photoUrls: string[];
@@ -91,10 +92,80 @@ const KNOWN_CATEGORY_KEYWORDS = [
   'مميز',
 ];
 
-// Strictly in-memory caches for Drive folder media and blob object URLs
+// In-memory + sessionStorage TTL cache (30 min) for fast tab switching & instant repeat views
+const MEDIA_SESSION_STORAGE_KEY = 'topdeal_drive_media_cache_v2';
+const MEDIA_SESSION_TTL_MS = 30 * 60 * 1000;
+const MEDIA_SESSION_MAX_ENTRIES = 320;
+
 const folderMediaCache = new Map<string, FolderMediaPayload>();
 const blobUrlCache = new Map<string, string>();
 const inFlightBlobPromises = new Map<string, Promise<string | null>>();
+
+let sessionCacheHydrated = false;
+let persistTimer: ReturnType<typeof setTimeout> | null = null;
+
+function hydrateFolderMediaCacheFromSession() {
+  if (sessionCacheHydrated || typeof window === 'undefined') return;
+  sessionCacheHydrated = true;
+  try {
+    const raw = window.sessionStorage.getItem(MEDIA_SESSION_STORAGE_KEY);
+    if (!raw) return;
+    const parsed = JSON.parse(raw) as {
+      savedAt?: number;
+      entries?: Record<string, FolderMediaPayload>;
+    };
+    if (!parsed?.savedAt || Date.now() - parsed.savedAt > MEDIA_SESSION_TTL_MS) {
+      window.sessionStorage.removeItem(MEDIA_SESSION_STORAGE_KEY);
+      return;
+    }
+    if (parsed.entries && typeof parsed.entries === 'object') {
+      for (const [fid, payload] of Object.entries(parsed.entries)) {
+        if (fid && payload && Array.isArray(payload.photos)) {
+          folderMediaCache.set(fid, payload);
+        }
+      }
+    }
+  } catch {
+    // Ignore storage quota or malformed JSON
+  }
+}
+
+function schedulePersistFolderMediaCache() {
+  if (typeof window === 'undefined') return;
+  if (persistTimer) return;
+  persistTimer = setTimeout(() => {
+    persistTimer = null;
+    try {
+      const entries: Record<string, FolderMediaPayload> = {};
+      const all = Array.from(folderMediaCache.entries());
+      const recent = all.slice(Math.max(0, all.length - MEDIA_SESSION_MAX_ENTRIES));
+      for (const [fid, payload] of recent) {
+        // Only persist public URL payloads (never transient gdrive:// blob references)
+        const hasPrivateRef = payload.photos.some((p) => p.url.startsWith('gdrive://'));
+        if (!hasPrivateRef) {
+          entries[fid] = payload;
+        }
+      }
+      window.sessionStorage.setItem(
+        MEDIA_SESSION_STORAGE_KEY,
+        JSON.stringify({ savedAt: Date.now(), entries })
+      );
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, 500);
+}
+
+export function getCachedFolderMedia(folderId: string): FolderMediaPayload | undefined {
+  hydrateFolderMediaCacheFromSession();
+  return folderMediaCache.get(folderId);
+}
+
+function setCachedFolderMedia(folderId: string, payload: FolderMediaPayload) {
+  hydrateFolderMediaCacheFromSession();
+  folderMediaCache.set(folderId, payload);
+  schedulePersistFolderMediaCache();
+}
 
 export function extractDriveFolderId(urlOrId: string | null | undefined): string | null {
   const raw = String(urlOrId ?? '').trim();
@@ -166,9 +237,9 @@ export function toDriveImageSrc(file: DriveFileMeta): string {
   return `gdrive://${file.id}`;
 }
 
-export function upgradeDriveThumbnail(thumbnailLink?: string): string | null {
+export function upgradeDriveThumbnail(thumbnailLink?: string, size = 480): string | null {
   if (!thumbnailLink) return null;
-  return thumbnailLink.replace(/=s\d+.*$/, '=s1200');
+  return thumbnailLink.replace(/=s\d+.*$/, `=s${size}`);
 }
 
 export function classifyUnitFromDrivePathAndCode(
@@ -449,6 +520,7 @@ function mapServerMediaToPayload(raw: {
   folderId: string;
   photos: RawServerMediaEntry[];
   videos: RawServerMediaEntry[];
+  partial?: boolean;
 }): FolderMediaPayload {
   const photos: DriveMediaItem[] = (raw.photos || []).map((p) => ({
     id: p.id,
@@ -473,17 +545,20 @@ function mapServerMediaToPayload(raw: {
     photos,
     videos,
     media: [...photos, ...videos],
+    partial: Boolean(raw.partial),
     photoIds: photos.map((p) => p.id),
     videoIds: videos.map((v) => v.id),
     photoUrls: photos.map((p) => p.url),
   };
-  folderMediaCache.set(raw.folderId, payload);
+  setCachedFolderMedia(raw.folderId, payload);
   return payload;
 }
 
 export async function fetchPublicDriveMediaBatchFromServer(
-  folderIds: string[]
+  folderIds: string[],
+  options?: { fast?: boolean }
 ): Promise<Record<string, FolderMediaPayload>> {
+  hydrateFolderMediaCacheFromSession();
   const out: Record<string, FolderMediaPayload> = {};
   const missing: string[] = [];
 
@@ -498,11 +573,15 @@ export async function fetchPublicDriveMediaBatchFromServer(
 
   if (missing.length === 0) return out;
 
-  const res = await fetch('/api/drive/public-media-batch', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ folderIds: missing.slice(0, 24) }),
+  const fast = options?.fast !== false;
+  const batchIds = Array.from(new Set(missing)).slice(0, 24).sort();
+  const params = new URLSearchParams({
+    ids: batchIds.join(','),
+    ...(fast ? { fast: '1' } : {}),
   });
+
+  // Use cacheable GET so Vercel Edge CDN & browser HTTP cache serve repeat batches in <50ms
+  const res = await fetch(`/api/drive/public-media-batch?${params.toString()}`);
 
   if (!res.ok) return out;
   const data = (await res.json()) as {
@@ -512,6 +591,7 @@ export async function fetchPublicDriveMediaBatchFromServer(
         folderId: string;
         photos: RawServerMediaEntry[];
         videos: RawServerMediaEntry[];
+        partial?: boolean;
       }
     >;
   };
@@ -599,21 +679,33 @@ export async function listDriveFolderChildren(
  */
 export async function fetchMediaInDriveFolder(
   folderId: string,
-  accessToken: string | null
+  accessToken: string | null,
+  options?: { full?: boolean }
 ): Promise<FolderMediaPayload> {
+  hydrateFolderMediaCacheFromSession();
   const cached = folderMediaCache.get(folderId);
-  if (cached) return cached;
+  const requireFull = Boolean(options?.full);
+  if (cached && (!requireFull || !cached.partial)) return cached;
 
   if (accessToken) {
     try {
       const children = await listDriveFolderChildren(folderId, accessToken);
       const allFiles: DriveFileMeta[] = [...children];
 
-      // Also scan up to 3 nested subfolders (e.g. "الواجهه", "صور", "فيديو")
+      // Only scan subfolders if full mode OR no direct media in root
+      const hasDirectMedia = children.some(
+        (c) => c.mimeType.startsWith('image/') || c.mimeType.startsWith('video/')
+      );
       const subFolders = children.filter((c) => c.mimeType === FOLDER_MIME).slice(0, 3);
-      for (const sub of subFolders) {
-        const subChildren = await listDriveFolderChildren(sub.id, accessToken);
-        allFiles.push(...subChildren);
+      const skipSubfolders = !requireFull && hasDirectMedia && subFolders.length > 0;
+
+      if (!skipSubfolders && subFolders.length > 0) {
+        const subChunks = await Promise.all(
+          subFolders.map((sub) => listDriveFolderChildren(sub.id, accessToken).catch(() => []))
+        );
+        for (const subChildren of subChunks) {
+          allFiles.push(...subChildren);
+        }
       }
 
       const photos: DriveMediaItem[] = [];
@@ -625,8 +717,8 @@ export async function fetchMediaInDriveFolder(
         if (f.mimeType.startsWith('image/')) {
           seen.add(f.id);
           const thumb =
-            upgradeDriveThumbnail(f.thumbnailLink) ||
-            `https://drive.google.com/thumbnail?id=${encodeURIComponent(f.id)}&sz=w1000`;
+            upgradeDriveThumbnail(f.thumbnailLink, 480) ||
+            `https://drive.google.com/thumbnail?id=${encodeURIComponent(f.id)}&sz=w480`;
           photos.push({
             id: f.id,
             name: f.name,
@@ -639,8 +731,8 @@ export async function fetchMediaInDriveFolder(
         } else if (f.mimeType.startsWith('video/')) {
           seen.add(f.id);
           const thumb =
-            upgradeDriveThumbnail(f.thumbnailLink) ||
-            `https://drive.google.com/thumbnail?id=${encodeURIComponent(f.id)}&sz=w800`;
+            upgradeDriveThumbnail(f.thumbnailLink, 480) ||
+            `https://drive.google.com/thumbnail?id=${encodeURIComponent(f.id)}&sz=w480`;
           videos.push({
             id: f.id,
             name: f.name,
@@ -658,11 +750,12 @@ export async function fetchMediaInDriveFolder(
         photos,
         videos,
         media: [...photos, ...videos],
+        partial: skipSubfolders,
         photoIds: photos.map((p) => p.id),
         videoIds: videos.map((v) => v.id),
         photoUrls: photos.map((p) => p.url),
       };
-      folderMediaCache.set(folderId, result);
+      setCachedFolderMedia(folderId, result);
       return result;
     } catch {
       // Fall back to public Drive proxy if OAuth call fails on a public folder
@@ -676,6 +769,7 @@ export async function fetchMediaInDriveFolder(
       photos: [],
       videos: [],
       media: [],
+      partial: false,
       photoIds: [],
       videoIds: [],
       photoUrls: [],
@@ -740,6 +834,13 @@ export function clearDrivePhotoCaches() {
     URL.revokeObjectURL(url);
   }
   blobUrlCache.clear();
+  if (typeof window !== 'undefined') {
+    try {
+      window.sessionStorage.removeItem(MEDIA_SESSION_STORAGE_KEY);
+    } catch {
+      // Ignore storage access errors
+    }
+  }
 }
 
 async function runBatched<T, R>(

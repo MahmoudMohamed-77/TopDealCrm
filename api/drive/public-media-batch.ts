@@ -2,6 +2,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { fetchPublicDriveMediaBatch } from '../../server/drivePublicProxy.js';
 
 type VercelReq = IncomingMessage & {
+  query?: Record<string, string | string[] | undefined>;
   body?: unknown;
 };
 
@@ -19,6 +20,21 @@ function sendJson(res: VercelRes, statusCode: number, payload: unknown) {
   res.statusCode = statusCode;
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
   res.end(JSON.stringify(payload));
+}
+
+function getQueryParam(req: VercelReq, key: string): string {
+  const fromQuery = req.query?.[key];
+  if (Array.isArray(fromQuery)) return String(fromQuery[0] ?? '').trim();
+  if (typeof fromQuery === 'string') return fromQuery.trim();
+  if (req.url) {
+    try {
+      const parsed = new URL(req.url, 'http://localhost');
+      return String(parsed.searchParams.get(key) ?? '').trim();
+    } catch {
+      return '';
+    }
+  }
+  return '';
 }
 
 async function readJsonBody(req: VercelReq): Promise<Record<string, unknown>> {
@@ -52,6 +68,30 @@ async function readJsonBody(req: VercelReq): Promise<Record<string, unknown>> {
 }
 
 export default async function handler(req: VercelReq, res: VercelRes) {
+  if (req.method === 'GET' || req.method === 'HEAD') {
+    try {
+      const idsParam = getQueryParam(req, 'ids');
+      const folderIds = idsParam
+        .split(',')
+        .map((x) => x.trim())
+        .filter(Boolean)
+        .slice(0, 24);
+      const fastParam = getQueryParam(req, 'fast');
+      const fast = fastParam === '1' || fastParam === 'true';
+
+      const results = await fetchPublicDriveMediaBatch(folderIds, fast);
+      // Edge-cache batch results on Vercel CDN for 10 min (stale-while-revalidate 30 min)
+      res.setHeader('Cache-Control', 'public, s-maxage=600, stale-while-revalidate=1800');
+      sendJson(res, 200, { results });
+    } catch (err) {
+      sendJson(res, 502, {
+        error:
+          err instanceof Error ? err.message : 'تعذر تحميل دفعة الوسائط من Google Drive.',
+      });
+    }
+    return;
+  }
+
   if (req.method !== 'POST') {
     sendJson(res, 405, { error: 'Method not allowed' });
     return;
@@ -61,7 +101,8 @@ export default async function handler(req: VercelReq, res: VercelRes) {
     const body = await readJsonBody(req);
     const rawIds = Array.isArray(body?.folderIds) ? body.folderIds : [];
     const folderIds = rawIds.map((x: unknown) => String(x || '')).slice(0, 24);
-    const results = await fetchPublicDriveMediaBatch(folderIds);
+    const fast = Boolean(body?.fast);
+    const results = await fetchPublicDriveMediaBatch(folderIds, fast);
     sendJson(res, 200, { results });
   } catch (err) {
     sendJson(res, 502, {

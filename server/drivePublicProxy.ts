@@ -34,6 +34,7 @@ export interface PublicDriveFolderMediaResponse {
   photos: PublicDriveMediaItem[];
   videos: PublicDriveMediaItem[];
   media: PublicDriveMediaItem[];
+  partial?: boolean;
   fetchedAt: string;
 }
 
@@ -80,6 +81,7 @@ const MEDIA_CACHE_TTL_MS = 20 * 60 * 1000;
 const catalogCache = new Map<string, { expiresAt: number; data: PublicDriveCatalogResponse }>();
 const catalogInFlight = new Map<string, Promise<PublicDriveCatalogResponse>>();
 const mediaCache = new Map<string, { expiresAt: number; data: PublicDriveFolderMediaResponse }>();
+const fastMediaCache = new Map<string, { expiresAt: number; data: PublicDriveFolderMediaResponse }>();
 const mediaInFlight = new Map<string, Promise<PublicDriveFolderMediaResponse>>();
 
 function decodeHtmlEntities(input: string): string {
@@ -104,12 +106,16 @@ export function sanitizeDriveFolderId(raw: unknown): string | null {
   return null;
 }
 
-async function fetchEmbeddedFolderHtml(folderId: string, retries = 2): Promise<string> {
+async function fetchEmbeddedFolderHtml(
+  folderId: string,
+  retries = 2,
+  timeoutMs = 14000
+): Promise<string> {
   const url = `https://drive.google.com/embeddedfolderview?id=${encodeURIComponent(folderId)}#list`;
   let lastError: unknown;
   for (let attempt = 0; attempt <= retries; attempt++) {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 14000);
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
       const res = await fetch(url, {
         signal: controller.signal,
@@ -128,7 +134,7 @@ async function fetchEmbeddedFolderHtml(folderId: string, retries = 2): Promise<s
       clearTimeout(timer);
       lastError = err;
       if (attempt < retries) {
-        await new Promise((r) => setTimeout(r, 350 * (attempt + 1)));
+        await new Promise((r) => setTimeout(r, 250 * (attempt + 1)));
       }
     }
   }
@@ -216,8 +222,9 @@ function toMediaItem(file: RawEmbedItem, kind: 'image' | 'video'): PublicDriveMe
     id: file.id,
     name: file.name,
     kind,
-    thumbnailUrl: `https://drive.google.com/thumbnail?id=${encodeURIComponent(file.id)}&sz=w1000`,
-    fullImageUrl: `https://drive.google.com/thumbnail?id=${encodeURIComponent(file.id)}&sz=w1600`,
+    // w480 thumbnails are ~4-6x smaller & load dramatically faster on catalog cards; modal uses fullImageUrl
+    thumbnailUrl: `https://drive.google.com/thumbnail?id=${encodeURIComponent(file.id)}&sz=w480`,
+    fullImageUrl: `https://drive.google.com/thumbnail?id=${encodeURIComponent(file.id)}&sz=w1400`,
     previewUrl: `https://drive.google.com/file/d/${encodeURIComponent(file.id)}/preview`,
     webViewLink: `https://drive.google.com/file/d/${encodeURIComponent(file.id)}/view`,
   };
@@ -385,18 +392,27 @@ export async function crawlPublicDriveCatalog(
 }
 
 export async function fetchPublicDriveFolderMedia(
-  folderId: string
+  folderId: string,
+  fast = false
 ): Promise<PublicDriveFolderMediaResponse> {
-  const cached = mediaCache.get(folderId);
-  if (cached && cached.expiresAt > Date.now()) {
-    return cached.data;
+  const fullCached = mediaCache.get(folderId);
+  if (fullCached && fullCached.expiresAt > Date.now()) {
+    return fullCached.data;
   }
 
-  const existing = mediaInFlight.get(folderId);
+  if (fast) {
+    const fastCached = fastMediaCache.get(folderId);
+    if (fastCached && fastCached.expiresAt > Date.now()) {
+      return fastCached.data;
+    }
+  }
+
+  const inFlightKey = `${fast ? 'fast' : 'full'}:${folderId}`;
+  const existing = mediaInFlight.get(inFlightKey);
   if (existing) return existing;
 
   const task = (async (): Promise<PublicDriveFolderMediaResponse> => {
-    const html = await fetchEmbeddedFolderHtml(folderId);
+    const html = await fetchEmbeddedFolderHtml(folderId, fast ? 1 : 2, fast ? 7500 : 12000);
     const parsed = parseEmbeddedFolderPage(html);
 
     const photos: PublicDriveMediaItem[] = [];
@@ -417,12 +433,14 @@ export async function fetchPublicDriveFolderMedia(
 
     collectFiles(parsed.items);
 
-    // Check up to 3 nested subfolders inside a unit folder (e.g., "الواجهه", "صور", "فيديو")
     const subFolders = parsed.items.filter((i) => i.type === 'folder').slice(0, 3);
-    if (subFolders.length > 0) {
+    // Fast card-grid mode: if root already has photos/videos, skip extra subfolder roundtrips until modal opens
+    const skipSubfolders = fast && subFolders.length > 0 && (photos.length > 0 || videos.length > 0);
+
+    if (!skipSubfolders && subFolders.length > 0) {
       await runPool(subFolders, 3, async (sub) => {
         try {
-          const subHtml = await fetchEmbeddedFolderHtml(sub.id, 1);
+          const subHtml = await fetchEmbeddedFolderHtml(sub.id, fast ? 0 : 1, fast ? 6000 : 10000);
           const subParsed = parseEmbeddedFolderPage(subHtml);
           collectFiles(subParsed.items);
         } catch {
@@ -436,41 +454,52 @@ export async function fetchPublicDriveFolderMedia(
       photos,
       videos,
       media: [...photos, ...videos],
+      partial: skipSubfolders,
       fetchedAt: new Date().toISOString(),
     };
 
-    mediaCache.set(folderId, {
-      expiresAt: Date.now() + MEDIA_CACHE_TTL_MS,
-      data: result,
-    });
+    if (skipSubfolders) {
+      fastMediaCache.set(folderId, {
+        expiresAt: Date.now() + MEDIA_CACHE_TTL_MS,
+        data: result,
+      });
+    } else {
+      mediaCache.set(folderId, {
+        expiresAt: Date.now() + MEDIA_CACHE_TTL_MS,
+        data: result,
+      });
+      fastMediaCache.delete(folderId);
+    }
     return result;
   })();
 
-  mediaInFlight.set(folderId, task);
+  mediaInFlight.set(inFlightKey, task);
   try {
     return await task;
   } finally {
-    mediaInFlight.delete(folderId);
+    mediaInFlight.delete(inFlightKey);
   }
 }
 
 export async function fetchPublicDriveMediaBatch(
-  folderIds: string[]
+  folderIds: string[],
+  fast = false
 ): Promise<Record<string, PublicDriveFolderMediaResponse>> {
   const uniqueIds = Array.from(
     new Set(folderIds.map((id) => sanitizeDriveFolderId(id)).filter((x): x is string => Boolean(x)))
   ).slice(0, 24);
 
   const out: Record<string, PublicDriveFolderMediaResponse> = {};
-  await runPool(uniqueIds, 5, async (fid) => {
+  await runPool(uniqueIds, 10, async (fid) => {
     try {
-      out[fid] = await fetchPublicDriveFolderMedia(fid);
+      out[fid] = await fetchPublicDriveFolderMedia(fid, fast);
     } catch {
       out[fid] = {
         folderId: fid,
         photos: [],
         videos: [],
         media: [],
+        partial: false,
         fetchedAt: new Date().toISOString(),
       };
     }

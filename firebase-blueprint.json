@@ -7,10 +7,10 @@
       "properties": {
         "email": { "type": "string", "format": "email", "maxLength": 160 },
         "display_name": { "type": "string", "minLength": 1, "maxLength": 120 },
-        "role": { "type": "string", "enum": ["CEO", "ADMIN", "SALES"] },
+        "role": { "type": "string", "enum": ["CEO", "ADMIN", "SALES", "VIEWER"] },
         "sales_alias": { "type": "string", "maxLength": 80 },
         "title_ar": { "type": "string", "maxLength": 140 },
-        "allowed_pages": { "type": "array", "description": "Permitted PageKey list (max 8 items)" },
+        "allowed_pages": { "type": "array", "description": "Permitted PageKey list (max 12 items)" },
         "is_active": { "type": "boolean" },
         "range_start": { "type": "number" },
         "range_end": { "type": "number" },

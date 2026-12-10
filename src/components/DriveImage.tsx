@@ -6,16 +6,25 @@ interface DriveImageProps {
   src: string;
   alt: string;
   className?: string;
+  priority?: boolean;
   onError?: () => void;
 }
 
 /**
- * Renders normal HTTP/local image URLs directly, and resolves `gdrive://<fileId>`
- * references via authenticated Google Drive v3 media fetch (works for private company folders).
+ * Renders normal HTTP/local image URLs directly with async decoding & priority hints,
+ * and resolves `gdrive://<fileId>` references via authenticated Google Drive v3 media fetch.
  */
-export function DriveImage({ src, alt, className = '', onError }: DriveImageProps) {
+export function DriveImage({
+  src,
+  alt,
+  className = '',
+  priority = false,
+  onError,
+}: DriveImageProps) {
   const isDriveRef = src.startsWith('gdrive://');
   const [resolvedSrc, setResolvedSrc] = useState<string | null>(isDriveRef ? null : src);
+  const [loaded, setLoaded] = useState(false);
+  const imgRef = useRef<HTMLImageElement | null>(null);
   const onErrorRef = useRef(onError);
   onErrorRef.current = onError;
 
@@ -44,10 +53,18 @@ export function DriveImage({ src, alt, className = '', onError }: DriveImageProp
     };
   }, [src, isDriveRef]);
 
+  useEffect(() => {
+    if (imgRef.current?.complete && imgRef.current.naturalWidth > 0) {
+      setLoaded(true);
+    } else {
+      setLoaded(false);
+    }
+  }, [resolvedSrc]);
+
   if (!resolvedSrc) {
     return (
       <div
-        className={`w-full h-full bg-slate-200 dark:bg-slate-800 animate-pulse ${className}`}
+        className={`w-full h-full bg-slate-800/80 animate-pulse ${className}`}
         aria-label={alt}
       />
     );
@@ -55,12 +72,16 @@ export function DriveImage({ src, alt, className = '', onError }: DriveImageProp
 
   return (
     <img
+      ref={imgRef}
       src={resolvedSrc}
       alt={alt}
       referrerPolicy="no-referrer"
-      loading="lazy"
-      onError={onError}
-      className={className}
+      loading={priority ? 'eager' : 'lazy'}
+      fetchPriority={priority ? 'high' : 'auto'}
+      decoding="async"
+      onLoad={() => setLoaded(true)}
+      onError={() => onErrorRef.current?.()}
+      className={`${className} transition-opacity duration-150 ${loaded ? 'opacity-100' : 'opacity-0'}`}
     />
   );
 }
