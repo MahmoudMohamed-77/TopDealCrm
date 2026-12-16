@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowUpDown,
   Building2,
@@ -63,6 +63,7 @@ export function UnitModal({
   const [copiedPhone, setCopiedPhone] = useState(false);
   const [fetchedMedia, setFetchedMedia] = useState<DriveMediaItem[] | null>(null);
   const [loadingDriveMedia, setLoadingDriveMedia] = useState(false);
+  const phoneFormRef = useRef<HTMLFormElement | null>(null);
 
   const unitDriveFolderId = useMemo(
     () => unit?.drive_folder_id || extractDriveFolderId(unit?.drive_folder_url) || null,
@@ -229,22 +230,25 @@ export function UnitModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 backdrop-blur-sm p-4 overflow-y-auto"
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/75 backdrop-blur-sm p-0 sm:p-4 overflow-y-auto"
       onClick={onClose}
       role="dialog"
       aria-modal="true"
       aria-labelledby="unit-modal-title"
     >
       <div
-        className="w-full max-w-4xl rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F172A] shadow-2xl overflow-hidden my-auto max-h-[92vh] flex flex-col"
+        className="w-full max-w-4xl rounded-t-3xl sm:rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F172A] shadow-2xl overflow-hidden sm:my-auto max-h-[94dvh] sm:max-h-[92vh] flex flex-col"
         onClick={(e) => e.stopPropagation()}
       >
+        {/* Mobile Drag Handle */}
+        <div className="sm:hidden pt-2.5 pb-1 bg-slate-50/80 dark:bg-[#1E293B]/60 shrink-0">
+          <div className="w-10 h-1.5 rounded-full bg-slate-300 dark:bg-slate-700 mx-auto" />
+        </div>
+
         {/* Top Modal Header */}
-        <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex items-start justify-between gap-4 shrink-0 bg-slate-50/80 dark:bg-[#1E293B]/60">
+        <div className="px-4 sm:px-6 py-3 sm:py-4 border-b border-slate-200 dark:border-slate-800 flex items-start justify-between gap-3 shrink-0 bg-slate-50/80 dark:bg-[#1E293B]/60">
           <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
-              <span>تفاصيل الوحدة</span>
-              <span aria-hidden="true">·</span>
+            <div className="flex flex-wrap items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
               <span className="font-mono-tabular text-[#D4AF37] font-bold">{unit.code}</span>
               <span aria-hidden="true">·</span>
               <span>{unit.unit_type}</span>
@@ -252,33 +256,33 @@ export function UnitModal({
               <span>{unit.finishing}</span>
               {unit.drive_category_path && (
                 <>
-                  <span aria-hidden="true">·</span>
-                  <span className="truncate">{unit.drive_category_path}</span>
+                  <span aria-hidden="true" className="hidden sm:inline">·</span>
+                  <span className="hidden sm:inline truncate">{unit.drive_category_path}</span>
                 </>
               )}
             </div>
             <h2
               id="unit-modal-title"
-              className="text-lg md:text-xl font-extrabold text-slate-900 dark:text-white mt-0.5 truncate"
+              className="text-base sm:text-xl font-extrabold text-slate-900 dark:text-white mt-0.5 truncate"
             >
               {unit.code} — {unit.district}
             </h2>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             {canManageUnit && (
               <>
                 <button
                   type="button"
                   onClick={() => onUpdateUnit(unit.id, { is_featured: !unit.is_featured })}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold border transition-colors cursor-pointer ${
+                  className={`min-h-[40px] inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-bold border transition-colors cursor-pointer ${
                     unit.is_featured
                       ? 'bg-[#D4AF37]/15 border-[#D4AF37]/50 text-[#D4AF37]'
                       : 'border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:border-[#D4AF37]'
                   }`}
                 >
                   <Star className={`w-3.5 h-3.5 ${unit.is_featured ? 'fill-current' : ''}`} />
-                  <span>{unit.is_featured ? 'مميز' : 'تمييز'}</span>
+                  <span className="hidden sm:inline">{unit.is_featured ? 'مميز' : 'تمييز'}</span>
                 </button>
                 <select
                   aria-label="تحديث حالة الوحدة"
@@ -286,7 +290,7 @@ export function UnitModal({
                   onChange={(e) =>
                     onUpdateUnit(unit.id, { status: e.target.value as UnitStatus })
                   }
-                  className="px-2.5 py-1.5 rounded-lg text-xs font-bold border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#1E293B] text-slate-900 dark:text-white focus:outline-none focus:border-[#D4AF37]"
+                  className="min-h-[40px] px-2 py-1.5 rounded-lg text-xs font-bold border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#1E293B] text-slate-900 dark:text-white focus:outline-none focus:border-[#D4AF37]"
                 >
                   <option value="متاح">متاح</option>
                   <option value="إيقاف بيع">إيقاف بيع</option>
@@ -298,7 +302,7 @@ export function UnitModal({
               type="button"
               onClick={onClose}
               aria-label="إغلاق النافذة"
-              className="p-2 rounded-lg text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white hover:bg-slate-200/70 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+              className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white hover:bg-slate-200/70 dark:hover:bg-slate-800 transition-colors cursor-pointer"
             >
               <X className="w-5 h-5" />
             </button>
@@ -306,7 +310,7 @@ export function UnitModal({
         </div>
 
         {/* Scrollable Content */}
-        <div className="p-6 overflow-y-auto space-y-6">
+        <div className="p-4 sm:p-6 overflow-y-auto overscroll-y-contain space-y-5 sm:space-y-6 flex-1">
           {/* Unified Real Photos & Videos Gallery Lightbox */}
           <div className="space-y-3">
             {/* Media Filter Bar & Drive Link */}
@@ -431,7 +435,7 @@ export function UnitModal({
                         (prev) => (prev - 1 + visibleMedia.length) % visibleMedia.length
                       )
                     }
-                    className="absolute right-3 top-1/2 -translate-y-1/2 w-10 h-10 rounded-full bg-slate-950/65 text-white hover:bg-slate-950 flex items-center justify-center transition-colors cursor-pointer"
+                    className="absolute right-3 top-1/2 -translate-y-1/2 w-11 h-11 rounded-full bg-slate-950/70 text-white hover:bg-slate-950 flex items-center justify-center transition-colors cursor-pointer"
                   >
                     <ChevronRight className="w-5 h-5" />
                   </button>
@@ -441,7 +445,7 @@ export function UnitModal({
                     onClick={() =>
                       setActiveMediaIndex((prev) => (prev + 1) % visibleMedia.length)
                     }
-                    className="absolute left-3 top-1/2 -translate-y-1/2 w-10 h-10 rounded-full bg-slate-950/65 text-white hover:bg-slate-950 flex items-center justify-center transition-colors cursor-pointer"
+                    className="absolute left-3 top-1/2 -translate-y-1/2 w-11 h-11 rounded-full bg-slate-950/70 text-white hover:bg-slate-950 flex items-center justify-center transition-colors cursor-pointer"
                   >
                     <ChevronLeft className="w-5 h-5" />
                   </button>
@@ -669,8 +673,9 @@ export function UnitModal({
             </div>
           ) : (
             <form
+              ref={phoneFormRef}
               onSubmit={handleSubmitRequest}
-              className="rounded-xl border border-[#D4AF37]/50 bg-[#D4AF37]/5 dark:bg-[#1E293B]/90 p-5 space-y-3"
+              className="rounded-xl border border-[#D4AF37]/50 bg-[#D4AF37]/5 dark:bg-[#1E293B]/90 p-4 sm:p-5 space-y-3"
             >
               <div className="flex items-center gap-2 text-sm font-bold text-[#9c7d1d] dark:text-[#D4AF37]">
                 <Lock className="w-4 h-4 shrink-0" />
@@ -681,7 +686,7 @@ export function UnitModal({
                 value={reason}
                 onChange={(e) => setReason(e.target.value)}
                 placeholder="اكتب سبب الطلب للأدمن (مثال: العميل جاهز لمعاينة الوحدة غداً الساعة 5 عصراً)..."
-                className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0F172A] px-3.5 py-2.5 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:border-[#D4AF37]"
+                className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0F172A] px-3.5 py-2.5 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:border-[#D4AF37]"
               />
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <span className="text-xs text-slate-500 dark:text-slate-400">
@@ -690,7 +695,7 @@ export function UnitModal({
                 <button
                   type="submit"
                   disabled={submitting}
-                  className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-[#D4AF37] text-[#0F172A] text-sm font-extrabold hover:bg-[#c5a02e] disabled:opacity-60 transition-colors cursor-pointer whitespace-nowrap"
+                  className="min-h-[44px] w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-[#D4AF37] text-[#0F172A] text-sm font-extrabold hover:bg-[#c5a02e] disabled:opacity-60 transition-colors cursor-pointer whitespace-nowrap"
                 >
                   <Lock className="w-4 h-4" />
                   <span>{submitting ? 'جاري إرسال الطلب...' : 'اطلب الرقم من الأدمن الآن'}</span>
@@ -698,6 +703,50 @@ export function UnitModal({
               </div>
             </form>
           )}
+        </div>
+
+        {/* Thumb-Zone Sticky Bottom Action Bar */}
+        <div className="shrink-0 border-t border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-[#0F172A]/95 backdrop-blur-md px-4 sm:px-6 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] flex items-center gap-2.5">
+          <button
+            type="button"
+            onClick={handleCopyWhatsApp}
+            className="flex-1 min-h-[44px] py-2.5 px-4 rounded-xl bg-[#D4AF37] hover:bg-[#c5a02e] text-[#0F172A] font-extrabold text-xs sm:text-sm flex items-center justify-center gap-2 active:scale-[0.98] transition-all cursor-pointer whitespace-nowrap"
+          >
+            {copiedWhatsApp ? (
+              <>
+                <Check className="w-4 h-4 shrink-0" />
+                <span>{activeRole === 'VIEWER' ? 'تم النسخ' : 'تم نسخ عرض الواتساب'}</span>
+              </>
+            ) : (
+              <>
+                <MessageCircle className="w-4 h-4 shrink-0" />
+                <span>{activeRole === 'VIEWER' ? 'نسخ المواصفات' : 'نسخ للواتساب'}</span>
+              </>
+            )}
+          </button>
+
+          {activeRole !== 'VIEWER' && unit.phone_unlocked && unit.owner_phone ? (
+            <a
+              href={`tel:${unit.owner_phone}`}
+              className="min-h-[44px] px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-extrabold inline-flex items-center justify-center gap-2 shrink-0 active:scale-[0.98] transition-all whitespace-nowrap"
+            >
+              <Phone className="w-4 h-4" />
+              <span>اتصال بالمالك</span>
+            </a>
+          ) : activeRole !== 'VIEWER' && unit.phone_request_status !== 'PENDING' ? (
+            <button
+              type="button"
+              onClick={() => {
+                phoneFormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                const textarea = phoneFormRef.current?.querySelector('textarea');
+                textarea?.focus();
+              }}
+              className="min-h-[44px] px-4 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#1E293B] hover:border-[#D4AF37] text-slate-800 dark:text-slate-100 text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 shrink-0 cursor-pointer whitespace-nowrap"
+            >
+              <Lock className="w-4 h-4 text-[#D4AF37]" />
+              <span>اطلب الرقم</span>
+            </button>
+          ) : null}
         </div>
       </div>
     </div>

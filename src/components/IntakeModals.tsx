@@ -7,18 +7,20 @@ import {
   type FinishingType,
   type LocationCategory,
   type OrientationType,
+  type PropertyUnit,
   type SalesRangeAllocation,
   type SellerUnitPayload,
   type WaterMeterType,
 } from '../types';
-import { computeTopDealCodePreview } from '../utils/topdealCodePreview';
+import { computeNextSalesSequence, computeTopDealCodePreview } from '../utils/topdealCodePreview';
 
 interface BuyerRequestModalProps {
   open: boolean;
   onClose: () => void;
-  onSubmit: (payload: BuyerRequestPayload) => Promise<void>;
+  onSubmit: (payload: BuyerRequestPayload & { team_id?: 'abdo' | 'farah' | 'independent' }) => Promise<void>;
   teamUsers?: DemoUserProfile[];
   canAssignSales?: boolean;
+  currentUser?: DemoUserProfile;
 }
 
 export function BuyerRequestModal({
@@ -27,6 +29,7 @@ export function BuyerRequestModal({
   onSubmit,
   teamUsers = [],
   canAssignSales = false,
+  currentUser,
 }: BuyerRequestModalProps) {
   const [clientName, setClientName] = useState('');
   const [clientPhone, setClientPhone] = useState('');
@@ -38,7 +41,18 @@ export function BuyerRequestModal({
 
   if (!open) return null;
 
-  const activeTeam = teamUsers.filter((u) => u.is_active);
+  const isTeamLeaderOnly =
+    currentUser?.org_role === 'TEAM_LEADER' &&
+    currentUser?.role === 'SALES' &&
+    Boolean(currentUser?.team_id);
+
+  const activeTeam = teamUsers.filter((u) => {
+    if (!u.is_active || u.role === 'VIEWER') return false;
+    if (isTeamLeaderOnly && currentUser?.team_id) {
+      return u.team_id === currentUser.team_id || u.id === currentUser.id;
+    }
+    return true;
+  });
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -55,6 +69,7 @@ export function BuyerRequestModal({
         notes: notes.trim(),
         assigned_sales_email: selectedAssignee?.email,
         assigned_sales_name: selectedAssignee?.display_name,
+        team_id: selectedAssignee?.team_id || currentUser?.team_id,
       });
       setClientName('');
       setClientPhone('');
@@ -68,7 +83,7 @@ export function BuyerRequestModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 backdrop-blur-sm p-4 overflow-y-auto"
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/75 backdrop-blur-sm p-0 sm:p-4"
       onClick={onClose}
       role="dialog"
       aria-modal="true"
@@ -76,31 +91,36 @@ export function BuyerRequestModal({
       <form
         onSubmit={handleSubmit}
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-lg rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F172A] shadow-2xl overflow-hidden"
+        className="w-full max-w-lg rounded-t-3xl sm:rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F172A] shadow-2xl overflow-hidden max-h-[92dvh] flex flex-col"
       >
-        <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between bg-slate-50/80 dark:bg-[#1E293B]/60">
-          <div className="flex items-center gap-2.5">
-            <Search className="w-5 h-5 text-[#D4AF37]" />
-            <div>
-              <h2 className="text-base font-extrabold text-slate-900 dark:text-white">
-                بدور على طلب؟ — تسجيل عميل جديد
+        <div className="sm:hidden flex justify-center pt-2.5 pb-1 shrink-0 bg-slate-50/80 dark:bg-[#1E293B]/60">
+          <div className="w-10 h-1 rounded-full bg-slate-300 dark:bg-slate-700" />
+        </div>
+
+        <div className="px-4 sm:px-6 py-3 sm:py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between bg-slate-50/80 dark:bg-[#1E293B]/60 shrink-0">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <Search className="w-5 h-5 text-[#D4AF37] shrink-0" />
+            <div className="min-w-0">
+              <h2 className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-white truncate">
+                بدور على طلب؟ — تسجيل وإسناد عميل جديد
               </h2>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                يُضاف العميل مباشرة إلى CRM ويظهر رقمه فقط للاستشاري المسند إليه الطلب
+              <p className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400 truncate">
+                يُضاف العميل مباشرة إلى CRM ويظهر رقمه للاستشاري المسند إليه والتيم ليدر
               </p>
             </div>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-800 dark:hover:text-white cursor-pointer"
+            aria-label="إغلاق"
+            className="w-11 h-11 shrink-0 flex items-center justify-center rounded-xl text-slate-400 hover:text-slate-800 dark:hover:text-white cursor-pointer"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        <div className="p-6 space-y-4">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+        <div className="p-4 sm:p-6 overflow-y-auto overscroll-y-contain space-y-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-4">
             <div className="space-y-1">
               <label className="text-xs font-bold text-slate-700 dark:text-slate-300">
                 اسم العميل *
@@ -111,7 +131,7 @@ export function BuyerRequestModal({
                 value={clientName}
                 onChange={(e) => setClientName(e.target.value)}
                 placeholder="مثال: م. أحمد محمود"
-                className="w-full px-3 py-2.5 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#1E293B] text-slate-900 dark:text-white focus:outline-none focus:border-[#D4AF37]"
+                className="w-full min-h-[44px] px-3 py-2 text-sm rounded-xl sm:rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#1E293B] text-slate-900 dark:text-white focus:outline-none focus:border-[#D4AF37]"
               />
             </div>
             <div className="space-y-1">
@@ -125,12 +145,12 @@ export function BuyerRequestModal({
                 value={clientPhone}
                 onChange={(e) => setClientPhone(e.target.value)}
                 placeholder="01001234567"
-                className="w-full px-3 py-2.5 text-sm font-mono-tabular rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#1E293B] text-slate-900 dark:text-white focus:outline-none focus:border-[#D4AF37]"
+                className="w-full min-h-[44px] px-3 py-2 text-sm font-mono-tabular rounded-xl sm:rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#1E293B] text-slate-900 dark:text-white focus:outline-none focus:border-[#D4AF37]"
               />
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-4">
             <div className="space-y-1">
               <label className="text-xs font-bold text-slate-700 dark:text-slate-300">
                 المنطقة المطلوبة في الشروق *
@@ -138,7 +158,7 @@ export function BuyerRequestModal({
               <select
                 value={district}
                 onChange={(e) => setDistrict(e.target.value)}
-                className="w-full px-3 py-2.5 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#1E293B] text-slate-900 dark:text-white focus:outline-none focus:border-[#D4AF37]"
+                className="w-full min-h-[44px] px-3 py-2 text-sm rounded-xl sm:rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#1E293B] text-slate-900 dark:text-white focus:outline-none focus:border-[#D4AF37]"
               >
                 {EL_SHOROUK_DISTRICTS.map((d) => (
                   <option key={d} value={d}>
@@ -158,7 +178,7 @@ export function BuyerRequestModal({
                 step={50000}
                 value={budget}
                 onChange={(e) => setBudget(e.target.value)}
-                className="w-full px-3 py-2.5 text-sm font-mono-tabular rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#1E293B] text-slate-900 dark:text-white focus:outline-none focus:border-[#D4AF37]"
+                className="w-full min-h-[44px] px-3 py-2 text-sm font-mono-tabular rounded-xl sm:rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#1E293B] text-slate-900 dark:text-white focus:outline-none focus:border-[#D4AF37]"
               />
             </div>
           </div>
@@ -166,19 +186,27 @@ export function BuyerRequestModal({
           {canAssignSales && activeTeam.length > 0 && (
             <div className="space-y-1">
               <label className="text-xs font-bold text-slate-700 dark:text-slate-300">
-                توزيع العميل إلى استشاري المبيعات (يرى الرقم مباشرة)
+                توزيع العميل إلى استشاري المبيعات
               </label>
               <select
                 value={assignedSalesEmail}
                 onChange={(e) => setAssignedSalesEmail(e.target.value)}
-                className="w-full px-3 py-2.5 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#1E293B] text-slate-900 dark:text-white focus:outline-none focus:border-[#D4AF37]"
+                className="w-full min-h-[44px] px-3 py-2 text-sm rounded-xl sm:rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#1E293B] text-slate-900 dark:text-white focus:outline-none focus:border-[#D4AF37]"
               >
                 <option value="">إسناد إلى حسابي الحالي</option>
-                {activeTeam.map((u) => (
-                  <option key={u.id} value={u.email}>
-                    {u.display_name} ({u.role}) — {u.email}
-                  </option>
-                ))}
+                {activeTeam.map((u) => {
+                  const tLabel =
+                    u.team_id === 'abdo'
+                      ? 'فريق عبده'
+                      : u.team_id === 'farah'
+                        ? 'فريق فرح'
+                        : 'بدون فريق';
+                  return (
+                    <option key={u.id} value={u.email}>
+                      {u.display_name} ({tLabel})
+                    </option>
+                  );
+                })}
               </select>
             </div>
           )}
@@ -192,26 +220,26 @@ export function BuyerRequestModal({
               value={notes}
               onChange={(e) => setNotes(e.target.value)}
               placeholder="مثال: شقة 3 غرف متشطبة استلام فوري قريبة من النادي أو المدارس الدولية..."
-              className="w-full px-3 py-2.5 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#1E293B] text-slate-900 dark:text-white focus:outline-none focus:border-[#D4AF37]"
+              className="w-full px-3 py-2.5 text-sm rounded-xl sm:rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#1E293B] text-slate-900 dark:text-white focus:outline-none focus:border-[#D4AF37]"
             />
           </div>
+        </div>
 
-          <div className="pt-2 flex items-center justify-end gap-2">
-            <button
-              type="button"
-              onClick={onClose}
-              className="px-4 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-300 cursor-pointer"
-            >
-              إلغاء
-            </button>
-            <button
-              type="submit"
-              disabled={submitting}
-              className="px-5 py-2.5 rounded-lg bg-[#D4AF37] hover:bg-[#c5a02e] text-[#0F172A] text-xs font-extrabold disabled:opacity-60 cursor-pointer"
-            >
-              {submitting ? 'جاري التسجيل...' : 'حفظ الطلب في CRM'}
-            </button>
-          </div>
+        <div className="shrink-0 px-4 sm:px-6 pt-3 pb-[max(0.875rem,env(safe-area-inset-bottom))] sm:py-4 border-t border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-[#1E293B]/60 grid grid-cols-2 sm:flex sm:items-center sm:justify-end gap-2">
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-4 min-h-[44px] rounded-xl sm:rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-300 cursor-pointer"
+          >
+            إلغاء
+          </button>
+          <button
+            type="submit"
+            disabled={submitting}
+            className="px-5 min-h-[44px] rounded-xl sm:rounded-lg bg-[#D4AF37] hover:bg-[#c5a02e] text-[#0F172A] text-xs font-extrabold disabled:opacity-60 cursor-pointer"
+          >
+            {submitting ? 'جاري التسجيل...' : 'حفظ الطلب في CRM'}
+          </button>
         </div>
       </form>
     </div>
@@ -223,6 +251,7 @@ interface SellerUnitModalProps {
   onClose: () => void;
   onSubmit: (payload: SellerUnitPayload) => Promise<void>;
   activeAllocation?: SalesRangeAllocation;
+  units?: ReadonlyArray<Pick<PropertyUnit, 'code'>>;
   responderFormUrl?: string;
 }
 
@@ -231,6 +260,7 @@ export function SellerUnitModal({
   onClose,
   onSubmit,
   activeAllocation,
+  units = [],
   responderFormUrl,
 }: SellerUnitModalProps) {
   const [locationCategory, setLocationCategory] = useState<LocationCategory>('كمبوند');
@@ -257,9 +287,7 @@ export function SellerUnitModal({
   const [submitting, setSubmitting] = useState(false);
 
   const previewCode = useMemo(() => {
-    const seq = activeAllocation
-      ? Math.min(activeAllocation.range_start + activeAllocation.used_slots, activeAllocation.range_end)
-      : 830;
+    const seq = computeNextSalesSequence(activeAllocation, units);
     return computeTopDealCodePreview({
       locationCategory,
       unitType,
@@ -267,7 +295,7 @@ export function SellerUnitModal({
       orientation,
       sequenceNumber: seq,
     });
-  }, [activeAllocation, locationCategory, unitType, finishing, orientation]);
+  }, [activeAllocation, units, locationCategory, unitType, finishing, orientation]);
 
   if (!open) return null;
 
@@ -308,7 +336,7 @@ export function SellerUnitModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 backdrop-blur-sm p-4 overflow-y-auto"
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/75 backdrop-blur-sm p-0 sm:p-4"
       onClick={onClose}
       role="dialog"
       aria-modal="true"
@@ -316,30 +344,35 @@ export function SellerUnitModal({
       <form
         onSubmit={handleSubmit}
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-2xl rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F172A] shadow-2xl overflow-hidden my-auto max-h-[92vh] flex flex-col"
+        className="w-full max-w-2xl rounded-t-3xl sm:rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F172A] shadow-2xl overflow-hidden max-h-[94dvh] sm:max-h-[92vh] flex flex-col"
       >
-        <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between bg-slate-50/80 dark:bg-[#1E293B]/60 shrink-0">
-          <div className="flex items-center gap-2.5">
-            <Building2 className="w-5 h-5 text-[#D4AF37]" />
-            <div>
-              <h2 className="text-base font-extrabold text-slate-900 dark:text-white">
-                عندي وحدة للبيع؟ — إدخال وحدة بكود توب ديل التلقائي
+        <div className="sm:hidden flex justify-center pt-2.5 pb-1 shrink-0 bg-slate-50/80 dark:bg-[#1E293B]/60">
+          <div className="w-10 h-1 rounded-full bg-slate-300 dark:bg-slate-700" />
+        </div>
+
+        <div className="px-4 sm:px-6 py-3 sm:py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between bg-slate-50/80 dark:bg-[#1E293B]/60 shrink-0">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <Building2 className="w-5 h-5 text-[#D4AF37] shrink-0" />
+            <div className="min-w-0">
+              <h2 className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-white truncate">
+                عندي وحدة للبيع؟ — إدخال وحدة بكود توب ديل
               </h2>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                يتم توليد الكود رسمياً من نطاق السيلز وحفظ بيانات المالك محمية بصلاحيات الإدارة
+              <p className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400 truncate">
+                يتم توليد الكود رسمياً من نطاق السيلز وحفظ بيانات المالك محمية
               </p>
             </div>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-800 dark:hover:text-white cursor-pointer"
+            aria-label="إغلاق"
+            className="w-11 h-11 shrink-0 flex items-center justify-center rounded-xl text-slate-400 hover:text-slate-800 dark:hover:text-white cursor-pointer"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        <div className="p-6 overflow-y-auto space-y-4">
+        <div className="p-4 sm:p-6 overflow-y-auto overscroll-y-contain space-y-4">
           {/* Live Auto-Generated Top Deal Code Banner */}
           <div className="rounded-xl border border-[#D4AF37]/40 bg-[#D4AF37]/10 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
             <div>
@@ -355,10 +388,10 @@ export function SellerUnitModal({
                 href={responderFormUrl}
                 target="_blank"
                 rel="noreferrer"
-                className="inline-flex items-center gap-1.5 text-xs font-bold text-[#9c7d1d] dark:text-[#D4AF37] hover:underline"
+                className="inline-flex items-center gap-1.5 text-xs font-bold text-[#9c7d1d] dark:text-[#D4AF37] hover:underline min-h-[36px]"
               >
                 <ExternalLink className="w-3.5 h-3.5" />
-                <span>أو الإدخال عبر رابط Google Form</span>
+                <span>أو الإدخال عبر Google Form</span>
               </a>
             )}
           </div>
@@ -371,7 +404,7 @@ export function SellerUnitModal({
               <select
                 value={locationCategory}
                 onChange={(e) => setLocationCategory(e.target.value as LocationCategory)}
-                className="w-full px-3 py-2.5 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#1E293B] text-slate-900 dark:text-white focus:outline-none focus:border-[#D4AF37]"
+                className="w-full min-h-[44px] px-3 py-2 text-sm rounded-xl sm:rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#1E293B] text-slate-900 dark:text-white focus:outline-none focus:border-[#D4AF37]"
               >
                 <option value="كمبوند">كمبوند</option>
                 <option value="أحياء">أحياء</option>
@@ -386,7 +419,7 @@ export function SellerUnitModal({
               <select
                 value={district}
                 onChange={(e) => setDistrict(e.target.value)}
-                className="w-full px-3 py-2.5 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#1E293B] text-slate-900 dark:text-white focus:outline-none focus:border-[#D4AF37]"
+                className="w-full min-h-[44px] px-3 py-2 text-sm rounded-xl sm:rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#1E293B] text-slate-900 dark:text-white focus:outline-none focus:border-[#D4AF37]"
               >
                 {EL_SHOROUK_DISTRICTS.map((d) => (
                   <option key={d} value={d}>
@@ -402,7 +435,7 @@ export function SellerUnitModal({
               <select
                 value={orientation}
                 onChange={(e) => setOrientation(e.target.value as OrientationType)}
-                className="w-full px-3 py-2.5 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#1E293B] text-slate-900 dark:text-white focus:outline-none focus:border-[#D4AF37]"
+                className="w-full min-h-[44px] px-3 py-2 text-sm rounded-xl sm:rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#1E293B] text-slate-900 dark:text-white focus:outline-none focus:border-[#D4AF37]"
               >
                 <option value="أمامي">أمامي</option>
                 <option value="خلفي">خلفي</option>
@@ -418,7 +451,7 @@ export function SellerUnitModal({
               <select
                 value={unitType}
                 onChange={(e) => setUnitType(e.target.value)}
-                className="w-full px-3 py-2.5 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#1E293B] text-slate-900 dark:text-white focus:outline-none focus:border-[#D4AF37]"
+                className="w-full min-h-[44px] px-3 py-2 text-sm rounded-xl sm:rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#1E293B] text-slate-900 dark:text-white focus:outline-none focus:border-[#D4AF37]"
               >
                 <option value="شقة سكنية">شقة سكنية</option>
                 <option value="شقة بحديقة">شقة بحديقة</option>
@@ -437,7 +470,7 @@ export function SellerUnitModal({
               <select
                 value={finishing}
                 onChange={(e) => setFinishing(e.target.value as FinishingType)}
-                className="w-full px-3 py-2.5 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#1E293B] text-slate-900 dark:text-white focus:outline-none focus:border-[#D4AF37]"
+                className="w-full min-h-[44px] px-3 py-2 text-sm rounded-xl sm:rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#1E293B] text-slate-900 dark:text-white focus:outline-none focus:border-[#D4AF37]"
               >
                 <option value="متشطب">متشطب</option>
                 <option value="نصف تشطيب">نصف تشطيب</option>
@@ -450,7 +483,7 @@ export function SellerUnitModal({
               <select
                 value={waterMeterType}
                 onChange={(e) => setWaterMeterType(e.target.value as WaterMeterType)}
-                className="w-full px-3 py-2.5 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#1E293B] text-slate-900 dark:text-white focus:outline-none focus:border-[#D4AF37]"
+                className="w-full min-h-[44px] px-3 py-2 text-sm rounded-xl sm:rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#1E293B] text-slate-900 dark:text-white focus:outline-none focus:border-[#D4AF37]"
               >
                 <option value="عداد عمومي">عداد عمومي</option>
                 <option value="عداد خاص">عداد خاص</option>
@@ -470,7 +503,7 @@ export function SellerUnitModal({
                 min={50}
                 value={areaSqm}
                 onChange={(e) => setAreaSqm(e.target.value)}
-                className="w-full px-3 py-2.5 text-sm font-mono-tabular rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#1E293B] text-slate-900 dark:text-white focus:outline-none focus:border-[#D4AF37]"
+                className="w-full min-h-[44px] px-3 py-2 text-sm font-mono-tabular rounded-xl sm:rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#1E293B] text-slate-900 dark:text-white focus:outline-none focus:border-[#D4AF37]"
               />
             </div>
             <div className="space-y-1">
@@ -480,7 +513,7 @@ export function SellerUnitModal({
                 required
                 value={floor}
                 onChange={(e) => setFloor(e.target.value)}
-                className="w-full px-3 py-2.5 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#1E293B] text-slate-900 dark:text-white focus:outline-none focus:border-[#D4AF37]"
+                className="w-full min-h-[44px] px-3 py-2 text-sm rounded-xl sm:rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#1E293B] text-slate-900 dark:text-white focus:outline-none focus:border-[#D4AF37]"
               />
             </div>
             <div className="space-y-1">
@@ -491,7 +524,7 @@ export function SellerUnitModal({
                 max={10}
                 value={rooms}
                 onChange={(e) => setRooms(e.target.value)}
-                className="w-full px-3 py-2.5 text-sm font-mono-tabular rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#1E293B] text-slate-900 dark:text-white focus:outline-none focus:border-[#D4AF37]"
+                className="w-full min-h-[44px] px-3 py-2 text-sm font-mono-tabular rounded-xl sm:rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#1E293B] text-slate-900 dark:text-white focus:outline-none focus:border-[#D4AF37]"
               />
             </div>
             <div className="space-y-1">
@@ -502,7 +535,7 @@ export function SellerUnitModal({
                 max={8}
                 value={bathrooms}
                 onChange={(e) => setBathrooms(e.target.value)}
-                className="w-full px-3 py-2.5 text-sm font-mono-tabular rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#1E293B] text-slate-900 dark:text-white focus:outline-none focus:border-[#D4AF37]"
+                className="w-full min-h-[44px] px-3 py-2 text-sm font-mono-tabular rounded-xl sm:rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#1E293B] text-slate-900 dark:text-white focus:outline-none focus:border-[#D4AF37]"
               />
             </div>
           </div>
@@ -519,7 +552,7 @@ export function SellerUnitModal({
                 step={50000}
                 value={priceEgp}
                 onChange={(e) => setPriceEgp(e.target.value)}
-                className="w-full px-3 py-2.5 text-sm font-mono-tabular rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#1E293B] text-slate-900 dark:text-white focus:outline-none focus:border-[#D4AF37]"
+                className="w-full min-h-[44px] px-3 py-2 text-sm font-mono-tabular rounded-xl sm:rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#1E293B] text-slate-900 dark:text-white focus:outline-none focus:border-[#D4AF37]"
               />
             </div>
             <div className="space-y-1">
@@ -532,7 +565,7 @@ export function SellerUnitModal({
                 value={ownerName}
                 onChange={(e) => setOwnerName(e.target.value)}
                 placeholder="مثال: م. شريف نصر"
-                className="w-full px-3 py-2.5 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#1E293B] text-slate-900 dark:text-white focus:outline-none focus:border-[#D4AF37]"
+                className="w-full min-h-[44px] px-3 py-2 text-sm rounded-xl sm:rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#1E293B] text-slate-900 dark:text-white focus:outline-none focus:border-[#D4AF37]"
               />
             </div>
             <div className="space-y-1">
@@ -546,12 +579,12 @@ export function SellerUnitModal({
                 value={ownerPhone}
                 onChange={(e) => setOwnerPhone(e.target.value)}
                 placeholder="01009876543"
-                className="w-full px-3 py-2.5 text-sm font-mono-tabular rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#1E293B] text-slate-900 dark:text-white focus:outline-none focus:border-[#D4AF37]"
+                className="w-full min-h-[44px] px-3 py-2 text-sm font-mono-tabular rounded-xl sm:rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#1E293B] text-slate-900 dark:text-white focus:outline-none focus:border-[#D4AF37]"
               />
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-4 pt-1">
+          <div className="flex flex-wrap items-center gap-3 pt-1">
             {(
               [
                 ['electricity', 'عداد كهرباء'],
@@ -562,7 +595,7 @@ export function SellerUnitModal({
             ).map(([key, label]) => (
               <label
                 key={key}
-                className="inline-flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-300 cursor-pointer"
+                className="inline-flex items-center gap-2 min-h-[36px] px-2.5 rounded-lg border border-slate-200 dark:border-slate-700/80 bg-slate-50/70 dark:bg-[#1E293B]/60 text-xs font-semibold text-slate-700 dark:text-slate-300 cursor-pointer"
               >
                 <input
                   type="checkbox"
@@ -576,7 +609,7 @@ export function SellerUnitModal({
               </label>
             ))}
 
-            <label className="inline-flex items-center gap-2 text-xs font-bold text-[#D4AF37] cursor-pointer mr-auto">
+            <label className="inline-flex items-center gap-2 min-h-[36px] text-xs font-bold text-[#9c7d1d] dark:text-[#D4AF37] cursor-pointer sm:mr-auto">
               <input
                 type="checkbox"
                 checked={isFeatured}
@@ -596,26 +629,26 @@ export function SellerUnitModal({
               value={publicNotes}
               onChange={(e) => setPublicNotes(e.target.value)}
               placeholder="مثال: فيو مباشر على الحديقة المركزية، بحري صريح، استلام فوري..."
-              className="w-full px-3 py-2.5 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#1E293B] text-slate-900 dark:text-white focus:outline-none focus:border-[#D4AF37]"
+              className="w-full px-3 py-2.5 text-sm rounded-xl sm:rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#1E293B] text-slate-900 dark:text-white focus:outline-none focus:border-[#D4AF37]"
             />
           </div>
+        </div>
 
-          <div className="pt-2 flex items-center justify-end gap-2">
-            <button
-              type="button"
-              onClick={onClose}
-              className="px-4 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-300 cursor-pointer"
-            >
-              إلغاء
-            </button>
-            <button
-              type="submit"
-              disabled={submitting}
-              className="px-5 py-2.5 rounded-lg bg-[#D4AF37] hover:bg-[#c5a02e] text-[#0F172A] text-xs font-extrabold disabled:opacity-60 cursor-pointer"
-            >
-              {submitting ? 'جاري النشر...' : `نشر الوحدة بالكود ${previewCode.code}`}
-            </button>
-          </div>
+        <div className="shrink-0 px-4 sm:px-6 pt-3 pb-[max(0.875rem,env(safe-area-inset-bottom))] sm:py-4 border-t border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-[#1E293B]/60 flex items-center justify-end gap-2">
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-4 min-h-[44px] rounded-xl sm:rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-300 cursor-pointer"
+          >
+            إلغاء
+          </button>
+          <button
+            type="submit"
+            disabled={submitting}
+            className="flex-1 sm:flex-none px-5 min-h-[44px] rounded-xl sm:rounded-lg bg-[#D4AF37] hover:bg-[#c5a02e] text-[#0F172A] text-xs font-extrabold disabled:opacity-60 cursor-pointer"
+          >
+            {submitting ? 'جاري النشر...' : `نشر الوحدة بالكود ${previewCode.code}`}
+          </button>
         </div>
       </form>
     </div>

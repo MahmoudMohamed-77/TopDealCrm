@@ -4,7 +4,9 @@ import {
   BarChart3,
   Bell,
   Building2,
+  CalendarDays,
   CheckCircle2,
+  ClipboardCheck,
   Database,
   Eye,
   FilePlus2,
@@ -19,7 +21,6 @@ import {
   PlusCircle,
   Search,
   ShieldAlert,
-  ShieldCheck,
   Star,
   Sun,
   UserCheck,
@@ -32,24 +33,33 @@ import { AdminAuditTab } from './components/AdminAuditTab';
 import { AdminSheetTab } from './components/AdminSheetTab';
 import { DashboardTab } from './components/DashboardTab';
 import { BuyerRequestModal, SellerUnitModal } from './components/IntakeModals';
-import { LeadsTab } from './components/LeadsTab';
+import { LeadsTab, type LeadFeedbackSubmitPayload } from './components/LeadsTab';
 import { LoginScreen } from './components/LoginScreen';
 import { MasterDatabaseTab } from './components/MasterDatabaseTab';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { PermissionsTab } from './components/PermissionsTab';
 import { PhoneRequestsTab } from './components/PhoneRequestsTab';
+import { PresentationBookingTab } from './components/PresentationBookingTab';
 import { PropertyCatalogTab, type DriveSyncMeta } from './components/PropertyCatalogTab';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { AddSalesFormModal, RegisterDataLauncherModal } from './components/SalesFormsModal';
+import { TeamFollowUpTab } from './components/TeamFollowUpTab';
 import { TopDealLogo } from './components/TopDealLogo';
 import { UnitModal } from './components/UnitModal';
 import {
   buildLocalPreviewDashboard,
   createLocalPreviewAuditExtras,
+  createSeedInspections,
   createSeedLeads,
+  createSeedPresentationBookings,
   createSeedSalesAllocations,
+  createSeedSalesEvaluations,
+  createSeedSalesTasks,
   createSeedTeamMembers,
+  createSeedTeamRepPerformance,
   createSeedUnits,
+  DEFAULT_ABDO_SHEET_URL,
+  DEFAULT_FARAH_SHEET_URL,
   DEFAULT_RESPONDER_FORM_URL,
   generateTopDealUnitCode,
   IMG_FACADE,
@@ -62,7 +72,10 @@ import {
 import { testFirestoreConnection } from './services/firebaseClient';
 import {
   createLeadInFirestore,
+  createPresentationBookingInFirestore,
+  createSalesEvaluationInFirestore,
   createSalesFormInFirestore,
+  createSalesTaskInFirestore,
   createTeamMemberInFirestore,
   createUnitInFirestore,
   createUnitPhoneRequestInFirestore,
@@ -72,7 +85,10 @@ import {
   fetchMasterDatabaseFromFirestore,
   fetchMonthlyDashboardFromFirestore,
   fetchPhoneRequestsForUser,
+  fetchPresentationBookingsFromFirestore,
+  fetchSalesEvaluationsForUser,
   fetchSalesFormsForUser,
+  fetchSalesTasksForUser,
   fetchTeamMembersFromFirestore,
   fetchUnitsForUser,
   getAppMeta,
@@ -81,8 +97,11 @@ import {
   resolveSignedInProfile,
   saveSheetUrlMeta,
   updateAllocationInFirestore,
+  updateLeadFollowUpInFirestore,
   updateLeadStatusInFirestore,
   updateMonthlyDashboardSqcInFirestore,
+  updatePresentationBookingStatusInFirestore,
+  updateSalesTaskStatusInFirestore,
   updateTeamMemberInFirestore,
   updateUnitInFirestore,
   type AppMetaState,
@@ -111,18 +130,37 @@ import {
 } from './services/googleDrivePhotos';
 import { readMasterMotherDatabaseSheet } from './services/masterMotherImporter';
 import {
+  parseTeamSheetCsvFallback,
+  syncDualTeamSheets,
+  type SheetRepAggregate,
+} from './services/teamSheetsSync';
+import { computeNextSalesSequence } from './utils/topdealCodePreview';
+import {
+  canAccessTeamFollowUp,
   ROLE_LABELS_AR,
   VIEWER_ALLOWED_PAGES,
   type BuyerRequestPayload,
+  type CreatePresentationBookingPayload,
   type CreateSalesFormPayload,
   type CreateTeamUserPayload,
   type DashboardSummary,
   type DemoUserProfile,
+  type EvaluationType,
+  type LeadFeedbackEntry,
   type LeadStatus,
   type MasterDatabasePayload,
+  type OrgRole,
   type PageKey,
+  type PresentationBooking,
+  type PresentationBookingStatus,
+  type SalesEvaluationItem,
   type SalesFormItem,
+  type SalesTaskItem,
   type SellerUnitPayload,
+  type TaskPriority,
+  type TaskStatus,
+  type TeamId,
+  type TeamInspectionRecord,
   type UnitStatus,
   type UserRole,
 } from './types';
@@ -136,6 +174,7 @@ const DEFAULT_ADMIN_MOTHER_CSV_URL =
   '/assets/aistudio/Admin_Master_Mother_Database_-_Top_Deal_d384e72b';
 const ADMIN_MOTHER_CSV_STORAGE_KEY = 'topdeal_admin_mother_csv_v1';
 const ADMIN_MOTHER_SOURCE_STORAGE_KEY = 'topdeal_admin_mother_source_v1';
+const TEAM_SHEETS_URLS_STORAGE_KEY = 'topdeal_team_sheets_urls_v1';
 
 interface ToastItem {
   id: number;
@@ -159,6 +198,8 @@ export default function App() {
     initialized: true,
     master_mother_sheet_url: '',
     master_dashboard_sheet_url: '',
+    farah_sheet_url: DEFAULT_FARAH_SHEET_URL,
+    abdo_sheet_url: DEFAULT_ABDO_SHEET_URL,
   });
   const [initializingDb, setInitializingDb] = useState(false);
 
@@ -168,6 +209,37 @@ export default function App() {
 
   const [units, setUnits] = useState<UnitWithDocId[]>([]);
   const [leads, setLeads] = useState<LeadWithDocId[]>([]);
+  const [salesTasks, setSalesTasks] = useState<SalesTaskItem[]>([]);
+  const [salesEvaluations, setSalesEvaluations] = useState<SalesEvaluationItem[]>([]);
+  const [presentationBookings, setPresentationBookings] = useState<PresentationBooking[]>(() =>
+    createSeedPresentationBookings()
+  );
+  const [teamInspections, setTeamInspections] = useState<TeamInspectionRecord[]>(() =>
+    createSeedInspections()
+  );
+  const [sheetRepRows, setSheetRepRows] = useState<SheetRepAggregate[]>([]);
+  const [syncingTeamSheets, setSyncingTeamSheets] = useState(false);
+  const [teamSheetsLastSyncedAt, setTeamSheetsLastSyncedAt] = useState<string | undefined>(
+    undefined
+  );
+  const [teamSheetsWarnings, setTeamSheetsWarnings] = useState<string[]>([]);
+  const [localTeamSheetUrls, setLocalTeamSheetUrls] = useState<{ farah: string; abdo: string }>(
+    () => {
+      try {
+        const raw = localStorage.getItem(TEAM_SHEETS_URLS_STORAGE_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw) as { farah?: string; abdo?: string };
+          return {
+            farah: parsed.farah || DEFAULT_FARAH_SHEET_URL,
+            abdo: parsed.abdo || DEFAULT_ABDO_SHEET_URL,
+          };
+        }
+      } catch {
+        // Ignore storage error
+      }
+      return { farah: DEFAULT_FARAH_SHEET_URL, abdo: DEFAULT_ABDO_SHEET_URL };
+    }
+  );
   const [phoneRequests, setPhoneRequests] = useState<PhoneRequestWithDocId[]>([]);
   const [pendingCount, setPendingCount] = useState(0);
   const [dashboard, setDashboard] = useState<DashboardSummary | null>(null);
@@ -416,6 +488,10 @@ export default function App() {
     setTeamUsers(members);
     setUnits(seedUnits);
     setLeads(seedLeads);
+    setSalesTasks(createSeedSalesTasks());
+    setSalesEvaluations(createSeedSalesEvaluations());
+    setPresentationBookings(createSeedPresentationBookings());
+    setTeamInspections(createSeedInspections());
     setPhoneRequests(seedPhoneRequests);
     setPendingCount(1);
     setSalesForms(seedForms);
@@ -438,8 +514,10 @@ export default function App() {
       initialized: true,
       master_mother_sheet_url: '',
       master_dashboard_sheet_url: '',
+      farah_sheet_url: localTeamSheetUrls.farah || DEFAULT_FARAH_SHEET_URL,
+      abdo_sheet_url: localTeamSheetUrls.abdo || DEFAULT_ABDO_SHEET_URL,
     });
-  }, []);
+  }, [localTeamSheetUrls.abdo, localTeamSheetUrls.farah]);
 
   // Unified Company Google / Email Sign-In listener (auto-opens local preview when unauthenticated)
   useEffect(() => {
@@ -508,6 +586,7 @@ export default function App() {
     const isViewer = effectiveUser.role === 'VIEWER';
     const isTabPermittedForRole = (p: PageKey) => {
       if (isViewer) return VIEWER_ALLOWED_PAGES.includes(p);
+      if (p === 'team_follow_up') return canAccessTeamFollowUp(effectiveUser);
       if (!isExec && isAdminOnlyTab(p)) return false;
       return true;
     };
@@ -537,8 +616,16 @@ export default function App() {
           pages.includes('featured') ||
           pages.includes('finished') ||
           pages.includes('half_finished');
+        const canTeamFollowUp =
+          !isViewer &&
+          canAccessTeamFollowUp(effectiveUser) &&
+          (pages.includes('team_follow_up') || isExec || effectiveUser.org_role === 'SALES_MANAGER');
         const canLeads =
-          !isViewer && (canAdminTools || pages.includes('leads') || pages.includes('dashboard'));
+          !isViewer &&
+          (canAdminTools ||
+            pages.includes('leads') ||
+            canTeamFollowUp ||
+            pages.includes('dashboard'));
         const canPhone =
           !isViewer && (pages.includes('phone_requests') || pages.includes('dashboard'));
         const canMaster =
@@ -549,34 +636,63 @@ export default function App() {
             pages.includes('finished') ||
             pages.includes('half_finished'));
         const canDash = !isViewer && pages.includes('dashboard');
+        const canLeaderRoster =
+          realUser.role === 'CEO' ||
+          realUser.role === 'ADMIN' ||
+          realUser.org_role === 'SALES_MANAGER' ||
+          realUser.org_role === 'TEAM_LEADER';
         const canUsers =
           !isViewer &&
-          (realUser.role === 'CEO' ||
-            realUser.role === 'ADMIN' ||
-            pages.includes('permissions'));
+          (canLeaderRoster || pages.includes('permissions'));
 
-        const [metaRes, unitsRes, leadsRes, phoneRes, masterRes, usersRes, formsRes] =
-          await Promise.all([
-            getAppMeta().catch(
-              (): AppMetaState => ({
-                initialized: false,
-                master_mother_sheet_url: '',
-                master_dashboard_sheet_url: '',
-              })
-            ),
-            canUnits ? fetchUnitsForUser(effectiveUser, realUser) : Promise.resolve([]),
-            canLeads ? fetchLeadsForUser(effectiveUser, realUser) : Promise.resolve([]),
-            canPhone
-              ? fetchPhoneRequestsForUser(effectiveUser, realUser)
-              : Promise.resolve({ results: [], pending_count: 0 }),
-            canMaster ? fetchMasterDatabaseFromFirestore(effectiveUser) : Promise.resolve(null),
-            canUsers ? fetchTeamMembersFromFirestore() : Promise.resolve(null),
-            isViewer ? Promise.resolve([]) : fetchSalesFormsForUser(effectiveUser, realUser),
-          ]);
+        const canBookings = !isViewer && pages.includes('presentation_booking');
+
+        const [
+          metaRes,
+          unitsRes,
+          leadsRes,
+          phoneRes,
+          masterRes,
+          usersRes,
+          formsRes,
+          tasksRes,
+          evalsRes,
+          bookingsRes,
+        ] = await Promise.all([
+          getAppMeta().catch(
+            (): AppMetaState => ({
+              initialized: false,
+              master_mother_sheet_url: '',
+              master_dashboard_sheet_url: '',
+              farah_sheet_url: DEFAULT_FARAH_SHEET_URL,
+              abdo_sheet_url: DEFAULT_ABDO_SHEET_URL,
+            })
+          ),
+          canUnits ? fetchUnitsForUser(effectiveUser, realUser) : Promise.resolve([]),
+          canLeads ? fetchLeadsForUser(effectiveUser, realUser) : Promise.resolve([]),
+          canPhone
+            ? fetchPhoneRequestsForUser(effectiveUser, realUser)
+            : Promise.resolve({ results: [], pending_count: 0 }),
+          canMaster ? fetchMasterDatabaseFromFirestore(effectiveUser) : Promise.resolve(null),
+          canUsers ? fetchTeamMembersFromFirestore().catch(() => null) : Promise.resolve(null),
+          isViewer ? Promise.resolve([]) : fetchSalesFormsForUser(effectiveUser, realUser),
+          canTeamFollowUp
+            ? fetchSalesTasksForUser(effectiveUser, realUser).catch(() => [])
+            : Promise.resolve([]),
+          canTeamFollowUp
+            ? fetchSalesEvaluationsForUser(effectiveUser, realUser).catch(() => [])
+            : Promise.resolve([]),
+          canBookings
+            ? fetchPresentationBookingsFromFirestore().catch(() => createSeedPresentationBookings())
+            : Promise.resolve([]),
+        ]);
 
         setAppMeta(metaRes);
         setUnits(unitsRes);
         setLeads(leadsRes);
+        setSalesTasks(tasksRes);
+        setSalesEvaluations(evalsRes);
+        setPresentationBookings(bookingsRes);
         setPhoneRequests(phoneRes.results);
         setPendingCount(phoneRes.pending_count);
         setMasterDb(masterRes);
@@ -782,6 +898,13 @@ export default function App() {
       badge?: number;
     }> = [
       { id: 'dashboard', label: 'لوحة المتابعة', group: 'overview', icon: LayoutDashboard },
+      {
+        id: 'team_follow_up',
+        label: 'متابعة القادة والفريق',
+        group: 'overview',
+        icon: ClipboardCheck,
+        badge: salesTasks.filter((t) => t.status !== 'DONE').length || undefined,
+      },
       ...(isExec
         ? [
             {
@@ -812,6 +935,14 @@ export default function App() {
       { id: 'half_finished', label: 'نصف تشطيب', group: 'properties', icon: Hammer, badge: halfFinishedUnits.length },
       { id: 'leads', label: 'الليدز والعملاء', group: 'properties', icon: Users, badge: leads.length },
       {
+        id: 'presentation_booking',
+        label: 'حجز البرزنتيشن',
+        group: 'properties',
+        icon: CalendarDays,
+        badge:
+          presentationBookings.filter((b) => b.status === 'CONFIRMED').length || undefined,
+      },
+      {
         id: 'phone_requests',
         label: isExec ? 'طلبات الأرقام' : 'طلباتي للأرقام',
         group: 'system',
@@ -834,9 +965,11 @@ export default function App() {
     ];
 
     const isViewer = effectiveUser.role === 'VIEWER';
+    const allowTeamFollowUp = canAccessTeamFollowUp(effectiveUser);
     return all.filter((item) => {
       if (!allowed.has(item.id)) return false;
       if (isViewer) return VIEWER_ALLOWED_PAGES.includes(item.id);
+      if (item.id === 'team_follow_up' && !allowTeamFollowUp) return false;
       if (
         (item.id === 'admin_sheet' ||
           item.id === 'admin_analysis' ||
@@ -849,6 +982,7 @@ export default function App() {
     });
   }, [
     effectiveUser,
+    salesTasks,
     driveSyncedUnits?.length,
     units.length,
     adminAuditIssueCount,
@@ -856,6 +990,7 @@ export default function App() {
     finishedUnits.length,
     halfFinishedUnits.length,
     leads.length,
+    presentationBookings,
     pendingCount,
     phoneRequests,
     teamUsers.length,
@@ -1156,6 +1291,429 @@ export default function App() {
     }
   };
 
+  const handleSubmitLeadFeedback = async (
+    leadId: number,
+    payload: LeadFeedbackSubmitPayload
+  ) => {
+    if (!effectiveUser) return;
+    const lead = leads.find((l) => l.id === leadId);
+    if (!lead) return;
+
+    const newEntry: LeadFeedbackEntry = {
+      id: `fb_${Date.now()}`,
+      text: payload.text || `تحديث الحالة: ${payload.status}`,
+      status: payload.status,
+      author_name: effectiveUser.display_name,
+      created_at: new Date().toISOString(),
+    };
+    const nextHistory = [newEntry, ...(lead.feedback_history ?? [])].slice(0, 25);
+    const nextNotes = payload.text || lead.notes;
+
+    const maybeAddInspection = () => {
+      if (payload.status !== 'معاينة' && payload.next_followup_type !== 'معاينة') return;
+      const inspDate =
+        payload.next_followup_at?.slice(0, 10) || new Date().toISOString().slice(0, 10);
+      const newInsp: TeamInspectionRecord = {
+        id: `insp_crm_${lead.id}_${Date.now()}`,
+        date_key: inspDate,
+        sales_name: lead.assigned_sales_name || effectiveUser.display_name,
+        team_id: lead.team_id || effectiveUser.team_id || 'independent',
+        client_name: lead.client_name,
+        client_phone: lead.client_phone || undefined,
+        district: lead.interest_district,
+        notes: payload.text || lead.notes,
+        status: 'معاينة مسجلة',
+        source: 'crm',
+      };
+      setTeamInspections((prev) => [newInsp, ...prev]);
+    };
+
+    if (!firebaseUser || lead.doc_id.startsWith('sheet_')) {
+      setLeads((prev) =>
+        prev.map((l) =>
+          l.id === leadId
+            ? {
+                ...l,
+                status: payload.status,
+                is_hot: payload.is_hot,
+                next_followup_at: payload.next_followup_at,
+                next_followup_type: payload.next_followup_type,
+                notes: nextNotes,
+                feedback_history: nextHistory,
+              }
+            : l
+        )
+      );
+      maybeAddInspection();
+      pushToast(`تم حفظ الفيدباك للعميل ${lead.client_name}`, 'success');
+      return;
+    }
+
+    try {
+      await updateLeadFollowUpInFirestore(lead.doc_id, {
+        status: payload.status,
+        notes: nextNotes,
+        is_hot: payload.is_hot,
+        next_followup_at: payload.next_followup_at,
+        next_followup_type: payload.next_followup_type,
+        feedback_history: nextHistory,
+      });
+      maybeAddInspection();
+      pushToast(`تم حفظ الفيدباك وموعد المتابعة للعميل ${lead.client_name}`, 'success');
+      await fetchWorkspaceData(true);
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'تعذر حفظ الفيدباك', 'error');
+    }
+  };
+
+  const handleReassignLead = async (leadId: number, targetUser: DemoUserProfile) => {
+    if (!effectiveUser) return;
+    const lead = leads.find((l) => l.id === leadId);
+    if (!lead) return;
+    const nextTeam: TeamId = targetUser.team_id || 'independent';
+
+    if (!firebaseUser || lead.doc_id.startsWith('sheet_')) {
+      setLeads((prev) =>
+        prev.map((l) =>
+          l.id === leadId
+            ? {
+                ...l,
+                assigned_sales_id: targetUser.id,
+                assigned_sales_email: targetUser.email,
+                assigned_sales_name: targetUser.display_name,
+                team_id: nextTeam,
+                assigned_by_name: effectiveUser.display_name,
+              }
+            : l
+        )
+      );
+      pushToast(
+        `تم إسناد العميل ${lead.client_name} إلى ${targetUser.display_name}`,
+        'success'
+      );
+      return;
+    }
+
+    try {
+      await updateLeadFollowUpInFirestore(lead.doc_id, {
+        assigned_sales_email: targetUser.email,
+        assigned_sales_name: targetUser.display_name,
+        team_id: nextTeam,
+        assigned_by_name: effectiveUser.display_name,
+      });
+      pushToast(
+        `تم إسناد العميل ${lead.client_name} إلى ${targetUser.display_name}`,
+        'success'
+      );
+      await fetchWorkspaceData(true);
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'تعذر إسناد العميل', 'error');
+    }
+  };
+
+  const handleSaveTeamSheetUrls = async (urls: {
+    farahSheetUrl: string;
+    abdoSheetUrl: string;
+  }) => {
+    const cleanFarah = urls.farahSheetUrl.trim() || DEFAULT_FARAH_SHEET_URL;
+    const cleanAbdo = urls.abdoSheetUrl.trim();
+    setLocalTeamSheetUrls({ farah: cleanFarah, abdo: cleanAbdo });
+    setAppMeta((prev) => ({
+      ...prev,
+      farah_sheet_url: cleanFarah,
+      abdo_sheet_url: cleanAbdo,
+    }));
+    try {
+      localStorage.setItem(
+        TEAM_SHEETS_URLS_STORAGE_KEY,
+        JSON.stringify({ farah: cleanFarah, abdo: cleanAbdo })
+      );
+    } catch {
+      // Ignore storage error
+    }
+    if (
+      firebaseUser &&
+      realUser &&
+      (realUser.role === 'CEO' ||
+        realUser.role === 'ADMIN' ||
+        realUser.org_role === 'SALES_MANAGER')
+    ) {
+      try {
+        await saveSheetUrlMeta({
+          farah_sheet_url: cleanFarah,
+          abdo_sheet_url: cleanAbdo,
+        });
+      } catch {
+        // Ignore write failure if rules disallow
+      }
+    }
+  };
+
+  const mergeSyncedTeamLeadsAndInspections = (
+    incomingLeads: LeadWithDocId[],
+    incomingInspections: TeamInspectionRecord[]
+  ) => {
+    setLeads((prev) => {
+      const existingPhones = new Set(
+        prev.map((l) => (l.client_phone || '').replace(/\D/g, '')).filter(Boolean)
+      );
+      const nonSheet = prev.filter((l) => !l.doc_id.startsWith('sheet_'));
+      const dedupedSheet = incomingLeads.filter((l) => {
+        const phoneKey = (l.client_phone || '').replace(/\D/g, '');
+        if (!phoneKey) return true;
+        return !existingPhones.has(phoneKey) || l.doc_id.startsWith('sheet_');
+      });
+      return [...nonSheet, ...dedupedSheet];
+    });
+    if (incomingInspections.length > 0) {
+      setTeamInspections((prev) => {
+        const crmOnly = prev.filter((i) => i.source === 'crm');
+        return [...incomingInspections, ...crmOnly];
+      });
+    }
+  };
+
+  const handleSyncDualTeamSheets = async (urls: {
+    farahSheetUrl: string;
+    abdoSheetUrl: string;
+  }) => {
+    setSyncingTeamSheets(true);
+    try {
+      let token = getCachedGoogleAccessToken();
+      if (!token) {
+        const authRes = await signInWithGoogleSheets();
+        token = authRes.accessToken;
+      }
+      const res = await syncDualTeamSheets({
+        farahSheetUrl: urls.farahSheetUrl,
+        abdoSheetUrl: urls.abdoSheetUrl,
+        accessToken: token,
+        teamUsers,
+      });
+      mergeSyncedTeamLeadsAndInspections(res.leads, res.inspections);
+      if (res.sheetRepRows.length > 0) {
+        setSheetRepRows(res.sheetRepRows);
+      }
+      setTeamSheetsLastSyncedAt(res.syncedAt);
+      setTeamSheetsWarnings(res.warnings);
+      pushToast(
+        `تمت مزامنة ${res.leads.length} عميل و ${res.inspections.length} معاينة من شيتات الفريق`,
+        'success'
+      );
+    } catch (err) {
+      pushToast(
+        err instanceof Error ? err.message : 'تعذر مزامنة شيت فرح وعبده من Google Sheets',
+        'error'
+      );
+    } finally {
+      setSyncingTeamSheets(false);
+    }
+  };
+
+  const handleImportTeamSheetCsvFallback = (params: {
+    team: 'farah' | 'abdo';
+    csvText: string;
+    tabHint: string;
+  }) => {
+    const parsed = parseTeamSheetCsvFallback({
+      team: params.team,
+      csvText: params.csvText,
+      tabHint: params.tabHint,
+      teamUsers,
+    });
+    if (parsed.leads.length === 0) {
+      pushToast('لم يتم العثور على صفوف عملاء صالحة في النص الملصق.', 'error');
+      return;
+    }
+    mergeSyncedTeamLeadsAndInspections(parsed.leads, parsed.inspections);
+    setTeamSheetsLastSyncedAt(new Date().toISOString());
+    pushToast(
+      `تم استيراد ${parsed.leads.length} عميل و ${parsed.inspections.length} معاينة لفريق ${
+        params.team === 'farah' ? 'فرح' : 'عبده'
+      }`,
+      'success'
+    );
+  };
+
+  const handleCreateSalesTask = async (payload: {
+    title: string;
+    description: string;
+    assigned_to_email: string;
+    assigned_to_name: string;
+    team_id: TeamId;
+    due_date: string;
+    priority: TaskPriority;
+    lead_ref?: string;
+  }) => {
+    if (!effectiveUser) return;
+    if (!firebaseUser) {
+      const created: SalesTaskItem = {
+        id: `task_preview_${Date.now()}`,
+        title: payload.title,
+        description: payload.description,
+        assigned_to_email: payload.assigned_to_email.toLowerCase(),
+        assigned_to_name: payload.assigned_to_name,
+        team_id: payload.team_id,
+        assigned_by_email: effectiveUser.email.toLowerCase(),
+        assigned_by_name: effectiveUser.display_name,
+        due_date: payload.due_date,
+        priority: payload.priority,
+        status: 'PENDING',
+        lead_ref: payload.lead_ref || null,
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+      };
+      setSalesTasks((prev) => [created, ...prev]);
+      pushToast(`تم توزيع المهمة إلى ${payload.assigned_to_name} (وضع المعاينة)`, 'success');
+      return;
+    }
+    try {
+      const created = await createSalesTaskInFirestore(payload, effectiveUser);
+      setSalesTasks((prev) => [created, ...prev]);
+      pushToast(`تم توزيع المهمة إلى ${payload.assigned_to_name} بنجاح`, 'success');
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'تعذر توزيع المهمة', 'error');
+      throw err;
+    }
+  };
+
+  const handleUpdateSalesTaskStatus = async (taskId: string, status: TaskStatus) => {
+    if (!firebaseUser) {
+      setSalesTasks((prev) =>
+        prev.map((t) =>
+          t.id === taskId ? { ...t, status, updated_at: new Date().toISOString() } : t
+        )
+      );
+      pushToast('تم تحديث حالة المهمة', 'success');
+      return;
+    }
+    try {
+      await updateSalesTaskStatusInFirestore(taskId, status);
+      setSalesTasks((prev) =>
+        prev.map((t) =>
+          t.id === taskId ? { ...t, status, updated_at: new Date().toISOString() } : t
+        )
+      );
+      pushToast('تم تحديث حالة المهمة بنجاح', 'success');
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'تعذر تحديث المهمة', 'error');
+    }
+  };
+
+  const handleCreateSalesEvaluation = async (payload: {
+    target_email: string;
+    target_name: string;
+    team_id: TeamId;
+    rating: number;
+    note: string;
+    eval_type: EvaluationType;
+    date_key: string;
+  }) => {
+    if (!effectiveUser) return;
+    if (!firebaseUser) {
+      const roleLabel =
+        effectiveUser.role === 'CEO'
+          ? 'المدير التنفيذي'
+          : effectiveUser.org_role === 'SALES_MANAGER' || effectiveUser.role === 'ADMIN'
+            ? 'مدير المبيعات'
+            : 'تيم ليدر';
+      const created: SalesEvaluationItem = {
+        id: `eval_preview_${Date.now()}`,
+        target_email: payload.target_email.toLowerCase(),
+        target_name: payload.target_name,
+        team_id: payload.team_id,
+        evaluator_email: effectiveUser.email.toLowerCase(),
+        evaluator_name: effectiveUser.display_name,
+        evaluator_role_label: roleLabel,
+        rating: payload.rating,
+        note: payload.note,
+        eval_type: payload.eval_type,
+        date_key: payload.date_key,
+        created_at: new Date().toISOString(),
+      };
+      setSalesEvaluations((prev) => [created, ...prev]);
+      pushToast(`تم حفظ التقييم لـ ${payload.target_name} (وضع المعاينة)`, 'success');
+      return;
+    }
+    try {
+      const created = await createSalesEvaluationInFirestore(payload, effectiveUser);
+      setSalesEvaluations((prev) => [created, ...prev]);
+      pushToast(`تم حفظ التقييم والملاحظة لـ ${payload.target_name} بنجاح`, 'success');
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'تعذر حفظ التقييم', 'error');
+      throw err;
+    }
+  };
+
+  const handleCreatePresentationBooking = async (
+    payload: CreatePresentationBookingPayload
+  ): Promise<PresentationBooking> => {
+    if (!effectiveUser) throw new Error('يرجى تسجيل الدخول أولاً');
+    if (!firebaseUser) {
+      const nowIso = new Date().toISOString();
+      const created: PresentationBooking = {
+        id: `pb_preview_${Date.now()}`,
+        booking_code: `PB-${String(Date.now()).slice(-4)}`,
+        employee_email: effectiveUser.email.toLowerCase(),
+        employee_name: effectiveUser.display_name,
+        team_id: effectiveUser.team_id || 'independent',
+        date_key: payload.date_key,
+        time_slot: payload.time_slot,
+        timezone: 'Africa/Cairo',
+        unit_code: payload.unit_code.trim().toUpperCase(),
+        client_name: payload.client_name,
+        notes: payload.notes,
+        status: 'CONFIRMED',
+        created_at: nowIso,
+        updated_at: nowIso,
+      };
+      setPresentationBookings((prev) => [created, ...prev]);
+      pushToast(
+        `تم تأكيد حجز البرزنتيشن للوحدة ${created.unit_code} الساعة ${created.time_slot} (وضع المعاينة)`,
+        'success'
+      );
+      return created;
+    }
+    try {
+      const created = await createPresentationBookingInFirestore(payload, effectiveUser);
+      setPresentationBookings((prev) => [created, ...prev]);
+      pushToast(
+        `تم تأكيد حجز البرزنتيشن (${created.booking_code}) للوحدة ${created.unit_code}`,
+        'success'
+      );
+      return created;
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'تعذر تأكيد حجز الموعد', 'error');
+      throw err;
+    }
+  };
+
+  const handleUpdatePresentationBookingStatus = async (
+    bookingId: string,
+    status: PresentationBookingStatus
+  ) => {
+    if (!firebaseUser) {
+      setPresentationBookings((prev) =>
+        prev.map((b) =>
+          b.id === bookingId ? { ...b, status, updated_at: new Date().toISOString() } : b
+        )
+      );
+      pushToast('تم تحديث حالة حجز البرزنتيشن', 'success');
+      return;
+    }
+    try {
+      await updatePresentationBookingStatusInFirestore(bookingId, status);
+      setPresentationBookings((prev) =>
+        prev.map((b) =>
+          b.id === bookingId ? { ...b, status, updated_at: new Date().toISOString() } : b
+        )
+      );
+      pushToast('تم تحديث حالة حجز البرزنتيشن بنجاح', 'success');
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'تعذر تحديث حالة الحجز', 'error');
+    }
+  };
+
   const handleUpdateUnit = async (
     unitId: number,
     payload: { status?: UnitStatus; is_featured?: boolean }
@@ -1333,14 +1891,20 @@ export default function App() {
     }
   };
 
-  const handleCreateBuyerRequest = async (payload: BuyerRequestPayload) => {
+  const handleCreateBuyerRequest = async (
+    payload: BuyerRequestPayload & { team_id?: TeamId }
+  ) => {
     if (!effectiveUser) return;
     if (!firebaseUser) {
       const nextId = Math.max(100, ...leads.map((l) => l.id)) + 1;
+      const budgetM =
+        payload.budget_egp >= 1_000_000
+          ? `${Number((payload.budget_egp / 1_000_000).toFixed(1))} مليون`
+          : `${payload.budget_egp}`;
       const created: LeadWithDocId = {
         doc_id: `preview_lead_${nextId}`,
         id: nextId,
-        ref_code: `TD-${9000 + nextId}`,
+        ref_code: `#${9000 + nextId}`,
         client_name: payload.client_name,
         client_phone: payload.client_phone,
         phone_unlocked: true,
@@ -1351,11 +1915,19 @@ export default function App() {
         assigned_sales_id: effectiveUser.id,
         assigned_sales_email: payload.assigned_sales_email || effectiveUser.email,
         assigned_sales_name: payload.assigned_sales_name || effectiveUser.display_name,
+        team_id: payload.team_id || effectiveUser.team_id || 'independent',
+        assigned_by_name: effectiveUser.display_name,
+        is_hot: false,
+        is_near: false,
+        unit_summary: `طلب شراء • ${payload.interest_district} • ${budgetM}`,
+        feedback_history: [],
+        lead_date: new Date().toISOString().slice(0, 10),
+        source_sheet: 'crm',
         notes: payload.notes,
         created_at: new Date().toISOString(),
       };
       setLeads((prev) => [created, ...prev]);
-      pushToast(`تم تسجيل طلب العميل ${created.client_name} (وضع المعاينة)`, 'success');
+      pushToast(`تم تسجيل وإسناد العميل ${created.client_name} (وضع المعاينة)`, 'success');
       return;
     }
     try {
@@ -1378,7 +1950,7 @@ export default function App() {
         unitType: payload.unit_type,
         finishing: payload.finishing,
         orientation: payload.orientation,
-        sequenceNumber: 801 + (units.length % 40),
+        sequenceNumber: computeNextSalesSequence(activeSalesAllocation, catalogUnits),
       });
       const cover =
         payload.unit_type === 'فيلا مستقلة'
@@ -1453,6 +2025,10 @@ export default function App() {
         role: payload.role,
         sales_alias: payload.display_name,
         title_ar: payload.title_ar,
+        team_id: payload.team_id || 'independent',
+        org_role:
+          payload.org_role ||
+          (payload.role === 'CEO' || payload.role === 'ADMIN' ? 'SALES_MANAGER' : 'SALES_REP'),
         allowed_pages: payload.allowed_pages,
         is_active: true,
         responder_form_url: payload.responder_form_url,
@@ -1492,6 +2068,8 @@ export default function App() {
       role?: UserRole;
       allowed_pages?: PageKey[];
       is_active?: boolean;
+      team_id?: TeamId;
+      org_role?: OrgRole;
     }
   ) => {
     const target = teamUsers.find((u) => u.id === userId);
@@ -1561,15 +2139,63 @@ export default function App() {
     { key: 'system', title: 'الإعدادات' },
   ];
 
-  const renderSidebarContent = () => (
+  const renderSidebarContent = (isMobileDrawer = false) => (
     <div className="flex flex-col h-full">
       {/* Brand */}
-      <div className="px-5 py-4 border-b border-slate-200/80 dark:border-slate-800/80">
+      <div className="px-5 py-4 border-b border-slate-200/80 dark:border-slate-800/80 flex items-center justify-between gap-2">
         <TopDealLogo />
+        {isMobileDrawer && (
+          <button
+            type="button"
+            aria-label="إغلاق القائمة"
+            onClick={() => setMobileMenuOpen(false)}
+            className="lg:hidden min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        )}
       </div>
 
+      {/* CEO Live Role Preview inside Mobile Drawer */}
+      {isMobileDrawer && realUser.role === 'CEO' && teamUsers.length > 0 && (
+        <div className="px-4 py-3 border-b border-slate-200/80 dark:border-slate-800/80 bg-slate-50/70 dark:bg-slate-900/40">
+          <label
+            htmlFor="mobile-preview-switcher"
+            className="flex items-center gap-1.5 text-[11px] font-bold text-slate-500 dark:text-slate-400 mb-1.5"
+          >
+            <Eye className="w-3.5 h-3.5 text-[#D4AF37]" />
+            <span>معاينة البوابة بصلاحية عضو</span>
+          </label>
+          <select
+            id="mobile-preview-switcher"
+            value={previewUserId || realUser.id}
+            onChange={(e) => {
+              const nextId = e.target.value === realUser.id ? null : e.target.value;
+              setPreviewUserId(nextId);
+              const target = teamUsers.find((u) => u.id === e.target.value);
+              if (target) {
+                pushToast(
+                  `معاينة الصفحات المصرحة لـ: ${target.display_name} (${ROLE_LABELS_AR[target.role]})`,
+                  'info'
+                );
+              }
+              setMobileMenuOpen(false);
+            }}
+            className="w-full min-h-[44px] px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0F172A] text-xs font-bold text-slate-800 dark:text-slate-100 focus:outline-none focus:border-[#D4AF37]"
+          >
+            {teamUsers
+              .filter((u) => u.is_active)
+              .map((u) => (
+                <option key={u.id} value={u.id}>
+                  {u.display_name} ({ROLE_LABELS_AR[u.role]})
+                </option>
+              ))}
+          </select>
+        </div>
+      )}
+
       {/* Grouped Navigation */}
-      <nav className="flex-1 px-3 py-4 space-y-5 overflow-y-auto" aria-label="التنقل الرئيسي">
+      <nav className="flex-1 px-3 py-4 space-y-5 overflow-y-auto overscroll-y-contain" aria-label="التنقل الرئيسي">
         {navGroups.map((group) => {
           const items = navItems.filter((i) => i.group === group.key);
           if (items.length === 0) return null;
@@ -1592,7 +2218,7 @@ export default function App() {
                       setActiveTab(item.id);
                       setMobileMenuOpen(false);
                     }}
-                    className={`w-full flex items-center justify-between gap-2.5 px-3 py-2 rounded-lg text-[13px] transition-colors cursor-pointer whitespace-nowrap ${
+                    className={`w-full min-h-[44px] flex items-center justify-between gap-2.5 px-3 py-2.5 rounded-xl text-[13px] transition-colors cursor-pointer whitespace-nowrap ${
                       isActive
                         ? 'bg-slate-900 text-white dark:bg-[#D4AF37]/15 dark:text-[#E5C158] font-bold'
                         : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100/80 dark:hover:bg-slate-800/50 hover:text-slate-900 dark:hover:text-white font-medium'
@@ -1632,7 +2258,7 @@ export default function App() {
       </nav>
 
       {/* Clean Account & Utility Footer */}
-      <div className="p-3.5 border-t border-slate-200/80 dark:border-slate-800/80 space-y-2.5">
+      <div className="p-3.5 pb-[max(0.875rem,env(safe-area-inset-bottom))] border-t border-slate-200/80 dark:border-slate-800/80 space-y-2.5">
         <PWAInstallButton fullWidth />
 
         <div className="px-1.5">
@@ -1644,14 +2270,14 @@ export default function App() {
           </div>
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-2">
           <button
             type="button"
             onClick={() => setDarkMode((prev) => !prev)}
             aria-label={darkMode ? 'التبديل للوضع النهاري' : 'التبديل للوضع الليلي'}
-            className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap"
+            className="flex-1 min-h-[44px] inline-flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
           >
-            {darkMode ? <Sun className="w-3.5 h-3.5 text-[#D4AF37]" /> : <Moon className="w-3.5 h-3.5" />}
+            {darkMode ? <Sun className="w-4 h-4 text-[#D4AF37]" /> : <Moon className="w-4 h-4" />}
             <span>{darkMode ? 'نهاري' : 'ليلي'}</span>
           </button>
 
@@ -1659,18 +2285,18 @@ export default function App() {
             <button
               type="button"
               onClick={handleLogout}
-              className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:border-rose-400 hover:text-rose-600 dark:hover:text-rose-400 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap"
+              className="flex-1 min-h-[44px] inline-flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:border-rose-400 hover:text-rose-600 dark:hover:text-rose-400 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
             >
-              <LogOut className="w-3.5 h-3.5" />
+              <LogOut className="w-4 h-4" />
               <span>خروج</span>
             </button>
           ) : (
             <button
               type="button"
               onClick={() => setShowLoginScreen(true)}
-              className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-200 hover:border-[#D4AF37] text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
+              className="flex-1 min-h-[44px] inline-flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-200 hover:border-[#D4AF37] text-xs font-bold transition-colors cursor-pointer whitespace-nowrap"
             >
-              <KeyRound className="w-3.5 h-3.5 text-[#D4AF37]" />
+              <KeyRound className="w-4 h-4 text-[#D4AF37]" />
               <span>دخول</span>
             </button>
           )}
@@ -1679,33 +2305,36 @@ export default function App() {
     </div>
   );
 
-  // Pick up to 4 priority tabs for the native-feel mobile bottom navigation bar
+  const showMobileRegisterSlot = effectiveUser.role !== 'VIEWER';
+  const mobileSlotLimit = showMobileRegisterSlot ? 3 : 3;
+
+  // Pick up to 3 priority tabs (leaving room for center + Register and More) for the mobile bottom bar
   const mobileBottomNavItems = (() => {
     const preferredOrder: PageKey[] =
       effectiveUser.role === 'VIEWER'
         ? ['featured', 'finished', 'half_finished']
-        : effectiveUser.role === 'SALES'
-          ? ['featured', 'finished', 'leads', 'phone_requests']
-          : ['dashboard', 'featured', 'finished', 'permissions'];
+        : effectiveUser.role === 'SALES' && effectiveUser.org_role !== 'SALES_MANAGER'
+          ? ['leads', 'presentation_booking', 'featured']
+          : ['dashboard', 'team_follow_up', 'presentation_booking'];
     const selected: typeof navItems = [];
     for (const key of preferredOrder) {
       const found = navItems.find((i) => i.id === key);
-      if (found && selected.length < 4) selected.push(found);
+      if (found && selected.length < mobileSlotLimit) selected.push(found);
     }
     for (const item of navItems) {
-      if (selected.length >= 4) break;
+      if (selected.length >= mobileSlotLimit) break;
       if (!selected.some((s) => s.id === item.id)) selected.push(item);
     }
     return selected;
   })();
 
-  const hasMoreMobileTabs = navItems.length > mobileBottomNavItems.length;
+  const hasMoreMobileTabs = navItems.length > mobileBottomNavItems.length || effectiveUser.role !== 'VIEWER';
 
   return (
-    <div className="min-h-screen flex bg-[#F8FAFC] dark:bg-[#0B1120] text-slate-900 dark:text-slate-100">
+    <div className="min-h-dvh flex bg-[#F8FAFC] dark:bg-[#0B1120] text-slate-900 dark:text-slate-100">
       <OfflineIndicator />
       <aside className="hidden lg:block w-60 shrink-0 border-l border-slate-200/80 dark:border-slate-800/80 bg-white dark:bg-[#111827] sticky top-0 h-screen">
-        {renderSidebarContent()}
+        {renderSidebarContent(false)}
       </aside>
 
       {mobileMenuOpen && (
@@ -1714,32 +2343,35 @@ export default function App() {
           onClick={() => setMobileMenuOpen(false)}
         >
           <aside
-            className="w-68 max-w-[85vw] h-full bg-white dark:bg-[#111827] border-l border-slate-200 dark:border-slate-800 shadow-2xl"
+            className="w-76 max-w-[86vw] h-full bg-white dark:bg-[#111827] border-l border-slate-200 dark:border-slate-800 shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
-            {renderSidebarContent()}
+            {renderSidebarContent(true)}
           </aside>
         </div>
       )}
 
       <div className="flex-1 min-w-0 flex flex-col">
-        {/* Clean, Single-Row SaaS Top Bar */}
-        <header className="sticky top-0 z-30 border-b border-slate-200/80 dark:border-slate-800/80 bg-white/90 dark:bg-[#0B1120]/90 backdrop-blur-md">
-          <div className="max-w-[1360px] mx-auto px-4 sm:px-6 lg:px-8 h-14 flex items-center justify-between gap-4">
-            {/* Breadcrumb / Current View */}
-            <div className="flex items-center gap-3 min-w-0">
+        {/* Compact Mobile App Bar + Clean Desktop Top Bar */}
+        <header className="sticky top-0 z-30 border-b border-slate-200/80 dark:border-slate-800/80 bg-white/95 dark:bg-[#0B1120]/95 backdrop-blur-md">
+          <div className="max-w-[1360px] mx-auto px-3 sm:px-6 lg:px-8 h-12 lg:h-14 flex items-center justify-between gap-2 sm:gap-4">
+            {/* Start Zone: Menu + Brand / Current View */}
+            <div className="flex items-center gap-2 sm:gap-3 min-w-0">
               <button
                 type="button"
                 aria-label="فتح القائمة"
                 onClick={() => setMobileMenuOpen(true)}
-                className="lg:hidden p-2 rounded-lg border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-200 cursor-pointer"
+                className="lg:hidden min-h-[44px] min-w-[44px] -mr-1 flex items-center justify-center rounded-xl text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800/70 cursor-pointer shrink-0"
               >
-                <Menu className="w-4 h-4" />
+                <Menu className="w-5 h-5" />
               </button>
-              <div className="lg:hidden">
+              <div className="lg:hidden shrink-0">
                 <TopDealLogo compact />
               </div>
-              <div className="hidden sm:flex items-center gap-2 text-sm min-w-0">
+              <span className="lg:hidden text-xs font-bold text-slate-600 dark:text-slate-300 truncate max-w-[130px] sm:max-w-xs">
+                {activeNavItem?.label || 'توب ديل'}
+              </span>
+              <div className="hidden lg:flex items-center gap-2 text-sm min-w-0">
                 <span className="text-slate-400 dark:text-slate-500 font-medium whitespace-nowrap">
                   توب ديل
                 </span>
@@ -1750,10 +2382,10 @@ export default function App() {
               </div>
             </div>
 
-            {/* Quiet Actions */}
-            <div className="flex items-center gap-2 shrink-0">
+            {/* End Zone: Quiet Contextual Actions */}
+            <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
               {realUser.role === 'CEO' && teamUsers.length > 0 && (
-                <div className="hidden md:flex items-center gap-1.5">
+                <div className="hidden lg:flex items-center gap-1.5">
                   <Eye className="w-3.5 h-3.5 text-slate-400 shrink-0" />
                   <select
                     aria-label="معاينة البوابة بصلاحية عضو آخر"
@@ -1790,11 +2422,11 @@ export default function App() {
                     type="button"
                     onClick={() => setActiveTab('phone_requests')}
                     aria-label="طلبات الأرقام المعلقة"
-                    className="relative p-2 rounded-lg border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                    className="relative min-h-[44px] min-w-[44px] lg:min-h-[36px] lg:min-w-[36px] flex items-center justify-center rounded-xl lg:rounded-lg lg:border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
                   >
-                    <Bell className="w-4 h-4" />
+                    <Bell className="w-4.5 h-4.5 lg:w-4 lg:h-4" />
                     {pendingCount > 0 && (
-                      <span className="absolute -top-1 -left-1 min-w-4 h-4 px-1 rounded-full bg-rose-600 text-white text-[10px] font-bold font-mono-tabular flex items-center justify-center">
+                      <span className="absolute top-1.5 left-1.5 lg:-top-1 lg:-left-1 min-w-4 h-4 px-1 rounded-full bg-rose-600 text-white text-[10px] font-bold font-mono-tabular flex items-center justify-center">
                         {pendingCount}
                       </span>
                     )}
@@ -1805,7 +2437,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => setRegisterLauncherOpen(true)}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#D4AF37] hover:bg-[#c5a02e] text-[#0F172A] text-xs font-bold transition-colors cursor-pointer whitespace-nowrap"
+                  className="hidden lg:inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#D4AF37] hover:bg-[#c5a02e] text-[#0F172A] text-xs font-bold transition-colors cursor-pointer whitespace-nowrap"
                 >
                   <FilePlus2 className="w-3.5 h-3.5" />
                   <span>تسجيل جديد</span>
@@ -1818,19 +2450,18 @@ export default function App() {
         {/* Preview Banner when CEO is testing another user's permissions */}
         {isPreviewing && (
           <div className="border-b border-[#D4AF37]/30 bg-[#D4AF37]/10">
-            <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="max-w-7xl mx-auto px-3.5 sm:px-6 lg:px-8 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
               <div className="flex items-center gap-2 text-slate-800 dark:text-amber-100 font-semibold">
                 <UserCheck className="w-4 h-4 text-[#D4AF37] shrink-0" />
                 <span>
-                  وضع المعاينة الحية: ترى الآن بالضبط الصفحات والبيانات المسموحة لـ{' '}
-                  <strong>{effectiveUser.display_name}</strong> ({effectiveUser.role} —{' '}
-                  {effectiveUser.allowed_pages.length} صفحات).
+                  معاينة صلاحيات:{' '}
+                  <strong>{effectiveUser.display_name}</strong> ({ROLE_LABELS_AR[effectiveUser.role]})
                 </span>
               </div>
               <button
                 type="button"
                 onClick={() => setPreviewUserId(null)}
-                className="text-[#9c7d1d] dark:text-[#D4AF37] font-extrabold hover:underline whitespace-nowrap cursor-pointer"
+                className="text-[#9c7d1d] dark:text-[#D4AF37] font-extrabold hover:underline whitespace-nowrap cursor-pointer min-h-[32px]"
               >
                 العودة لحساب المدير التنفيذي
               </button>
@@ -1841,7 +2472,7 @@ export default function App() {
         {/* First-Run Firestore Database Initialization Banner for CEO/Admin */}
         {!appMeta.initialized && isRealAdminOrCeo && !isPreviewing && !loading && (
           <div className="border-b border-emerald-500/30 bg-emerald-500/10">
-            <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+            <div className="max-w-7xl mx-auto px-3.5 sm:px-6 lg:px-8 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
               <div className="flex items-center gap-2.5 text-slate-800 dark:text-emerald-100 font-bold">
                 <Database className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
                 <span>
@@ -1853,7 +2484,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => setActiveTab('master_db')}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold cursor-pointer whitespace-nowrap"
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold cursor-pointer whitespace-nowrap"
                 >
                   <FileSpreadsheet className="w-3.5 h-3.5" />
                   <span>استيراد Master Mother Sheet</span>
@@ -1862,7 +2493,7 @@ export default function App() {
                   type="button"
                   disabled={initializingDb}
                   onClick={handleInitializeBaseline}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#D4AF37] hover:bg-[#c5a02e] text-[#0F172A] font-extrabold cursor-pointer disabled:opacity-60 whitespace-nowrap"
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#D4AF37] hover:bg-[#c5a02e] text-[#0F172A] font-extrabold cursor-pointer disabled:opacity-60 whitespace-nowrap"
                 >
                   <span>{initializingDb ? 'جاري التهيئة...' : 'تهيئة بيانات الشروق المبدئية'}</span>
                 </button>
@@ -1871,7 +2502,7 @@ export default function App() {
           </div>
         )}
 
-        <main className="flex-1 max-w-[1360px] w-full mx-auto px-4 sm:px-6 lg:px-8 py-5 pb-24 lg:pb-8">
+        <main className="flex-1 max-w-[1360px] w-full mx-auto px-3.5 sm:px-6 lg:px-8 py-4 sm:py-5 pb-[calc(4.75rem+env(safe-area-inset-bottom))] lg:pb-8">
           {activeTab === 'dashboard' && effectiveUser.allowed_pages.includes('dashboard') && (
             <DashboardTab
               summary={dashboard}
@@ -1902,6 +2533,55 @@ export default function App() {
               }
             />
           )}
+
+          {activeTab === 'team_follow_up' &&
+            canAccessTeamFollowUp(effectiveUser) &&
+            effectiveUser.allowed_pages.includes('team_follow_up') && (
+              <TeamFollowUpTab
+                currentUser={effectiveUser}
+                teamUsers={teamUsers}
+                leads={leads}
+                tasks={salesTasks}
+                evaluations={salesEvaluations}
+                repBaseline={createSeedTeamRepPerformance()}
+                inspections={teamInspections}
+                sheetRepRows={sheetRepRows}
+                farahSheetUrl={appMeta.farah_sheet_url || localTeamSheetUrls.farah}
+                abdoSheetUrl={appMeta.abdo_sheet_url || localTeamSheetUrls.abdo}
+                syncingSheets={syncingTeamSheets}
+                lastSyncedAt={teamSheetsLastSyncedAt}
+                syncWarnings={teamSheetsWarnings}
+                loading={loading}
+                onSaveSheetUrls={handleSaveTeamSheetUrls}
+                onSyncGoogleSheets={handleSyncDualTeamSheets}
+                onImportCsvFallback={handleImportTeamSheetCsvFallback}
+                onCreateTask={handleCreateSalesTask}
+                onUpdateTaskStatus={handleUpdateSalesTaskStatus}
+                onCreateEvaluation={handleCreateSalesEvaluation}
+                onReassignLead={handleReassignLead}
+                onOpenAssignLead={() => setBuyerModalOpen(true)}
+                onNavigateLeads={
+                  effectiveUser.allowed_pages.includes('leads')
+                    ? () => setActiveTab('leads')
+                    : undefined
+                }
+                onToast={pushToast}
+              />
+            )}
+
+          {activeTab === 'presentation_booking' &&
+            effectiveUser.allowed_pages.includes('presentation_booking') && (
+              <PresentationBookingTab
+                currentUser={effectiveUser}
+                teamUsers={teamUsers}
+                bookings={presentationBookings}
+                units={catalogUnits}
+                loading={loading}
+                onCreateBooking={handleCreatePresentationBooking}
+                onUpdateBookingStatus={handleUpdatePresentationBookingStatus}
+                onToast={pushToast}
+              />
+            )}
 
           {activeTab === 'admin_sheet' &&
             (effectiveUser.role === 'CEO' || effectiveUser.role === 'ADMIN') &&
@@ -1981,6 +2661,7 @@ export default function App() {
               onSyncGoogleDrive={handleSyncGoogleDriveCatalog}
               onSelectUnit={(u) => setSelectedUnitId(u.id)}
               onOpenSellerModal={() => setSellerModalOpen(true)}
+              onToast={pushToast}
             />
           )}
 
@@ -2002,6 +2683,7 @@ export default function App() {
               onSyncGoogleDrive={handleSyncGoogleDriveCatalog}
               onSelectUnit={(u) => setSelectedUnitId(u.id)}
               onOpenSellerModal={() => setSellerModalOpen(true)}
+              onToast={pushToast}
             />
           )}
 
@@ -2024,15 +2706,19 @@ export default function App() {
                 onSyncGoogleDrive={handleSyncGoogleDriveCatalog}
                 onSelectUnit={(u) => setSelectedUnitId(u.id)}
                 onOpenSellerModal={() => setSellerModalOpen(true)}
+                onToast={pushToast}
               />
             )}
 
           {activeTab === 'leads' && effectiveUser.allowed_pages.includes('leads') && (
             <LeadsTab
               leads={leads}
-              activeRole={effectiveUser.role}
+              currentUser={effectiveUser}
+              teamUsers={teamUsers}
               loading={loading}
               onUpdateStatus={handleUpdateLeadStatus}
+              onSubmitFeedback={handleSubmitLeadFeedback}
+              onReassignLead={handleReassignLead}
               onRequestLeadPhone={handleRequestLeadPhone}
               onOpenBuyerModal={() => setBuyerModalOpen(true)}
               onToast={pushToast}
@@ -2102,13 +2788,13 @@ export default function App() {
         </footer>
       </div>
 
-      {/* Native-Feel Mobile Bottom Navigation Bar */}
+      {/* Native-Feel Thumb-Zone Mobile Bottom Navigation Bar */}
       <nav
         aria-label="شريط التنقل السريع للموبايل"
         className="lg:hidden fixed bottom-0 inset-x-0 z-40 border-t border-slate-200/90 dark:border-slate-800/90 bg-white/95 dark:bg-[#0F172A]/95 backdrop-blur-md pb-[env(safe-area-inset-bottom)]"
       >
-        <div className="flex items-stretch justify-around px-1 h-16">
-          {mobileBottomNavItems.map((item) => {
+        <div className="flex items-stretch justify-around px-1 h-14">
+          {mobileBottomNavItems.slice(0, 2).map((item) => {
             const Icon = item.icon;
             const isActive = activeTab === item.id;
             return (
@@ -2116,14 +2802,14 @@ export default function App() {
                 key={item.id}
                 type="button"
                 onClick={() => setActiveTab(item.id)}
-                className={`relative flex-1 flex flex-col items-center justify-center gap-1 min-w-0 px-1 transition-colors cursor-pointer ${
+                className={`relative flex-1 flex flex-col items-center justify-center gap-1 min-w-0 min-h-[44px] px-1 transition-colors cursor-pointer ${
                   isActive
                     ? 'text-[#9c7d1d] dark:text-[#D4AF37]'
                     : 'text-slate-500 dark:text-slate-400'
                 }`}
               >
                 {isActive && (
-                  <span className="absolute top-0 inset-x-3 h-0.5 rounded-full bg-[#D4AF37]" />
+                  <span className="absolute top-0 inset-x-4 h-0.5 rounded-full bg-[#D4AF37]" />
                 )}
                 <span className="relative">
                   <Icon className="w-5 h-5" />
@@ -2139,11 +2825,57 @@ export default function App() {
               </button>
             );
           })}
+
+          {showMobileRegisterSlot && (
+            <button
+              type="button"
+              onClick={() => setRegisterLauncherOpen(true)}
+              aria-label="تسجيل وحدة أو عميل جديد"
+              className="flex-1 flex flex-col items-center justify-center min-w-0 min-h-[44px] px-1 cursor-pointer"
+            >
+              <span className="w-11 h-9 rounded-xl bg-[#D4AF37] text-[#0F172A] flex items-center justify-center shadow-sm active:scale-95 transition-transform">
+                <PlusCircle className="w-5 h-5" />
+              </span>
+            </button>
+          )}
+
+          {mobileBottomNavItems.slice(2).map((item) => {
+            const Icon = item.icon;
+            const isActive = activeTab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setActiveTab(item.id)}
+                className={`relative flex-1 flex flex-col items-center justify-center gap-1 min-w-0 min-h-[44px] px-1 transition-colors cursor-pointer ${
+                  isActive
+                    ? 'text-[#9c7d1d] dark:text-[#D4AF37]'
+                    : 'text-slate-500 dark:text-slate-400'
+                }`}
+              >
+                {isActive && (
+                  <span className="absolute top-0 inset-x-4 h-0.5 rounded-full bg-[#D4AF37]" />
+                )}
+                <span className="relative">
+                  <Icon className="w-5 h-5" />
+                  {item.id === 'phone_requests' && (item.badge ?? 0) > 0 && (
+                    <span className="absolute -top-1 -left-2 min-w-4 h-4 px-1 rounded-full bg-rose-600 text-white text-[9px] font-bold font-mono-tabular flex items-center justify-center">
+                      {item.badge}
+                    </span>
+                  )}
+                </span>
+                <span className="text-[10px] font-bold truncate max-w-full leading-none">
+                  {item.label}
+                </span>
+              </button>
+            );
+          })}
+
           {hasMoreMobileTabs && (
             <button
               type="button"
               onClick={() => setMobileMenuOpen(true)}
-              className="flex-1 flex flex-col items-center justify-center gap-1 min-w-0 px-1 text-slate-500 dark:text-slate-400 cursor-pointer"
+              className="flex-1 flex flex-col items-center justify-center gap-1 min-w-0 min-h-[44px] px-1 text-slate-500 dark:text-slate-400 cursor-pointer"
             >
               <Menu className="w-5 h-5" />
               <span className="text-[10px] font-bold leading-none">المزيد</span>
@@ -2166,7 +2898,13 @@ export default function App() {
         onClose={() => setBuyerModalOpen(false)}
         onSubmit={handleCreateBuyerRequest}
         teamUsers={teamUsers}
-        canAssignSales={effectiveUser.role === 'CEO' || effectiveUser.role === 'ADMIN'}
+        canAssignSales={
+          effectiveUser.role === 'CEO' ||
+          effectiveUser.role === 'ADMIN' ||
+          effectiveUser.org_role === 'SALES_MANAGER' ||
+          effectiveUser.org_role === 'TEAM_LEADER'
+        }
+        currentUser={effectiveUser}
       />
 
       <SellerUnitModal
@@ -2174,6 +2912,7 @@ export default function App() {
         onClose={() => setSellerModalOpen(false)}
         onSubmit={handleCreateSellerUnit}
         activeAllocation={activeSalesAllocation}
+        units={catalogUnits}
         responderFormUrl={
           activeSalesAllocation?.responder_form_url || masterDb?.default_responder_form_url
         }
@@ -2185,6 +2924,9 @@ export default function App() {
         currentUser={effectiveUser}
         forms={salesForms}
         activeAllocation={activeSalesAllocation}
+        allocations={masterDb?.allocations ?? []}
+        units={catalogUnits}
+        defaultResponderFormUrl={masterDb?.default_responder_form_url}
         onOpenInternalUnit={() => setSellerModalOpen(true)}
         onOpenInternalLead={() => setBuyerModalOpen(true)}
         onOpenAddForm={
@@ -2203,7 +2945,7 @@ export default function App() {
         onSubmit={handleCreateSalesForm}
       />
 
-      <div className="fixed bottom-20 lg:bottom-5 left-5 z-50 space-y-2 max-w-sm w-[calc(100vw-2.5rem)] pointer-events-none">
+      <div className="fixed bottom-[calc(4.25rem+env(safe-area-inset-bottom))] lg:bottom-5 left-4 right-4 sm:right-auto sm:left-5 z-50 space-y-2 sm:max-w-sm pointer-events-none">
         {toasts.map((toast) => (
           <div
             key={toast.id}
@@ -2222,7 +2964,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => setToasts((prev) => prev.filter((t) => t.id !== toast.id))}
-              className="opacity-75 hover:opacity-100 cursor-pointer"
+              className="opacity-75 hover:opacity-100 cursor-pointer min-w-[32px] min-h-[32px] flex items-center justify-center"
             >
               <X className="w-3.5 h-3.5" />
             </button>

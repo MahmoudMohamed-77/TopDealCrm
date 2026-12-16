@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import {
   Building2,
   Camera,
+  Check,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
@@ -12,6 +13,7 @@ import {
   ImageOff,
   Loader2,
   Lock,
+  MessageCircle,
   PauseCircle,
   Play,
   RefreshCw,
@@ -19,6 +21,7 @@ import {
   SlidersHorizontal,
   Star,
   Unlock,
+  X,
   XCircle,
 } from 'lucide-react';
 import { getCachedGoogleAccessToken } from '../services/googleAuth';
@@ -31,7 +34,7 @@ import {
   type FolderMediaPayload,
 } from '../services/googleDrivePhotos';
 import { EL_SHOROUK_DISTRICTS, type PropertyUnit, type UserRole } from '../types';
-import { formatEgp } from '../utils/format';
+import { buildWhatsAppUnitPitch, formatEgp } from '../utils/format';
 import { matchesAnyField } from '../utils/searchNormalize';
 import { DriveImage } from './DriveImage';
 
@@ -60,6 +63,7 @@ interface PropertyCatalogTabProps {
   onSyncGoogleDrive?: (folderUrl: string, optionalSheetUrl?: string) => Promise<void>;
   onSelectUnit: (unit: PropertyUnit) => void;
   onOpenSellerModal: () => void;
+  onToast?: (message: string, tone?: 'success' | 'info' | 'error') => void;
 }
 
 const PRICE_RANGES = [
@@ -88,11 +92,14 @@ export function PropertyCatalogTab({
   onSyncGoogleDrive,
   onSelectUnit,
   onOpenSellerModal,
+  onToast,
 }: PropertyCatalogTabProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [districtFilter, setDistrictFilter] = useState('all');
   const [statusFilter, setStatusFilter] = useState('all');
   const [priceFilter, setPriceFilter] = useState<string>('all');
+  const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
+  const [copiedCardId, setCopiedCardId] = useState<number | null>(null);
   const [brokenImages, setBrokenImages] = useState<Record<number, boolean>>({});
   const [currentPage, setCurrentPage] = useState(1);
   const [showDrivePanel, setShowDrivePanel] = useState(false);
@@ -304,11 +311,12 @@ export function PropertyCatalogTab({
     return () => clearTimeout(timer);
   }, [filteredUnits, safePage, totalPages, mediaByFolderId]);
 
-  const hasActiveFilters =
-    searchQuery.trim() !== '' ||
-    districtFilter !== 'all' ||
-    statusFilter !== 'all' ||
-    priceFilter !== 'all';
+  const activeFilterCount =
+    (districtFilter !== 'all' ? 1 : 0) +
+    (statusFilter !== 'all' ? 1 : 0) +
+    (priceFilter !== 'all' ? 1 : 0);
+
+  const hasActiveFilters = searchQuery.trim() !== '' || activeFilterCount > 0;
 
   const resetFilters = () => {
     setSearchQuery('');
@@ -317,10 +325,29 @@ export function PropertyCatalogTab({
     setPriceFilter('all');
   };
 
+  const handleQuickCopyPitch = async (e: React.MouseEvent, unit: PropertyUnit) => {
+    e.stopPropagation();
+    const folderHref =
+      unit.drive_folder_url ||
+      (unit.drive_folder_id ? `https://drive.google.com/drive/folders/${unit.drive_folder_id}` : null);
+    const pitch =
+      folderHref && activeRole !== 'VIEWER'
+        ? `${buildWhatsAppUnitPitch(unit)}\n\nرابط الصور والفيديوهات (Google Drive):\n${folderHref}`
+        : buildWhatsAppUnitPitch(unit);
+    try {
+      await navigator.clipboard.writeText(pitch);
+      setCopiedCardId(unit.id);
+      onToast?.(`تم نسخ مواصفات ${unit.code} للواتساب`, 'success');
+      setTimeout(() => setCopiedCardId((prev) => (prev === unit.id ? null : prev)), 2000);
+    } catch {
+      onToast?.('تعذر النسخ التلقائي', 'error');
+    }
+  };
+
   const hasGoogleToken = Boolean(getCachedGoogleAccessToken());
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-4 sm:space-y-5">
       {/* Clean Page Header & Quiet Metadata */}
       <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
         <div>
@@ -372,7 +399,7 @@ export function PropertyCatalogTab({
                   setMediaByFolderId({});
                   onRefreshPublicDrive(folderUrlInput);
                 }}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] hover:border-slate-300 dark:hover:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 transition-colors cursor-pointer whitespace-nowrap disabled:opacity-60"
+                className="min-h-[44px] sm:min-h-0 inline-flex items-center gap-1.5 px-3 py-2 sm:py-1.5 rounded-xl sm:rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] hover:border-slate-300 dark:hover:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 transition-colors cursor-pointer whitespace-nowrap disabled:opacity-60"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${syncingDrive ? 'animate-spin text-[#D4AF37]' : 'text-slate-400'}`} />
                 <span>{syncingDrive ? 'جاري التحديث...' : 'تحديث Drive'}</span>
@@ -382,7 +409,7 @@ export function PropertyCatalogTab({
             <button
               type="button"
               onClick={() => setShowDrivePanel((v) => !v)}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+              className={`min-h-[44px] sm:min-h-0 inline-flex items-center gap-1.5 px-3 py-2 sm:py-1.5 rounded-xl sm:rounded-lg border text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
                 showDrivePanel
                   ? 'border-slate-900 bg-slate-900 text-white dark:border-[#D4AF37] dark:bg-[#D4AF37]/15 dark:text-[#E5C158]'
                   : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] text-slate-700 dark:text-slate-200 hover:border-slate-300 dark:hover:border-slate-700'
@@ -493,26 +520,52 @@ export function PropertyCatalogTab({
         </div>
       )}
 
-      {/* Instant Search & Filter Bar */}
-      <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#1E293B] p-4">
-        <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
-          <div className="md:col-span-5 relative">
+      {/* Mobile-First Instant Search & Quick Filter Bar */}
+      <div className="rounded-2xl md:rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#1E293B] p-3 sm:p-4 space-y-3">
+        <div className="flex items-center gap-2 md:grid md:grid-cols-12 md:gap-3">
+          <div className="flex-1 md:col-span-5 relative">
             <Search className="w-4 h-4 text-slate-400 absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="ابحث بكود الوحدة (مثال FA100352، KF300165، VF100002)، القسم، أو المنطقة..."
-              className="w-full pr-10 pl-3 py-2.5 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0F172A] text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:border-[#D4AF37]"
+              placeholder="ابحث بالكود (FA100352) أو المنطقة..."
+              className="w-full min-h-[44px] pr-10 pl-9 py-2.5 text-sm rounded-xl md:rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0F172A] text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:border-[#D4AF37]"
             />
+            {searchQuery && (
+              <button
+                type="button"
+                aria-label="مسح البحث"
+                onClick={() => setSearchQuery('')}
+                className="absolute left-1.5 top-1/2 -translate-y-1/2 min-w-[36px] min-h-[36px] flex items-center justify-center text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            )}
           </div>
 
-          <div className="md:col-span-3">
+          <button
+            type="button"
+            onClick={() => setMobileFiltersOpen((v) => !v)}
+            className={`md:hidden min-h-[44px] px-3.5 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 shrink-0 transition-colors cursor-pointer ${
+              mobileFiltersOpen || activeFilterCount > 0
+                ? 'border-[#D4AF37] bg-[#D4AF37]/15 text-[#9c7d1d] dark:text-[#D4AF37]'
+                : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0F172A] text-slate-700 dark:text-slate-200'
+            }`}
+          >
+            <SlidersHorizontal className="w-4 h-4" />
+            <span>فلاتر</span>
+            {activeFilterCount > 0 && (
+              <span className="font-mono-tabular text-[11px]">({activeFilterCount})</span>
+            )}
+          </button>
+
+          <div className="hidden md:block md:col-span-3">
             <select
               aria-label="تصفية حسب القسم أو المنطقة"
               value={districtFilter}
               onChange={(e) => setDistrictFilter(e.target.value)}
-              className="w-full px-3 py-2.5 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0F172A] text-slate-900 dark:text-white focus:outline-none focus:border-[#D4AF37]"
+              className="w-full min-h-[44px] px-3 py-2.5 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0F172A] text-slate-900 dark:text-white focus:outline-none focus:border-[#D4AF37]"
             >
               <option value="all">جميع الأقسام والمناطق ({units.length})</option>
               {districtOptions.map((d) => (
@@ -523,12 +576,12 @@ export function PropertyCatalogTab({
             </select>
           </div>
 
-          <div className="md:col-span-2">
+          <div className="hidden md:block md:col-span-2">
             <select
               aria-label="تصفية حسب الحالة"
               value={statusFilter}
               onChange={(e) => setStatusFilter(e.target.value)}
-              className="w-full px-3 py-2.5 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0F172A] text-slate-900 dark:text-white focus:outline-none focus:border-[#D4AF37]"
+              className="w-full min-h-[44px] px-3 py-2.5 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0F172A] text-slate-900 dark:text-white focus:outline-none focus:border-[#D4AF37]"
             >
               <option value="all">كل الحالات</option>
               <option value="متاح">متاح</option>
@@ -537,12 +590,12 @@ export function PropertyCatalogTab({
             </select>
           </div>
 
-          <div className="md:col-span-2">
+          <div className="hidden md:block md:col-span-2">
             <select
               aria-label="تصفية حسب السعر"
               value={priceFilter}
               onChange={(e) => setPriceFilter(e.target.value)}
-              className="w-full px-3 py-2.5 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0F172A] text-slate-900 dark:text-white focus:outline-none focus:border-[#D4AF37]"
+              className="w-full min-h-[44px] px-3 py-2.5 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0F172A] text-slate-900 dark:text-white focus:outline-none focus:border-[#D4AF37]"
             >
               {PRICE_RANGES.map((r) => (
                 <option key={r.id} value={r.id}>
@@ -553,16 +606,103 @@ export function PropertyCatalogTab({
           </div>
         </div>
 
+        {/* 1-Tap Horizontal Quick Filter Bar (Thumb-Friendly on Mobile) */}
+        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5 md:hidden">
+          <button
+            type="button"
+            onClick={() => {
+              setStatusFilter('all');
+              setPriceFilter('all');
+            }}
+            className={`min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+              statusFilter === 'all' && priceFilter === 'all'
+                ? 'bg-slate-900 text-white dark:bg-[#D4AF37] dark:text-[#0F172A]'
+                : 'bg-slate-100 dark:bg-[#0F172A] text-slate-600 dark:text-slate-300'
+            }`}
+          >
+            الكل
+          </button>
+          <button
+            type="button"
+            onClick={() => setStatusFilter((s) => (s === 'متاح' ? 'all' : 'متاح'))}
+            className={`min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+              statusFilter === 'متاح'
+                ? 'bg-emerald-600 text-white'
+                : 'bg-slate-100 dark:bg-[#0F172A] text-slate-600 dark:text-slate-300'
+            }`}
+          >
+            متاح فقط
+          </button>
+          {PRICE_RANGES.filter((r) => r.id !== 'all' && r.id !== 'unpriced').map((r) => (
+            <button
+              key={r.id}
+              type="button"
+              onClick={() => setPriceFilter((p) => (p === r.id ? 'all' : r.id))}
+              className={`min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                priceFilter === r.id
+                  ? 'bg-slate-900 text-white dark:bg-[#D4AF37] dark:text-[#0F172A]'
+                  : 'bg-slate-100 dark:bg-[#0F172A] text-slate-600 dark:text-slate-300'
+              }`}
+            >
+              {r.label}
+            </button>
+          ))}
+        </div>
+
+        {/* Collapsible Mobile Detailed Filters */}
+        {mobileFiltersOpen && (
+          <div className="md:hidden pt-3 border-t border-slate-100 dark:border-slate-800 grid grid-cols-1 gap-2.5">
+            <select
+              aria-label="تصفية حسب القسم أو المنطقة"
+              value={districtFilter}
+              onChange={(e) => setDistrictFilter(e.target.value)}
+              className="w-full min-h-[44px] px-3 py-2.5 text-sm rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0F172A] text-slate-900 dark:text-white focus:outline-none focus:border-[#D4AF37]"
+            >
+              <option value="all">جميع الأقسام والمناطق ({units.length})</option>
+              {districtOptions.map((d) => (
+                <option key={d.name} value={d.name}>
+                  {d.label}
+                </option>
+              ))}
+            </select>
+            <div className="grid grid-cols-2 gap-2">
+              <select
+                aria-label="تصفية حسب الحالة"
+                value={statusFilter}
+                onChange={(e) => setStatusFilter(e.target.value)}
+                className="w-full min-h-[44px] px-3 py-2.5 text-sm rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0F172A] text-slate-900 dark:text-white focus:outline-none focus:border-[#D4AF37]"
+              >
+                <option value="all">كل الحالات</option>
+                <option value="متاح">متاح</option>
+                <option value="إيقاف بيع">إيقاف بيع</option>
+                <option value="مباع">مباع</option>
+              </select>
+              <select
+                aria-label="تصفية حسب السعر"
+                value={priceFilter}
+                onChange={(e) => setPriceFilter(e.target.value)}
+                className="w-full min-h-[44px] px-3 py-2.5 text-sm rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0F172A] text-slate-900 dark:text-white focus:outline-none focus:border-[#D4AF37]"
+              >
+                {PRICE_RANGES.map((r) => (
+                  <option key={r.id} value={r.id}>
+                    {r.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+        )}
+
         {hasActiveFilters && (
-          <div className="mt-3 pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-xs">
+          <div className="pt-2.5 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-xs">
             <span className="text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
               <SlidersHorizontal className="w-3.5 h-3.5" />
-              تم تطبيق عوامل تصفية نشطة
+              <span>نتائج التصفية: <strong className="font-mono-tabular text-slate-800 dark:text-slate-200">{filteredUnits.length}</strong></span>
             </span>
             <button
               type="button"
               onClick={resetFilters}
-              className="text-[#D4AF37] font-semibold hover:underline cursor-pointer"
+              className="text-[#D4AF37] font-bold hover:underline cursor-pointer min-h-[32px] px-2"
             >
               مسح التصفية
             </button>
@@ -654,7 +794,7 @@ export function PropertyCatalogTab({
                         : unit
                     )
                   }
-                  className="group rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#1E293B] overflow-hidden hover:border-[#D4AF37]/70 transition-colors cursor-pointer flex flex-col"
+                  className="group rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#1E293B] overflow-hidden hover:border-[#D4AF37]/70 active:scale-[0.995] transition-all cursor-pointer flex flex-col"
                 >
                   {/* Real Media Frame (Never fake stock photos for Drive units) */}
                   <div className="relative aspect-[4/3] bg-slate-900 overflow-hidden">
@@ -793,22 +933,22 @@ export function PropertyCatalogTab({
                       </div>
                     </div>
 
-                    {/* Footer Role-Aware Status Line */}
-                    <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2 text-xs">
+                    {/* Footer Role-Aware Status Line & 1-Tap WhatsApp Copy */}
+                    <div className="pt-2.5 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2 text-xs">
                       {activeRole !== 'VIEWER' && unit.phone_unlocked && unit.owner_phone ? (
-                        <span className="inline-flex items-center gap-1.5 text-emerald-600 dark:text-emerald-400 font-semibold truncate">
+                        <span className="inline-flex items-center gap-1.5 text-emerald-600 dark:text-emerald-400 font-semibold truncate min-w-0">
                           <Unlock className="w-3.5 h-3.5 shrink-0" />
                           <span className="truncate">{unit.owner_name}</span>
                         </span>
                       ) : activeRole !== 'VIEWER' && unit.phone_request_status === 'PENDING' ? (
-                        <span className="inline-flex items-center gap-1.5 text-amber-600 dark:text-amber-400 font-semibold">
+                        <span className="inline-flex items-center gap-1.5 text-amber-600 dark:text-amber-400 font-semibold min-w-0">
                           <Lock className="w-3.5 h-3.5 shrink-0" />
-                          <span>طلب الرقم قيد المراجعة</span>
+                          <span className="truncate">طلب الرقم قيد المراجعة</span>
                         </span>
                       ) : (
-                        <span className="inline-flex items-center gap-1.5 text-slate-500 dark:text-slate-400 font-medium">
+                        <span className="inline-flex items-center gap-1.5 text-slate-500 dark:text-slate-400 font-medium min-w-0">
                           <Camera className="w-3.5 h-3.5 text-[#D4AF37] shrink-0" />
-                          <span>
+                          <span className="truncate">
                             {realPhotosCount > 0 || realVideosCount > 0
                               ? `${realPhotosCount} صورة · ${realVideosCount} فيديو`
                               : isMediaLoading
@@ -820,9 +960,25 @@ export function PropertyCatalogTab({
                         </span>
                       )}
 
-                      <span className="text-[#D4AF37] font-bold group-hover:underline whitespace-nowrap shrink-0">
-                        عرض الصور والفيديو
-                      </span>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={(e) => handleQuickCopyPitch(e, unit)}
+                          aria-label={`نسخ مواصفات ${unit.code} للواتساب`}
+                          className={`min-h-[36px] inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-[11px] font-bold transition-colors cursor-pointer whitespace-nowrap ${
+                            copiedCardId === unit.id
+                              ? 'border-emerald-500 bg-emerald-600 text-white'
+                              : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-[#D4AF37]'
+                          }`}
+                        >
+                          {copiedCardId === unit.id ? (
+                            <Check className="w-3.5 h-3.5" />
+                          ) : (
+                            <MessageCircle className="w-3.5 h-3.5 text-[#D4AF37]" />
+                          )}
+                          <span>{copiedCardId === unit.id ? 'نُسخ' : 'واتساب'}</span>
+                        </button>
+                      </div>
                     </div>
                   </div>
                 </article>
@@ -832,16 +988,16 @@ export function PropertyCatalogTab({
 
           {/* Fast Pagination for 800–1,000+ Real Units */}
           {totalPages > 1 && (
-            <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-200 dark:border-slate-800">
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-slate-200 dark:border-slate-800">
               <div className="text-xs text-slate-500 dark:text-slate-400 font-mono-tabular">
-                صفحة {safePage} من {totalPages} ({filteredUnits.length} وحدة فعلية)
+                صفحة {safePage} من {totalPages} ({filteredUnits.length} وحدة)
               </div>
               <div className="flex items-center gap-2">
                 <button
                   type="button"
                   disabled={safePage <= 1}
                   onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
-                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 hover:border-[#D4AF37] disabled:opacity-40 cursor-pointer"
+                  className="min-h-[44px] inline-flex items-center gap-1 px-4 py-2 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 hover:border-[#D4AF37] disabled:opacity-40 cursor-pointer"
                 >
                   <ChevronRight className="w-4 h-4" />
                   <span>السابق</span>
@@ -850,7 +1006,7 @@ export function PropertyCatalogTab({
                   type="button"
                   disabled={safePage >= totalPages}
                   onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
-                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 hover:border-[#D4AF37] disabled:opacity-40 cursor-pointer"
+                  className="min-h-[44px] inline-flex items-center gap-1 px-4 py-2 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 hover:border-[#D4AF37] disabled:opacity-40 cursor-pointer"
                 >
                   <span>التالي</span>
                   <ChevronLeft className="w-4 h-4" />

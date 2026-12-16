@@ -9,8 +9,25 @@ export const ROLE_LABELS_AR: Record<UserRole, string> = {
   VIEWER: 'مشاهد وحدات',
 };
 
+export type TeamId = 'abdo' | 'farah' | 'independent';
+export type OrgRole = 'SALES_MANAGER' | 'TEAM_LEADER' | 'SALES_REP';
+
+export const TEAM_LABELS_AR: Record<TeamId, string> = {
+  abdo: 'فريق عبده',
+  farah: 'فريق فرح',
+  independent: 'بدون فريق',
+};
+
+export const ORG_ROLE_LABELS_AR: Record<OrgRole, string> = {
+  SALES_MANAGER: 'مدير مبيعات',
+  TEAM_LEADER: 'تيم ليدر',
+  SALES_REP: 'سيلز',
+};
+
 export type PageKey =
   | 'dashboard'
+  | 'team_follow_up'
+  | 'presentation_booking'
   | 'admin_sheet'
   | 'admin_audit'
   | 'admin_analysis'
@@ -33,6 +50,16 @@ export const ALL_PAGE_DEFINITIONS: PageDefinition[] = [
     key: 'dashboard',
     label_ar: 'لوحة المتابعة التنفيذية',
     description_ar: 'مؤشرات الأداء وقيمة المحفظة وتقرير كفاءة المبيعات SQC',
+  },
+  {
+    key: 'team_follow_up',
+    label_ar: 'متابعة القادة والفريق',
+    description_ar: 'مخصصة للأدمن، مدير المبيعات (م. سيف الدين)، والمدير التنفيذي (م. عماد الهواري)',
+  },
+  {
+    key: 'presentation_booking',
+    label_ar: 'حجز البرزنتيشن',
+    description_ar: 'تقويم حجز مواعيد البرزنتيشن والمعاينات بتوقيت القاهرة وكود الوحدة',
   },
   {
     key: 'admin_sheet',
@@ -67,7 +94,7 @@ export const ALL_PAGE_DEFINITIONS: PageDefinition[] = [
   {
     key: 'leads',
     label_ar: 'الليدز والعملاء (CRM)',
-    description_ar: 'إدارة العملاء المحتملين ومراحل المعاينة والبيع',
+    description_ar: 'متابعة عملاء السيلز، الفيدباك، المواعيد وتوزيع التيم ليدر',
   },
   {
     key: 'phone_requests',
@@ -82,13 +109,15 @@ export const ALL_PAGE_DEFINITIONS: PageDefinition[] = [
   {
     key: 'permissions',
     label_ar: 'المستخدمين والصلاحيات',
-    description_ar: 'إضافة الحسابات بالبريد الإلكتروني وتحديد الصفحات المسموحة لكل شخص',
+    description_ar: 'إضافة الحسابات بالبريد الإلكتروني وتحديد الصفحات والفرق المسموحة لكل شخص',
   },
 ];
 
 export const ROLE_DEFAULT_PAGES: Record<UserRole, PageKey[]> = {
   CEO: [
     'dashboard',
+    'team_follow_up',
+    'presentation_booking',
     'admin_sheet',
     'admin_audit',
     'admin_analysis',
@@ -102,6 +131,8 @@ export const ROLE_DEFAULT_PAGES: Record<UserRole, PageKey[]> = {
   ],
   ADMIN: [
     'dashboard',
+    'team_follow_up',
+    'presentation_booking',
     'admin_sheet',
     'admin_audit',
     'admin_analysis',
@@ -113,9 +144,24 @@ export const ROLE_DEFAULT_PAGES: Record<UserRole, PageKey[]> = {
     'master_db',
     'permissions',
   ],
-  SALES: ['featured', 'finished', 'half_finished', 'leads', 'phone_requests', 'master_db'],
+  SALES: [
+    'leads',
+    'presentation_booking',
+    'featured',
+    'finished',
+    'half_finished',
+    'phone_requests',
+    'master_db',
+  ],
   VIEWER: ['featured', 'finished', 'half_finished'],
 };
+
+export function canAccessTeamFollowUp(
+  user: Pick<DemoUserProfile, 'role' | 'org_role'> | null | undefined
+): boolean {
+  if (!user) return false;
+  return user.role === 'CEO' || user.role === 'ADMIN' || user.org_role === 'SALES_MANAGER';
+}
 
 export interface DemoUserProfile {
   id: string;
@@ -127,6 +173,8 @@ export interface DemoUserProfile {
   title_ar: string;
   allowed_pages: PageKey[];
   is_active: boolean;
+  team_id?: TeamId;
+  org_role?: OrgRole;
   range_start?: number;
   range_end?: number;
   responder_form_url?: string;
@@ -156,6 +204,8 @@ export interface CreateTeamUserPayload {
   role: UserRole;
   title_ar: string;
   allowed_pages: PageKey[];
+  team_id?: TeamId;
+  org_role?: OrgRole;
   range_start?: number;
   range_end?: number;
   responder_form_url?: string;
@@ -185,7 +235,14 @@ export interface CreateSalesFormPayload {
 
 export type FinishingType = 'متشطب' | 'نصف تشطيب';
 export type UnitStatus = 'متاح' | 'إيقاف بيع' | 'مباع';
-export type LeadStatus = 'جديد' | 'متابعة' | 'معاينة' | 'تم البيع';
+export type LeadStatus =
+  | 'جديد'
+  | 'متابعة'
+  | 'معاينة'
+  | 'تفاوض'
+  | 'تم البيع'
+  | 'غير مهتم'
+  | 'ميزانية قليلة';
 export type PhoneRequestStatus = 'PENDING' | 'APPROVED' | 'REJECTED';
 export type PhoneTargetType = 'UNIT' | 'LEAD';
 
@@ -252,6 +309,14 @@ export interface PropertyUnit {
   created_at: string;
 }
 
+export interface LeadFeedbackEntry {
+  id: string;
+  text: string;
+  status: LeadStatus;
+  author_name: string;
+  created_at: string;
+}
+
 export interface Lead {
   id: number;
   ref_code: string;
@@ -266,6 +331,108 @@ export interface Lead {
   assigned_sales_name: string;
   notes: string;
   created_at: string;
+  is_hot?: boolean;
+  is_near?: boolean;
+  next_followup_at?: string | null;
+  next_followup_type?: string | null;
+  unit_summary?: string;
+  feedback_history?: LeadFeedbackEntry[];
+  team_id?: TeamId;
+  assigned_by_name?: string;
+  lead_date?: string;
+  source_sheet?: 'farah' | 'abdo' | 'crm';
+}
+
+export type TaskPriority = 'HIGH' | 'MEDIUM' | 'LOW';
+export type TaskStatus = 'PENDING' | 'IN_PROGRESS' | 'DONE';
+
+export interface SalesTaskItem {
+  id: string;
+  title: string;
+  description: string;
+  assigned_to_email: string;
+  assigned_to_name: string;
+  team_id: TeamId;
+  assigned_by_email: string;
+  assigned_by_name: string;
+  due_date: string;
+  priority: TaskPriority;
+  status: TaskStatus;
+  lead_ref?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export type EvaluationType = 'SALES_REVIEW' | 'LEADER_TO_LEADER';
+
+export interface SalesEvaluationItem {
+  id: string;
+  target_email: string;
+  target_name: string;
+  team_id: TeamId;
+  evaluator_email: string;
+  evaluator_name: string;
+  evaluator_role_label: string;
+  rating: number;
+  note: string;
+  eval_type: EvaluationType;
+  date_key: string;
+  created_at: string;
+}
+
+export interface TeamInspectionRecord {
+  id: string;
+  date_key: string;
+  sales_name: string;
+  team_id: TeamId;
+  client_name: string;
+  client_phone?: string;
+  district: string;
+  unit_code?: string;
+  notes: string;
+  status: string;
+  source: 'farah_sheet' | 'abdo_sheet' | 'crm';
+}
+
+export interface TeamPerformanceRepRow {
+  id: string;
+  sales_name: string;
+  email?: string;
+  team_id: TeamId;
+  leader_name?: string;
+  ads: number;
+  data: number;
+  clients: number;
+  visits: number;
+  hot_count: number;
+  open_leads_count: number;
+}
+
+export type PresentationBookingStatus = 'CONFIRMED' | 'COMPLETED' | 'CANCELLED';
+
+export interface PresentationBooking {
+  id: string;
+  booking_code: string;
+  employee_email: string;
+  employee_name: string;
+  team_id: TeamId;
+  date_key: string; // YYYY-MM-DD
+  time_slot: string; // HH:mm (Cairo time)
+  timezone: 'Africa/Cairo';
+  unit_code: string;
+  client_name?: string;
+  notes: string;
+  status: PresentationBookingStatus;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CreatePresentationBookingPayload {
+  date_key: string;
+  time_slot: string;
+  unit_code: string;
+  client_name?: string;
+  notes: string;
 }
 
 export interface PhoneAccessRequest {

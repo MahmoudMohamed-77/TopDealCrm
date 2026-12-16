@@ -18,9 +18,13 @@ import {
   buildLocalPreviewDashboard,
   createSeedLeads,
   createSeedMonthlyDashboards,
+  createSeedPresentationBookings,
   createSeedSalesAllocations,
+  createSeedSalesEvaluations,
+  createSeedSalesTasks,
   createSeedTeamMembers,
   createSeedUnits,
+  DEFAULT_FARAH_SHEET_URL,
   DEFAULT_RESPONDER_FORM_URL,
   generateTopDealUnitCode,
   IMG_FACADE,
@@ -34,21 +38,32 @@ import {
 import {
   ROLE_DEFAULT_PAGES,
   type BuyerRequestPayload,
+  type CreatePresentationBookingPayload,
   type CreateSalesFormPayload,
   type CreateTeamUserPayload,
   type DashboardSummary,
   type DemoUserProfile,
+  type EvaluationType,
   type Lead,
+  type LeadFeedbackEntry,
   type LeadStatus,
   type LeadsPerSalesRow,
   type MasterDatabasePayload,
+  type OrgRole,
   type PageKey,
   type PhoneAccessRequest,
+  type PresentationBooking,
+  type PresentationBookingStatus,
   type PropertyUnit,
+  type SalesEvaluationItem,
   type SalesFormItem,
   type SalesRangeAllocation,
+  type SalesTaskItem,
   type SellerUnitPayload,
   type SqcReportRow,
+  type TaskPriority,
+  type TaskStatus,
+  type TeamId,
   type UnitStatus,
   type UserRole,
 } from '../types';
@@ -62,6 +77,8 @@ import {
 
 const VALID_PAGES: PageKey[] = [
   'dashboard',
+  'team_follow_up',
+  'presentation_booking',
   'admin_sheet',
   'admin_audit',
   'admin_analysis',
@@ -90,7 +107,8 @@ function sanitizeId(raw: string): string {
   return cleaned || `id_${Date.now()}`;
 }
 
-function sanitizePages(pages: PageKey[], role: UserRole): PageKey[] {
+function sanitizePages(pages: PageKey[], role: UserRole, orgRole?: OrgRole): PageKey[] {
+  const canTeamFollowUp = role === 'CEO' || role === 'ADMIN' || orgRole === 'SALES_MANAGER';
   const filtered = pages.filter((p) => {
     if (!VALID_PAGES.includes(p)) return false;
     if (role === 'VIEWER') {
@@ -98,10 +116,12 @@ function sanitizePages(pages: PageKey[], role: UserRole): PageKey[] {
     }
     if ((p === 'admin_sheet' || p === 'admin_analysis' || p === 'admin_audit') && role === 'SALES')
       return false;
+    if (p === 'team_follow_up' && !canTeamFollowUp) return false;
     return true;
   });
   const unique = Array.from(new Set(filtered)).slice(0, 15);
-  return unique.length > 0 ? unique : [...ROLE_DEFAULT_PAGES[role]];
+  if (unique.length > 0) return unique;
+  return ROLE_DEFAULT_PAGES[role].filter((p) => p !== 'team_follow_up' || canTeamFollowUp);
 }
 
 function toIsoString(val: unknown): string {
@@ -120,6 +140,8 @@ export interface AppMetaState {
   initialized: boolean;
   master_mother_sheet_url: string;
   master_dashboard_sheet_url: string;
+  farah_sheet_url: string;
+  abdo_sheet_url: string;
 }
 
 export type ProfileResolution =
@@ -145,6 +167,9 @@ export async function resolveSignedInProfile(user: User): Promise<ProfileResolut
         return { status: 'UNAUTHORIZED', email, displayName };
       }
       const role: UserRole = isCeoEmail ? 'CEO' : (data.role as UserRole) || 'SALES';
+      const orgRole: OrgRole =
+        (data.org_role as OrgRole) ||
+        (role === 'CEO' || role === 'ADMIN' ? 'SALES_MANAGER' : 'SALES_REP');
       const rawPages = Array.isArray(data.allowed_pages)
         ? (data.allowed_pages as PageKey[])
         : ROLE_DEFAULT_PAGES[role];
@@ -153,8 +178,11 @@ export async function resolveSignedInProfile(user: User): Promise<ProfileResolut
         if (!mergedPages.includes('admin_sheet')) mergedPages.push('admin_sheet');
         if (!mergedPages.includes('admin_audit')) mergedPages.push('admin_audit');
         if (!mergedPages.includes('admin_analysis')) mergedPages.push('admin_analysis');
+        if (!mergedPages.includes('team_follow_up')) mergedPages.push('team_follow_up');
+      } else if (orgRole === 'SALES_MANAGER') {
+        if (!mergedPages.includes('team_follow_up')) mergedPages.push('team_follow_up');
       }
-      const allowedPages = sanitizePages(mergedPages, role);
+      const allowedPages = sanitizePages(mergedPages, role, orgRole);
       return {
         status: 'AUTHORIZED',
         profile: {
@@ -175,6 +203,8 @@ export async function resolveSignedInProfile(user: User): Promise<ProfileResolut
           ),
           allowed_pages: allowedPages,
           is_active: true,
+          team_id: (data.team_id as TeamId) || 'independent',
+          org_role: orgRole,
           range_start: typeof data.range_start === 'number' ? data.range_start : undefined,
           range_end: typeof data.range_end === 'number' ? data.range_end : undefined,
           responder_form_url:
@@ -191,6 +221,8 @@ export async function resolveSignedInProfile(user: User): Promise<ProfileResolut
         role: 'CEO' as UserRole,
         sales_alias: 'CEO',
         title_ar: 'المدير التنفيذي',
+        team_id: 'independent' as TeamId,
+        org_role: 'SALES_MANAGER' as OrgRole,
         allowed_pages: [...ROLE_DEFAULT_PAGES.CEO],
         is_active: true,
         created_at: serverTimestamp(),
@@ -207,6 +239,8 @@ export async function resolveSignedInProfile(user: User): Promise<ProfileResolut
           role: 'CEO',
           sales_alias: 'CEO',
           title_ar: ceoPayload.title_ar,
+          team_id: 'independent',
+          org_role: 'SALES_MANAGER',
           allowed_pages: ceoPayload.allowed_pages,
           is_active: true,
         },
@@ -228,6 +262,8 @@ export async function getAppMeta(): Promise<AppMetaState> {
         initialized: false,
         master_mother_sheet_url: '',
         master_dashboard_sheet_url: '',
+        farah_sheet_url: DEFAULT_FARAH_SHEET_URL,
+        abdo_sheet_url: '',
       };
     }
     const d = snap.data();
@@ -235,6 +271,8 @@ export async function getAppMeta(): Promise<AppMetaState> {
       initialized: Boolean(d.initialized),
       master_mother_sheet_url: clampStr(d.master_mother_sheet_url, 500),
       master_dashboard_sheet_url: clampStr(d.master_dashboard_sheet_url, 500),
+      farah_sheet_url: clampStr(d.farah_sheet_url, 500, DEFAULT_FARAH_SHEET_URL),
+      abdo_sheet_url: clampStr(d.abdo_sheet_url, 500),
     };
   } catch (error) {
     handleFirestoreError(error, OperationType.GET, docPath);
@@ -244,6 +282,8 @@ export async function getAppMeta(): Promise<AppMetaState> {
 export async function saveSheetUrlMeta(patch: {
   master_mother_sheet_url?: string;
   master_dashboard_sheet_url?: string;
+  farah_sheet_url?: string;
+  abdo_sheet_url?: string;
 }): Promise<void> {
   const ref = doc(db, 'app_meta', 'config');
   try {
@@ -257,6 +297,14 @@ export async function saveSheetUrlMeta(patch: {
       ),
       master_dashboard_sheet_url: clampStr(
         patch.master_dashboard_sheet_url ?? current.master_dashboard_sheet_url ?? '',
+        500
+      ),
+      farah_sheet_url: clampStr(
+        patch.farah_sheet_url ?? current.farah_sheet_url ?? DEFAULT_FARAH_SHEET_URL,
+        500
+      ),
+      abdo_sheet_url: clampStr(
+        patch.abdo_sheet_url ?? current.abdo_sheet_url ?? '',
         500
       ),
       updated_at: serverTimestamp(),
@@ -290,7 +338,13 @@ export async function initializeTopDealBaseline(ceoUser: DemoUserProfile): Promi
         role: member.role,
         sales_alias: clampStr(member.sales_alias, 80),
         title_ar: clampStr(member.title_ar, 140),
-        allowed_pages: sanitizePages(member.allowed_pages, member.role),
+        team_id: member.team_id || 'independent',
+        org_role: member.org_role || 'SALES_REP',
+        allowed_pages: sanitizePages(
+          member.allowed_pages,
+          member.role,
+          member.org_role || (member.role === 'CEO' || member.role === 'ADMIN' ? 'SALES_MANAGER' : 'SALES_REP')
+        ),
         is_active: member.is_active,
         created_at: serverTimestamp(),
         updated_at: serverTimestamp(),
@@ -420,8 +474,52 @@ export async function initializeTopDealBaseline(ceoUser: DemoUserProfile): Promi
         assigned_sales_email: l.assigned_sales_email.toLowerCase(),
         assigned_sales_name: clampStr(l.assigned_sales_name, 120),
         notes: clampStr(l.notes, 1500),
+        is_hot: Boolean(l.is_hot),
+        is_near: Boolean(l.is_near),
+        next_followup_at: l.next_followup_at ?? null,
+        next_followup_type: l.next_followup_type ?? null,
+        unit_summary: clampStr(l.unit_summary || '', 240),
+        feedback_history: (l.feedback_history || []).slice(0, 25),
+        team_id: l.team_id || 'independent',
+        assigned_by_name: clampStr(l.assigned_by_name || ceoUser.display_name, 120),
+        lead_date: l.lead_date || '2026-12-16',
+        source_sheet: l.source_sheet || 'crm',
         created_at: serverTimestamp(),
         updated_at: serverTimestamp(),
+      });
+    }
+
+    for (const t of createSeedSalesTasks()) {
+      b2.set(doc(db, 'sales_tasks', sanitizeId(t.id)), {
+        title: clampStr(t.title, 180),
+        description: clampStr(t.description, 1000),
+        assigned_to_email: t.assigned_to_email.toLowerCase(),
+        assigned_to_name: clampStr(t.assigned_to_name, 120),
+        team_id: t.team_id,
+        assigned_by_email: t.assigned_by_email.toLowerCase(),
+        assigned_by_name: clampStr(t.assigned_by_name, 120),
+        due_date: clampStr(t.due_date, 40),
+        priority: t.priority,
+        status: t.status,
+        lead_ref: t.lead_ref || null,
+        created_at: serverTimestamp(),
+        updated_at: serverTimestamp(),
+      });
+    }
+
+    for (const ev of createSeedSalesEvaluations()) {
+      b2.set(doc(db, 'sales_evaluations', sanitizeId(ev.id)), {
+        target_email: ev.target_email.toLowerCase(),
+        target_name: clampStr(ev.target_name, 120),
+        team_id: ev.team_id,
+        evaluator_email: ev.evaluator_email.toLowerCase(),
+        evaluator_name: clampStr(ev.evaluator_name, 120),
+        evaluator_role_label: clampStr(ev.evaluator_role_label, 120),
+        rating: ev.rating,
+        note: clampStr(ev.note, 1500),
+        eval_type: ev.eval_type,
+        date_key: clampStr(ev.date_key, 40),
+        created_at: serverTimestamp(),
       });
     }
 
@@ -440,6 +538,8 @@ export async function initializeTopDealBaseline(ceoUser: DemoUserProfile): Promi
       initialized: true,
       master_mother_sheet_url: '',
       master_dashboard_sheet_url: '',
+      farah_sheet_url: DEFAULT_FARAH_SHEET_URL,
+      abdo_sheet_url: '',
       updated_at: serverTimestamp(),
     });
 
@@ -599,7 +699,7 @@ export async function createUnitInFirestore(
     allocations[0];
 
   const seq = rangeAlloc
-    ? Math.min(rangeAlloc.range_start + rangeAlloc.used_slots + 1, rangeAlloc.range_end)
+    ? Math.min(rangeAlloc.range_start + Math.max(0, rangeAlloc.used_slots), rangeAlloc.range_end)
     : 801 + existingCount;
 
   const code = generateTopDealUnitCode({
@@ -831,19 +931,32 @@ export async function fetchLeadsForUser(
   effectiveUser: DemoUserProfile,
   realUser: DemoUserProfile
 ): Promise<LeadWithDocId[]> {
-  const effectiveIsAdmin = effectiveUser.role === 'CEO' || effectiveUser.role === 'ADMIN';
-  const realIsAdmin = realUser.role === 'CEO' || realUser.role === 'ADMIN';
+  const effectiveIsManager =
+    effectiveUser.role === 'CEO' ||
+    effectiveUser.role === 'ADMIN' ||
+    effectiveUser.org_role === 'SALES_MANAGER';
+  const realIsManager =
+    realUser.role === 'CEO' ||
+    realUser.role === 'ADMIN' ||
+    realUser.org_role === 'SALES_MANAGER';
+  const effectiveIsLeader = effectiveUser.org_role === 'TEAM_LEADER' && effectiveUser.team_id;
   const email = effectiveUser.email.toLowerCase();
 
   try {
     const q =
-      effectiveIsAdmin && realIsAdmin
-        ? query(collection(db, 'leads'), limit(200))
-        : query(
-            collection(db, 'leads'),
-            where('assigned_sales_email', '==', realIsAdmin ? email : realUser.email.toLowerCase()),
-            limit(150)
-          );
+      effectiveIsManager && realIsManager
+        ? query(collection(db, 'leads'), limit(250))
+        : effectiveIsLeader && (realIsManager || realUser.id === effectiveUser.id)
+          ? query(
+              collection(db, 'leads'),
+              where('team_id', '==', effectiveUser.team_id),
+              limit(200)
+            )
+          : query(
+              collection(db, 'leads'),
+              where('assigned_sales_email', '==', realIsManager ? email : realUser.email.toLowerCase()),
+              limit(150)
+            );
 
     const snap = await getDocs(q);
     const results: LeadWithDocId[] = snap.docs.map((d, idx) => {
@@ -854,7 +967,6 @@ export async function fetchLeadsForUser(
         id: typeof data.numeric_id === 'number' ? data.numeric_id : idx + 1,
         ref_code: clampStr(data.ref_code, 40),
         client_name: clampStr(data.client_name, 140),
-        // Sales agents directly see phone numbers for leads specifically distributed to them!
         client_phone: clampStr(data.client_phone, 40),
         phone_unlocked: true,
         phone_request_status: 'APPROVED',
@@ -866,6 +978,21 @@ export async function fetchLeadsForUser(
         assigned_sales_name: clampStr(data.assigned_sales_name, 120),
         notes: clampStr(data.notes, 1500),
         created_at: toIsoString(data.created_at),
+        is_hot: Boolean(data.is_hot),
+        is_near: Boolean(data.is_near),
+        next_followup_at: typeof data.next_followup_at === 'string' ? data.next_followup_at : null,
+        next_followup_type:
+          typeof data.next_followup_type === 'string' ? data.next_followup_type : null,
+        unit_summary: typeof data.unit_summary === 'string' ? data.unit_summary : undefined,
+        feedback_history: Array.isArray(data.feedback_history)
+          ? (data.feedback_history as LeadFeedbackEntry[])
+          : [],
+        team_id: (data.team_id as TeamId) || 'independent',
+        assigned_by_name:
+          typeof data.assigned_by_name === 'string' ? data.assigned_by_name : undefined,
+        lead_date: typeof data.lead_date === 'string' ? data.lead_date : undefined,
+        source_sheet:
+          data.source_sheet === 'farah' || data.source_sheet === 'abdo' ? data.source_sheet : 'crm',
       };
     });
 
@@ -877,20 +1004,34 @@ export async function fetchLeadsForUser(
 }
 
 export async function createLeadInFirestore(
-  payload: BuyerRequestPayload & { assigned_sales_email?: string; assigned_sales_name?: string },
+  payload: BuyerRequestPayload & {
+    assigned_sales_email?: string;
+    assigned_sales_name?: string;
+    team_id?: TeamId;
+  },
   currentUser: DemoUserProfile
 ): Promise<{ doc_id: string; ref_code: string; client_name: string }> {
   const leadId = sanitizeId(`lead_${Date.now()}_${Math.floor(Math.random() * 1000)}`);
-  const refCode = `TD-${Math.floor(1000 + Math.random() * 8999)}`;
-  const isAdmin = currentUser.role === 'CEO' || currentUser.role === 'ADMIN';
+  const refCode = `#${Math.floor(1000 + Math.random() * 8999)}`;
+  const canAssign =
+    currentUser.role === 'CEO' ||
+    currentUser.role === 'ADMIN' ||
+    currentUser.org_role === 'SALES_MANAGER' ||
+    currentUser.org_role === 'TEAM_LEADER';
   const assignedEmail =
-    isAdmin && payload.assigned_sales_email
+    canAssign && payload.assigned_sales_email
       ? payload.assigned_sales_email.trim().toLowerCase()
       : currentUser.email.toLowerCase();
   const assignedName =
-    isAdmin && payload.assigned_sales_name
+    canAssign && payload.assigned_sales_name
       ? payload.assigned_sales_name.trim()
       : currentUser.display_name;
+  const resolvedTeam: TeamId =
+    payload.team_id || currentUser.team_id || 'independent';
+  const budgetM =
+    payload.budget_egp >= 1_000_000
+      ? `${Number((payload.budget_egp / 1_000_000).toFixed(1))} مليون`
+      : `${payload.budget_egp}`;
 
   try {
     await setDoc(doc(db, 'leads', leadId), {
@@ -904,6 +1045,16 @@ export async function createLeadInFirestore(
       assigned_sales_email: assignedEmail,
       assigned_sales_name: clampStr(assignedName, 120),
       notes: clampStr(payload.notes, 1500),
+      is_hot: false,
+      is_near: false,
+      next_followup_at: null,
+      next_followup_type: null,
+      unit_summary: clampStr(`طلب شراء • ${payload.interest_district} • ${budgetM}`, 240),
+      feedback_history: [],
+      team_id: resolvedTeam,
+      assigned_by_name: clampStr(currentUser.display_name, 120),
+      lead_date: new Date().toISOString().slice(0, 10),
+      source_sheet: 'crm',
       created_at: serverTimestamp(),
       updated_at: serverTimestamp(),
     });
@@ -923,6 +1074,50 @@ export async function updateLeadStatusInFirestore(
       status,
       updated_at: serverTimestamp(),
     });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function updateLeadFollowUpInFirestore(
+  leadDocId: string,
+  patch: {
+    status?: LeadStatus;
+    notes?: string;
+    is_hot?: boolean;
+    is_near?: boolean;
+    next_followup_at?: string | null;
+    next_followup_type?: string | null;
+    feedback_history?: LeadFeedbackEntry[];
+    assigned_sales_email?: string;
+    assigned_sales_name?: string;
+    team_id?: TeamId;
+    assigned_by_name?: string;
+  }
+): Promise<void> {
+  const path = `leads/${leadDocId}`;
+  try {
+    const cleanPatch: Record<string, unknown> = { updated_at: serverTimestamp() };
+    if (patch.status !== undefined) cleanPatch.status = patch.status;
+    if (patch.notes !== undefined) cleanPatch.notes = clampStr(patch.notes, 1500);
+    if (patch.is_hot !== undefined) cleanPatch.is_hot = Boolean(patch.is_hot);
+    if (patch.is_near !== undefined) cleanPatch.is_near = Boolean(patch.is_near);
+    if (patch.next_followup_at !== undefined) cleanPatch.next_followup_at = patch.next_followup_at;
+    if (patch.next_followup_type !== undefined) cleanPatch.next_followup_type = patch.next_followup_type;
+    if (patch.feedback_history !== undefined) {
+      cleanPatch.feedback_history = patch.feedback_history.slice(0, 25);
+    }
+    if (patch.assigned_sales_email !== undefined) {
+      cleanPatch.assigned_sales_email = patch.assigned_sales_email.toLowerCase();
+    }
+    if (patch.assigned_sales_name !== undefined) {
+      cleanPatch.assigned_sales_name = clampStr(patch.assigned_sales_name, 120);
+    }
+    if (patch.team_id !== undefined) cleanPatch.team_id = patch.team_id;
+    if (patch.assigned_by_name !== undefined) {
+      cleanPatch.assigned_by_name = clampStr(patch.assigned_by_name, 120);
+    }
+    await updateDoc(doc(db, 'leads', leadDocId), cleanPatch);
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -1194,6 +1389,9 @@ export async function fetchTeamMembersFromFirestore(): Promise<DemoUserProfile[]
       const data = d.data();
       const email = clampStr(data.email, 160).toLowerCase();
       const role = (data.role as UserRole) || 'SALES';
+      const orgRole: OrgRole =
+        (data.org_role as OrgRole) ||
+        (role === 'CEO' || role === 'ADMIN' ? 'SALES_MANAGER' : 'SALES_REP');
       return {
         id: d.id,
         username: email.split('@')[0] || d.id,
@@ -1204,9 +1402,12 @@ export async function fetchTeamMembersFromFirestore(): Promise<DemoUserProfile[]
         title_ar: clampStr(data.title_ar, 140),
         allowed_pages: sanitizePages(
           Array.isArray(data.allowed_pages) ? (data.allowed_pages as PageKey[]) : ROLE_DEFAULT_PAGES[role],
-          role
+          role,
+          orgRole
         ),
         is_active: Boolean(data.is_active),
+        team_id: (data.team_id as TeamId) || 'independent',
+        org_role: orgRole,
         range_start: typeof data.range_start === 'number' ? data.range_start : undefined,
         range_end: typeof data.range_end === 'number' ? data.range_end : undefined,
         responder_form_url:
@@ -1227,7 +1428,11 @@ export async function createTeamMemberInFirestore(
 ): Promise<DemoUserProfile> {
   const email = payload.email.trim().toLowerCase();
   const memberKey = emailToKey(email);
-  const pages = sanitizePages(payload.allowed_pages, payload.role);
+  const teamId: TeamId = payload.team_id || 'independent';
+  const orgRole: OrgRole =
+    payload.org_role ||
+    (payload.role === 'CEO' || payload.role === 'ADMIN' ? 'SALES_MANAGER' : 'SALES_REP');
+  const pages = sanitizePages(payload.allowed_pages, payload.role, orgRole);
 
   const defaultTitle =
     payload.role === 'VIEWER'
@@ -1244,6 +1449,8 @@ export async function createTeamMemberInFirestore(
     role: payload.role,
     sales_alias: clampStr(payload.display_name, 80),
     title_ar: clampStr(payload.title_ar || defaultTitle, 140),
+    team_id: teamId,
+    org_role: orgRole,
     allowed_pages: pages,
     is_active: true,
     created_at: serverTimestamp(),
@@ -1265,6 +1472,8 @@ export async function createTeamMemberInFirestore(
       role: payload.role,
       sales_alias: clampStr(payload.display_name, 80),
       title_ar: clampStr(payload.title_ar || defaultTitle, 140),
+      team_id: teamId,
+      org_role: orgRole,
       allowed_pages: pages,
       is_active: true,
       range_start: payload.range_start,
@@ -1282,6 +1491,8 @@ export async function updateTeamMemberInFirestore(
     role?: UserRole;
     allowed_pages?: PageKey[];
     is_active?: boolean;
+    team_id?: TeamId;
+    org_role?: OrgRole;
   }
 ): Promise<void> {
   const path = `team_members/${memberId}`;
@@ -1289,9 +1500,15 @@ export async function updateTeamMemberInFirestore(
     const patch: Record<string, unknown> = { updated_at: serverTimestamp() };
     if (payload.role) patch.role = payload.role;
     if (payload.allowed_pages) {
-      patch.allowed_pages = sanitizePages(payload.allowed_pages, payload.role || 'SALES');
+      patch.allowed_pages = sanitizePages(
+        payload.allowed_pages,
+        payload.role || 'SALES',
+        payload.org_role
+      );
     }
     if (payload.is_active !== undefined) patch.is_active = payload.is_active;
+    if (payload.team_id) patch.team_id = payload.team_id;
+    if (payload.org_role) patch.org_role = payload.org_role;
     await updateDoc(doc(db, 'team_members', memberId), patch);
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
@@ -1592,3 +1809,334 @@ export async function saveSyncedMonthlyDashboardsToFirestore(
   }
   return savedCount;
 }
+
+// ---------------------------------------------------------------------------
+// Sales Tasks & Leader-to-Leader / Leader-to-Sales Evaluations
+// ---------------------------------------------------------------------------
+export async function fetchSalesTasksForUser(
+  effectiveUser: DemoUserProfile,
+  realUser: DemoUserProfile
+): Promise<SalesTaskItem[]> {
+  const isManager =
+    effectiveUser.role === 'CEO' ||
+    effectiveUser.role === 'ADMIN' ||
+    effectiveUser.org_role === 'SALES_MANAGER';
+  const realIsManager =
+    realUser.role === 'CEO' ||
+    realUser.role === 'ADMIN' ||
+    realUser.org_role === 'SALES_MANAGER';
+  const isLeader = effectiveUser.org_role === 'TEAM_LEADER' && effectiveUser.team_id;
+
+  try {
+    const q =
+      isManager && realIsManager
+        ? query(collection(db, 'sales_tasks'), limit(200))
+        : isLeader && (realIsManager || realUser.id === effectiveUser.id)
+          ? query(
+              collection(db, 'sales_tasks'),
+              where('team_id', '==', effectiveUser.team_id),
+              limit(150)
+            )
+          : query(
+              collection(db, 'sales_tasks'),
+              where('assigned_to_email', '==', (realIsManager ? effectiveUser.email : realUser.email).toLowerCase()),
+              limit(100)
+            );
+
+    const snap = await getDocs(q);
+    const list: SalesTaskItem[] = snap.docs.map((d) => {
+      const data = d.data();
+      return {
+        id: d.id,
+        title: clampStr(data.title, 180),
+        description: clampStr(data.description, 1000),
+        assigned_to_email: clampStr(data.assigned_to_email, 160).toLowerCase(),
+        assigned_to_name: clampStr(data.assigned_to_name, 120),
+        team_id: (data.team_id as TeamId) || 'independent',
+        assigned_by_email: clampStr(data.assigned_by_email, 160).toLowerCase(),
+        assigned_by_name: clampStr(data.assigned_by_name, 120),
+        due_date: clampStr(data.due_date, 40),
+        priority: (data.priority as TaskPriority) || 'MEDIUM',
+        status: (data.status as TaskStatus) || 'PENDING',
+        lead_ref: typeof data.lead_ref === 'string' ? data.lead_ref : null,
+        created_at: toIsoString(data.created_at),
+        updated_at: toIsoString(data.updated_at),
+      };
+    });
+    list.sort((a, b) => b.created_at.localeCompare(a.created_at));
+    return list;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'sales_tasks');
+  }
+}
+
+export async function createSalesTaskInFirestore(
+  payload: {
+    title: string;
+    description: string;
+    assigned_to_email: string;
+    assigned_to_name: string;
+    team_id: TeamId;
+    due_date: string;
+    priority: TaskPriority;
+    lead_ref?: string;
+  },
+  currentUser: DemoUserProfile
+): Promise<SalesTaskItem> {
+  const taskId = sanitizeId(`task_${Date.now()}_${Math.floor(Math.random() * 1000)}`);
+  try {
+    await setDoc(doc(db, 'sales_tasks', taskId), {
+      title: clampStr(payload.title, 180),
+      description: clampStr(payload.description, 1000),
+      assigned_to_email: payload.assigned_to_email.trim().toLowerCase(),
+      assigned_to_name: clampStr(payload.assigned_to_name, 120),
+      team_id: payload.team_id,
+      assigned_by_email: currentUser.email.toLowerCase(),
+      assigned_by_name: clampStr(currentUser.display_name, 120),
+      due_date: clampStr(payload.due_date, 40),
+      priority: payload.priority,
+      status: 'PENDING',
+      lead_ref: payload.lead_ref ? clampStr(payload.lead_ref, 40) : null,
+      created_at: serverTimestamp(),
+      updated_at: serverTimestamp(),
+    });
+    return {
+      id: taskId,
+      title: payload.title,
+      description: payload.description,
+      assigned_to_email: payload.assigned_to_email.toLowerCase(),
+      assigned_to_name: payload.assigned_to_name,
+      team_id: payload.team_id,
+      assigned_by_email: currentUser.email.toLowerCase(),
+      assigned_by_name: currentUser.display_name,
+      due_date: payload.due_date,
+      priority: payload.priority,
+      status: 'PENDING',
+      lead_ref: payload.lead_ref || null,
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `sales_tasks/${taskId}`);
+  }
+}
+
+export async function updateSalesTaskStatusInFirestore(
+  taskId: string,
+  status: TaskStatus
+): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'sales_tasks', taskId), {
+      status,
+      updated_at: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `sales_tasks/${taskId}`);
+  }
+}
+
+export async function fetchSalesEvaluationsForUser(
+  effectiveUser: DemoUserProfile,
+  realUser: DemoUserProfile
+): Promise<SalesEvaluationItem[]> {
+  const isManager =
+    effectiveUser.role === 'CEO' ||
+    effectiveUser.role === 'ADMIN' ||
+    effectiveUser.org_role === 'SALES_MANAGER';
+  const realIsManager =
+    realUser.role === 'CEO' ||
+    realUser.role === 'ADMIN' ||
+    realUser.org_role === 'SALES_MANAGER';
+  const isLeader = effectiveUser.org_role === 'TEAM_LEADER' && effectiveUser.team_id;
+
+  try {
+    const q =
+      isManager && realIsManager
+        ? query(collection(db, 'sales_evaluations'), limit(200))
+        : isLeader && (realIsManager || realUser.id === effectiveUser.id)
+          ? query(
+              collection(db, 'sales_evaluations'),
+              where('team_id', '==', effectiveUser.team_id),
+              limit(150)
+            )
+          : query(
+              collection(db, 'sales_evaluations'),
+              where('target_email', '==', (realIsManager ? effectiveUser.email : realUser.email).toLowerCase()),
+              limit(100)
+            );
+
+    const snap = await getDocs(q);
+    const list: SalesEvaluationItem[] = snap.docs.map((d) => {
+      const data = d.data();
+      return {
+        id: d.id,
+        target_email: clampStr(data.target_email, 160).toLowerCase(),
+        target_name: clampStr(data.target_name, 120),
+        team_id: (data.team_id as TeamId) || 'independent',
+        evaluator_email: clampStr(data.evaluator_email, 160).toLowerCase(),
+        evaluator_name: clampStr(data.evaluator_name, 120),
+        evaluator_role_label: clampStr(data.evaluator_role_label, 120),
+        rating: clampNum(data.rating, 1, 5, 5),
+        note: clampStr(data.note, 1500),
+        eval_type: (data.eval_type as EvaluationType) || 'SALES_REVIEW',
+        date_key: clampStr(data.date_key, 40),
+        created_at: toIsoString(data.created_at),
+      };
+    });
+    list.sort((a, b) => b.created_at.localeCompare(a.created_at));
+    return list;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'sales_evaluations');
+  }
+}
+
+export async function createSalesEvaluationInFirestore(
+  payload: {
+    target_email: string;
+    target_name: string;
+    team_id: TeamId;
+    rating: number;
+    note: string;
+    eval_type: EvaluationType;
+    date_key: string;
+  },
+  currentUser: DemoUserProfile
+): Promise<SalesEvaluationItem> {
+  const evalId = sanitizeId(`eval_${Date.now()}_${Math.floor(Math.random() * 1000)}`);
+  const roleLabel =
+    currentUser.role === 'CEO'
+      ? 'المدير التنفيذي'
+      : currentUser.org_role === 'SALES_MANAGER' || currentUser.role === 'ADMIN'
+        ? 'مدير المبيعات'
+        : 'تيم ليدر';
+  try {
+    await setDoc(doc(db, 'sales_evaluations', evalId), {
+      target_email: payload.target_email.trim().toLowerCase(),
+      target_name: clampStr(payload.target_name, 120),
+      team_id: payload.team_id,
+      evaluator_email: currentUser.email.toLowerCase(),
+      evaluator_name: clampStr(currentUser.display_name, 120),
+      evaluator_role_label: roleLabel,
+      rating: clampNum(payload.rating, 1, 5, 5),
+      note: clampStr(payload.note, 1500),
+      eval_type: payload.eval_type,
+      date_key: clampStr(payload.date_key, 40),
+      created_at: serverTimestamp(),
+    });
+    return {
+      id: evalId,
+      target_email: payload.target_email.toLowerCase(),
+      target_name: payload.target_name,
+      team_id: payload.team_id,
+      evaluator_email: currentUser.email.toLowerCase(),
+      evaluator_name: currentUser.display_name,
+      evaluator_role_label: roleLabel,
+      rating: clampNum(payload.rating, 1, 5, 5),
+      note: payload.note,
+      eval_type: payload.eval_type,
+      date_key: payload.date_key,
+      created_at: new Date().toISOString(),
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `sales_evaluations/${evalId}`);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Presentation & Viewing Bookings (حجز البرزنتيشن بتوقيت القاهرة)
+// ---------------------------------------------------------------------------
+export async function fetchPresentationBookingsFromFirestore(): Promise<PresentationBooking[]> {
+  try {
+    const snap = await getDocs(query(collection(db, 'presentation_bookings'), limit(200)));
+    if (snap.empty) {
+      return createSeedPresentationBookings();
+    }
+    const list: PresentationBooking[] = snap.docs.map((d) => {
+      const data = d.data();
+      return {
+        id: d.id,
+        booking_code: clampStr(data.booking_code, 40, 'PB-1000'),
+        employee_email: clampStr(data.employee_email, 160).toLowerCase(),
+        employee_name: clampStr(data.employee_name, 120),
+        team_id: (data.team_id as TeamId) || 'independent',
+        date_key: clampStr(data.date_key, 20),
+        time_slot: clampStr(data.time_slot, 10),
+        timezone: 'Africa/Cairo',
+        unit_code: clampStr(data.unit_code, 40).toUpperCase(),
+        client_name: typeof data.client_name === 'string' ? data.client_name.slice(0, 140) : '',
+        notes: clampStr(data.notes, 1000),
+        status: (data.status as PresentationBookingStatus) || 'CONFIRMED',
+        created_at: toIsoString(data.created_at),
+        updated_at: toIsoString(data.updated_at),
+      };
+    });
+    list.sort((a, b) => `${b.date_key} ${b.time_slot}`.localeCompare(`${a.date_key} ${a.time_slot}`));
+    return list;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'presentation_bookings');
+  }
+}
+
+export async function createPresentationBookingInFirestore(
+  payload: CreatePresentationBookingPayload,
+  currentUser: DemoUserProfile
+): Promise<PresentationBooking> {
+  const bookingId = sanitizeId(`pb_${Date.now()}_${Math.floor(Math.random() * 1000)}`);
+  const bookingCode = `PB-${String(Date.now()).slice(-4)}`;
+  const cleanCode = clampStr(payload.unit_code, 40).toUpperCase();
+  const cleanClient = clampStr(payload.client_name || '', 140);
+  const cleanNotes = clampStr(payload.notes || '', 1000);
+  const teamId: TeamId = currentUser.team_id || 'independent';
+
+  try {
+    await setDoc(doc(db, 'presentation_bookings', bookingId), {
+      booking_code: bookingCode,
+      employee_email: currentUser.email.trim().toLowerCase(),
+      employee_name: clampStr(currentUser.display_name, 120),
+      team_id: teamId,
+      date_key: clampStr(payload.date_key, 20),
+      time_slot: clampStr(payload.time_slot, 10),
+      timezone: 'Africa/Cairo',
+      unit_code: cleanCode,
+      client_name: cleanClient,
+      notes: cleanNotes,
+      status: 'CONFIRMED',
+      created_at: serverTimestamp(),
+      updated_at: serverTimestamp(),
+    });
+    const nowIso = new Date().toISOString();
+    return {
+      id: bookingId,
+      booking_code: bookingCode,
+      employee_email: currentUser.email.trim().toLowerCase(),
+      employee_name: currentUser.display_name,
+      team_id: teamId,
+      date_key: payload.date_key,
+      time_slot: payload.time_slot,
+      timezone: 'Africa/Cairo',
+      unit_code: cleanCode,
+      client_name: cleanClient || undefined,
+      notes: cleanNotes,
+      status: 'CONFIRMED',
+      created_at: nowIso,
+      updated_at: nowIso,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `presentation_bookings/${bookingId}`);
+  }
+}
+
+export async function updatePresentationBookingStatusInFirestore(
+  bookingId: string,
+  status: PresentationBookingStatus
+): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'presentation_bookings', bookingId), {
+      status,
+      updated_at: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `presentation_bookings/${bookingId}`);
+  }
+}
+

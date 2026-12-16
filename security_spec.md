@@ -4,7 +4,7 @@
 1. **Verified Identity Required**: Every read and write requires `request.auth != null && request.auth.token.email_verified == true`.
 2. **No Self-Assigned Privileges**: Only CEO (`topdealrealestate1@gmail.com`) or an active `CEO`/`ADMIN` member in `/team_members/{myEmailKey}` can create or update `/team_members/*`, `/unit_unlocks/*`, `/sales_allocations/*`, `/sales_forms/*`, `/monthly_dashboards/*`, or `/app_meta/*`.
 3. **Unit Owner Phone PII Isolation**: `/units/{unitId}` never stores owner phone numbers. Owner contact details live strictly in `/units/{unitId}/private/contact`, which is unreadable to Sales unless `/unit_unlocks/{unitId}__{myEmailKey}` exists.
-4. **Lead Distribution Scoping**: Sales agents can list, get, and update status/notes ONLY on `/leads/{leadId}` where `resource.data.assigned_sales_email == request.auth.token.email.lower()`. They cannot read other agents' leads or reassign leads.
+4. **Lead, Task & Evaluation Scoping**: Sales agents can list, get, and update feedback/status ONLY on `/leads/{leadId}` and `/sales_tasks/{taskId}` assigned to them. Team Leaders (`org_role == 'TEAM_LEADER'`) are scoped strictly to their `team_id` (`abdo` or `farah`), while Sales Manager (`org_role == 'SALES_MANAGER'`), `ADMIN`, and `CEO` access all teams including `independent` reps.
 5. **Terminal State Locking**: Once a `/phone_requests/{requestId}` document moves from `PENDING` to `APPROVED` or `REJECTED`, no subsequent update is permitted.
 6. **Strict Schema & Server Timestamps**: Every create/update validates allowed keys (`hasOnly`), string `.size()` limits, bounded list sizes, valid document IDs (`^[a-zA-Z0-9_\-]+$`), and server `request.time`.
 

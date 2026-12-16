@@ -75,6 +75,24 @@ service cloud.firestore {
       );
     }
 
+    function isSalesManagerOrAdmin() {
+      return isAdminOrCeo() || (
+        isVerifiedUser() &&
+        hasMemberDoc() &&
+        myMemberData().is_active == true &&
+        myMemberData().org_role == 'SALES_MANAGER'
+      );
+    }
+
+    function isTeamLeaderOrAbove() {
+      return isSalesManagerOrAdmin() || (
+        isVerifiedUser() &&
+        hasMemberDoc() &&
+        myMemberData().is_active == true &&
+        myMemberData().org_role == 'TEAM_LEADER'
+      );
+    }
+
     // -------------------------------------------------------------------------
     // Entity Validation Blueprints (Anti-Update-Gap & Size Guards)
     // -------------------------------------------------------------------------
@@ -85,7 +103,7 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'email', 'display_name', 'role', 'sales_alias', 'title_ar',
-          'allowed_pages', 'is_active', 'range_start', 'range_end',
+          'team_id', 'org_role', 'allowed_pages', 'is_active', 'range_start', 'range_end',
           'responder_form_url', 'created_at', 'updated_at'
         ])
         && data.email is string && data.email.size() >= 5 && data.email.size() <= 160
@@ -93,14 +111,17 @@ service cloud.firestore {
         && data.role in ['CEO', 'ADMIN', 'SALES', 'VIEWER']
         && data.sales_alias is string && data.sales_alias.size() <= 80
         && data.title_ar is string && data.title_ar.size() <= 140
+        && (!('team_id' in data) || data.team_id in ['abdo', 'farah', 'independent'])
+        && (!('org_role' in data) || data.org_role in ['SALES_MANAGER', 'TEAM_LEADER', 'SALES_REP'])
         && data.allowed_pages is list
         && data.allowed_pages.size() >= 1
-        && data.allowed_pages.size() <= 12
+        && data.allowed_pages.size() <= 14
         && data.allowed_pages.hasOnly([
-          'dashboard', 'admin_sheet', 'admin_audit', 'admin_analysis', 'featured', 'finished', 'half_finished',
-          'leads', 'phone_requests', 'master_db', 'permissions'
+          'dashboard', 'team_follow_up', 'presentation_booking', 'admin_sheet', 'admin_audit', 'admin_analysis',
+          'featured', 'finished', 'half_finished', 'leads', 'phone_requests', 'master_db', 'permissions'
         ])
         && (data.role in ['CEO', 'ADMIN'] || (!('admin_sheet' in data.allowed_pages) && !('admin_analysis' in data.allowed_pages) && !('admin_audit' in data.allowed_pages)))
+        && (data.role in ['CEO', 'ADMIN'] || (('org_role' in data) && data.org_role == 'SALES_MANAGER') || !('team_follow_up' in data.allowed_pages))
         && (data.role != 'VIEWER' || data.allowed_pages.hasOnly(['featured', 'finished', 'half_finished']))
         && data.is_active is bool
         && (!('range_start' in data) || (data.range_start is number && data.range_start >= 0 && data.range_start <= 100000))
@@ -223,7 +244,9 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'numeric_id', 'ref_code', 'client_name', 'client_phone', 'interest_district',
           'budget_egp', 'status', 'assigned_sales_email', 'assigned_sales_name',
-          'notes', 'created_at', 'updated_at'
+          'notes', 'is_hot', 'is_near', 'next_followup_at', 'next_followup_type',
+          'unit_summary', 'feedback_history', 'team_id', 'assigned_by_name',
+          'lead_date', 'source_sheet', 'created_at', 'updated_at'
         ])
         && data.numeric_id is number && data.numeric_id >= 1
         && data.ref_code is string && data.ref_code.size() >= 2 && data.ref_code.size() <= 40
@@ -231,10 +254,94 @@ service cloud.firestore {
         && data.client_phone is string && data.client_phone.size() >= 6 && data.client_phone.size() <= 40
         && data.interest_district is string && data.interest_district.size() >= 1 && data.interest_district.size() <= 120
         && data.budget_egp is number && data.budget_egp >= 0 && data.budget_egp <= 1000000000
-        && data.status in ['جديد', 'متابعة', 'معاينة', 'تم البيع']
+        && data.status in ['جديد', 'متابعة', 'معاينة', 'تفاوض', 'تم البيع', 'غير مهتم', 'ميزانية قليلة']
         && data.assigned_sales_email is string && data.assigned_sales_email.size() >= 5 && data.assigned_sales_email.size() <= 160
         && data.assigned_sales_name is string && data.assigned_sales_name.size() >= 1 && data.assigned_sales_name.size() <= 120
         && data.notes is string && data.notes.size() <= 1500
+        && (!('is_hot' in data) || data.is_hot is bool)
+        && (!('is_near' in data) || data.is_near is bool)
+        && (!('next_followup_at' in data) || data.next_followup_at == null || (data.next_followup_at is string && data.next_followup_at.size() <= 40))
+        && (!('next_followup_type' in data) || data.next_followup_type == null || (data.next_followup_type is string && data.next_followup_type.size() <= 40))
+        && (!('unit_summary' in data) || (data.unit_summary is string && data.unit_summary.size() <= 240))
+        && (!('feedback_history' in data) || (data.feedback_history is list && data.feedback_history.size() <= 25))
+        && (!('team_id' in data) || data.team_id in ['abdo', 'farah', 'independent'])
+        && (!('assigned_by_name' in data) || (data.assigned_by_name is string && data.assigned_by_name.size() <= 120))
+        && (!('lead_date' in data) || (data.lead_date is string && data.lead_date.size() <= 40))
+        && (!('source_sheet' in data) || data.source_sheet in ['farah', 'abdo', 'crm'])
+        && data.created_at is timestamp
+        && data.updated_at is timestamp;
+    }
+
+    function isValidSalesTask(data) {
+      return data.keys().hasAll([
+          'title', 'description', 'assigned_to_email', 'assigned_to_name', 'team_id',
+          'assigned_by_email', 'assigned_by_name', 'due_date', 'priority', 'status',
+          'created_at', 'updated_at'
+        ])
+        && data.keys().hasOnly([
+          'title', 'description', 'assigned_to_email', 'assigned_to_name', 'team_id',
+          'assigned_by_email', 'assigned_by_name', 'due_date', 'priority', 'status',
+          'lead_ref', 'created_at', 'updated_at'
+        ])
+        && data.title is string && data.title.size() >= 2 && data.title.size() <= 180
+        && data.description is string && data.description.size() <= 1000
+        && data.assigned_to_email is string && data.assigned_to_email.size() >= 5 && data.assigned_to_email.size() <= 160
+        && data.assigned_to_name is string && data.assigned_to_name.size() >= 1 && data.assigned_to_name.size() <= 120
+        && data.team_id in ['abdo', 'farah', 'independent']
+        && data.assigned_by_email is string && data.assigned_by_email.size() >= 5 && data.assigned_by_email.size() <= 160
+        && data.assigned_by_name is string && data.assigned_by_name.size() >= 1 && data.assigned_by_name.size() <= 120
+        && data.due_date is string && data.due_date.size() <= 40
+        && data.priority in ['HIGH', 'MEDIUM', 'LOW']
+        && data.status in ['PENDING', 'IN_PROGRESS', 'DONE']
+        && (!('lead_ref' in data) || data.lead_ref == null || (data.lead_ref is string && data.lead_ref.size() <= 40))
+        && data.created_at is timestamp
+        && data.updated_at is timestamp;
+    }
+
+    function isValidSalesEvaluation(data) {
+      return data.keys().hasAll([
+          'target_email', 'target_name', 'team_id', 'evaluator_email', 'evaluator_name',
+          'evaluator_role_label', 'rating', 'note', 'eval_type', 'date_key', 'created_at'
+        ])
+        && data.keys().hasOnly([
+          'target_email', 'target_name', 'team_id', 'evaluator_email', 'evaluator_name',
+          'evaluator_role_label', 'rating', 'note', 'eval_type', 'date_key', 'created_at'
+        ])
+        && data.target_email is string && data.target_email.size() >= 5 && data.target_email.size() <= 160
+        && data.target_name is string && data.target_name.size() >= 1 && data.target_name.size() <= 120
+        && data.team_id in ['abdo', 'farah', 'independent']
+        && data.evaluator_email is string && data.evaluator_email.size() >= 5 && data.evaluator_email.size() <= 160
+        && data.evaluator_name is string && data.evaluator_name.size() >= 1 && data.evaluator_name.size() <= 120
+        && data.evaluator_role_label is string && data.evaluator_role_label.size() >= 1 && data.evaluator_role_label.size() <= 120
+        && data.rating is number && data.rating >= 1 && data.rating <= 5
+        && data.note is string && data.note.size() >= 2 && data.note.size() <= 1500
+        && data.eval_type in ['SALES_REVIEW', 'LEADER_TO_LEADER']
+        && data.date_key is string && data.date_key.size() <= 40
+        && data.created_at is timestamp;
+    }
+
+    function isValidPresentationBooking(data) {
+      return data.keys().hasAll([
+          'booking_code', 'employee_email', 'employee_name', 'team_id',
+          'date_key', 'time_slot', 'timezone', 'unit_code', 'notes', 'status',
+          'created_at', 'updated_at'
+        ])
+        && data.keys().hasOnly([
+          'booking_code', 'employee_email', 'employee_name', 'team_id',
+          'date_key', 'time_slot', 'timezone', 'unit_code', 'client_name', 'notes', 'status',
+          'created_at', 'updated_at'
+        ])
+        && data.booking_code is string && data.booking_code.size() >= 3 && data.booking_code.size() <= 40
+        && data.employee_email is string && data.employee_email.size() >= 5 && data.employee_email.size() <= 160
+        && data.employee_name is string && data.employee_name.size() >= 1 && data.employee_name.size() <= 120
+        && data.team_id in ['abdo', 'farah', 'independent']
+        && data.date_key is string && data.date_key.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && data.time_slot is string && data.time_slot.matches('^[0-9]{2}:[0-9]{2}$')
+        && data.timezone == 'Africa/Cairo'
+        && data.unit_code is string && data.unit_code.size() >= 2 && data.unit_code.size() <= 40
+        && (!('client_name' in data) || (data.client_name is string && data.client_name.size() <= 140))
+        && data.notes is string && data.notes.size() <= 1000
+        && data.status in ['CONFIRMED', 'COMPLETED', 'CANCELLED']
         && data.created_at is timestamp
         && data.updated_at is timestamp;
     }
@@ -294,10 +401,15 @@ service cloud.firestore {
 
     function isValidAppMeta(data) {
       return data.keys().hasAll(['initialized', 'updated_at'])
-        && data.keys().hasOnly(['initialized', 'master_mother_sheet_url', 'master_dashboard_sheet_url', 'updated_at'])
+        && data.keys().hasOnly([
+          'initialized', 'master_mother_sheet_url', 'master_dashboard_sheet_url',
+          'farah_sheet_url', 'abdo_sheet_url', 'updated_at'
+        ])
         && data.initialized is bool
         && (!('master_mother_sheet_url' in data) || (data.master_mother_sheet_url is string && data.master_mother_sheet_url.size() <= 500))
         && (!('master_dashboard_sheet_url' in data) || (data.master_dashboard_sheet_url is string && data.master_dashboard_sheet_url.size() <= 500))
+        && (!('farah_sheet_url' in data) || (data.farah_sheet_url is string && data.farah_sheet_url.size() <= 500))
+        && (!('abdo_sheet_url' in data) || (data.abdo_sheet_url is string && data.abdo_sheet_url.size() <= 500))
         && data.updated_at is timestamp;
     }
 
@@ -305,9 +417,9 @@ service cloud.firestore {
     // 1. Team Directory & RBAC (/team_members/{memberId})
     // -------------------------------------------------------------------------
     match /team_members/{memberId} {
-      // PII Isolation: non-admins can ONLY get their own profile document; list is Admin/CEO only
-      allow get: if isVerifiedUser() && isValidId(memberId) && (memberId == myEmailKey() || isAdminOrCeo());
-      allow list: if isAdminOrCeo() && resource.data.role in ['CEO', 'ADMIN', 'SALES', 'VIEWER'];
+      // PII Isolation: regular reps/viewers only read self; leaders/managers/admin can list active roster for lead & task assignment
+      allow get: if isVerifiedUser() && isValidId(memberId) && (memberId == myEmailKey() || isTeamLeaderOrAbove());
+      allow list: if isTeamLeaderOrAbove() && resource.data.role in ['CEO', 'ADMIN', 'SALES', 'VIEWER'];
 
       allow create: if isAdminOrCeo()
         && isValidId(memberId)
@@ -322,8 +434,8 @@ service cloud.firestore {
         && incoming().created_at == existing().created_at
         && incoming().updated_at == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly([
-          'display_name', 'role', 'sales_alias', 'title_ar', 'allowed_pages',
-          'is_active', 'range_start', 'range_end', 'responder_form_url', 'updated_at'
+          'display_name', 'role', 'sales_alias', 'title_ar', 'team_id', 'org_role',
+          'allowed_pages', 'is_active', 'range_start', 'range_end', 'responder_form_url', 'updated_at'
         ]);
 
       allow delete: if isBootstrappedCeo() && isValidId(memberId) && memberId != myEmailKey();
@@ -460,21 +572,34 @@ service cloud.firestore {
     // -------------------------------------------------------------------------
     // 5. Distributed Leads & Clients (/leads/{leadId})
     //    Sales directly access client phones for leads assigned to them.
+    //    Team Leaders access their team; Sales Manager/Admin/CEO access all teams.
     // -------------------------------------------------------------------------
     match /leads/{leadId} {
       allow get: if isValidId(leadId)
         && isSalesOrAbove()
-        && (isAdminOrCeo() || resource.data.assigned_sales_email == myEmail());
+        && (
+          isSalesManagerOrAdmin() ||
+          (hasMemberDoc() && myMemberData().org_role == 'TEAM_LEADER' && resource.data.team_id == myMemberData().team_id) ||
+          resource.data.assigned_sales_email == myEmail()
+        );
 
       allow list: if isSalesOrAbove()
-        && (isAdminOrCeo() || resource.data.assigned_sales_email == myEmail());
+        && (
+          isSalesManagerOrAdmin() ||
+          (hasMemberDoc() && myMemberData().org_role == 'TEAM_LEADER' && resource.data.team_id == myMemberData().team_id) ||
+          resource.data.assigned_sales_email == myEmail()
+        );
 
       allow create: if isValidId(leadId)
         && isValidLead(incoming())
         && incoming().created_at == request.time
         && incoming().updated_at == request.time
         && isSalesOrAbove()
-        && (isAdminOrCeo() || incoming().assigned_sales_email == myEmail());
+        && (
+          isSalesManagerOrAdmin() ||
+          (hasMemberDoc() && myMemberData().org_role == 'TEAM_LEADER' && incoming().team_id == myMemberData().team_id) ||
+          incoming().assigned_sales_email == myEmail()
+        );
 
       allow update: if isValidId(leadId)
         && isValidLead(incoming())
@@ -483,13 +608,27 @@ service cloud.firestore {
         && incoming().updated_at == request.time
         && isSalesOrAbove()
         && (
-          (isAdminOrCeo() && incoming().diff(existing()).affectedKeys().hasOnly([
+          (isSalesManagerOrAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
             'client_name', 'client_phone', 'interest_district', 'budget_egp',
-            'status', 'assigned_sales_email', 'assigned_sales_name', 'notes', 'updated_at'
+            'status', 'assigned_sales_email', 'assigned_sales_name', 'notes',
+            'is_hot', 'is_near', 'next_followup_at', 'next_followup_type',
+            'unit_summary', 'feedback_history', 'team_id', 'assigned_by_name', 'updated_at'
           ])) ||
+          (hasMemberDoc()
+            && myMemberData().org_role == 'TEAM_LEADER'
+            && existing().team_id == myMemberData().team_id
+            && incoming().team_id == myMemberData().team_id
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'assigned_sales_email', 'assigned_sales_name', 'notes',
+              'is_hot', 'is_near', 'next_followup_at', 'next_followup_type',
+              'feedback_history', 'team_id', 'assigned_by_name', 'updated_at'
+            ])) ||
           (existing().assigned_sales_email == myEmail()
             && incoming().assigned_sales_email == existing().assigned_sales_email
-            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'notes', 'updated_at']))
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'notes', 'is_hot', 'is_near',
+              'next_followup_at', 'next_followup_type', 'feedback_history', 'updated_at'
+            ]))
         );
 
       allow delete: if isValidId(leadId) && isAdminOrCeo();
@@ -589,12 +728,120 @@ service cloud.firestore {
       allow update: if isValidId(metaId)
         && isValidAppMeta(incoming())
         && incoming().updated_at == request.time
-        && isAdminOrCeo()
-        && incoming().diff(existing()).affectedKeys().hasOnly([
-          'initialized', 'master_mother_sheet_url', 'master_dashboard_sheet_url', 'updated_at'
-        ]);
+        && (
+          (isAdminOrCeo() && incoming().diff(existing()).affectedKeys().hasOnly([
+            'initialized', 'master_mother_sheet_url', 'master_dashboard_sheet_url',
+            'farah_sheet_url', 'abdo_sheet_url', 'updated_at'
+          ])) ||
+          (isSalesManagerOrAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
+            'farah_sheet_url', 'abdo_sheet_url', 'updated_at'
+          ]))
+        );
 
       allow delete: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // 10. Leader-Assigned Sales Tasks (/sales_tasks/{taskId})
+    // -------------------------------------------------------------------------
+    match /sales_tasks/{taskId} {
+      allow get: if isValidId(taskId)
+        && isSalesOrAbove()
+        && (
+          isSalesManagerOrAdmin() ||
+          (hasMemberDoc() && myMemberData().org_role == 'TEAM_LEADER' && resource.data.team_id == myMemberData().team_id) ||
+          resource.data.assigned_to_email == myEmail()
+        );
+
+      allow list: if isSalesOrAbove()
+        && (
+          isSalesManagerOrAdmin() ||
+          (hasMemberDoc() && myMemberData().org_role == 'TEAM_LEADER' && resource.data.team_id == myMemberData().team_id) ||
+          resource.data.assigned_to_email == myEmail()
+        );
+
+      allow create: if isValidId(taskId)
+        && isValidSalesTask(incoming())
+        && incoming().created_at == request.time
+        && incoming().updated_at == request.time
+        && incoming().assigned_by_email == myEmail()
+        && isTeamLeaderOrAbove()
+        && (
+          isSalesManagerOrAdmin() ||
+          (hasMemberDoc() && incoming().team_id == myMemberData().team_id)
+        );
+
+      allow update: if isValidId(taskId)
+        && isValidSalesTask(incoming())
+        && incoming().created_at == existing().created_at
+        && incoming().assigned_by_email == existing().assigned_by_email
+        && incoming().updated_at == request.time
+        && (
+          (isTeamLeaderOrAbove() && (isSalesManagerOrAdmin() || (hasMemberDoc() && existing().team_id == myMemberData().team_id))) ||
+          (existing().assigned_to_email == myEmail() && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updated_at']))
+        );
+
+      allow delete: if isValidId(taskId) && isSalesManagerOrAdmin();
+    }
+
+    // -------------------------------------------------------------------------
+    // 11. Leader-to-Leader & Sales Evaluations (/sales_evaluations/{evalId})
+    // -------------------------------------------------------------------------
+    match /sales_evaluations/{evalId} {
+      allow get: if isValidId(evalId)
+        && isSalesOrAbove()
+        && (
+          isSalesManagerOrAdmin() ||
+          (hasMemberDoc() && myMemberData().org_role == 'TEAM_LEADER' && resource.data.team_id == myMemberData().team_id) ||
+          resource.data.target_email == myEmail()
+        );
+
+      allow list: if isSalesOrAbove()
+        && (
+          isSalesManagerOrAdmin() ||
+          (hasMemberDoc() && myMemberData().org_role == 'TEAM_LEADER' && resource.data.team_id == myMemberData().team_id) ||
+          resource.data.target_email == myEmail()
+        );
+
+      allow create: if isValidId(evalId)
+        && isValidSalesEvaluation(incoming())
+        && incoming().created_at == request.time
+        && incoming().evaluator_email == myEmail()
+        && isTeamLeaderOrAbove()
+        && (
+          isSalesManagerOrAdmin() ||
+          (hasMemberDoc() && incoming().team_id == myMemberData().team_id && incoming().eval_type == 'SALES_REVIEW')
+        );
+
+      allow update: if false;
+      allow delete: if isValidId(evalId) && isSalesManagerOrAdmin();
+    }
+
+    // -------------------------------------------------------------------------
+    // 12. Presentation & Viewing Calendar Bookings (/presentation_bookings/{bookingId})
+    // -------------------------------------------------------------------------
+    match /presentation_bookings/{bookingId} {
+      allow get: if isValidId(bookingId) && isSalesOrAbove();
+      allow list: if isSalesOrAbove() && resource.data.status in ['CONFIRMED', 'COMPLETED', 'CANCELLED'];
+
+      allow create: if isValidId(bookingId)
+        && isValidPresentationBooking(incoming())
+        && incoming().created_at == request.time
+        && incoming().updated_at == request.time
+        && isSalesOrAbove()
+        && incoming().employee_email == myEmail();
+
+      allow update: if isValidId(bookingId)
+        && isValidPresentationBooking(incoming())
+        && incoming().created_at == existing().created_at
+        && incoming().employee_email == existing().employee_email
+        && incoming().updated_at == request.time
+        && (isSalesManagerOrAdmin() || existing().employee_email == myEmail())
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'notes', 'date_key', 'time_slot', 'unit_code', 'client_name', 'updated_at'
+        ]);
+
+      allow delete: if isValidId(bookingId) && isAdminOrCeo();
     }
   }
 }

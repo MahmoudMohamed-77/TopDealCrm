@@ -10,7 +10,9 @@
         "role": { "type": "string", "enum": ["CEO", "ADMIN", "SALES", "VIEWER"] },
         "sales_alias": { "type": "string", "maxLength": 80 },
         "title_ar": { "type": "string", "maxLength": 140 },
-        "allowed_pages": { "type": "array", "description": "Permitted PageKey list (max 12 items)" },
+        "team_id": { "type": "string", "enum": ["abdo", "farah", "independent"] },
+        "org_role": { "type": "string", "enum": ["SALES_MANAGER", "TEAM_LEADER", "SALES_REP"] },
+        "allowed_pages": { "type": "array", "description": "Permitted PageKey list (max 14 items)" },
         "is_active": { "type": "boolean" },
         "range_start": { "type": "number" },
         "range_end": { "type": "number" },
@@ -168,10 +170,20 @@
         "client_phone": { "type": "string", "minLength": 6, "maxLength": 40 },
         "interest_district": { "type": "string", "maxLength": 120 },
         "budget_egp": { "type": "number" },
-        "status": { "type": "string", "enum": ["جديد", "متابعة", "معاينة", "تم البيع"] },
+        "status": { "type": "string", "enum": ["جديد", "متابعة", "معاينة", "تفاوض", "تم البيع", "غير مهتم", "ميزانية قليلة"] },
         "assigned_sales_email": { "type": "string", "format": "email", "maxLength": 160 },
         "assigned_sales_name": { "type": "string", "maxLength": 120 },
         "notes": { "type": "string", "maxLength": 1500 },
+        "is_hot": { "type": "boolean" },
+        "is_near": { "type": "boolean" },
+        "next_followup_at": { "type": "string", "maxLength": 40 },
+        "next_followup_type": { "type": "string", "maxLength": 40 },
+        "unit_summary": { "type": "string", "maxLength": 240 },
+        "feedback_history": { "type": "array" },
+        "team_id": { "type": "string", "enum": ["abdo", "farah", "independent"] },
+        "assigned_by_name": { "type": "string", "maxLength": 120 },
+        "lead_date": { "type": "string", "maxLength": 40 },
+        "source_sheet": { "type": "string", "enum": ["farah", "abdo", "crm"] },
         "created_at": { "type": "string", "format": "date-time" },
         "updated_at": { "type": "string", "format": "date-time" }
       },
@@ -265,9 +277,83 @@
         "initialized": { "type": "boolean" },
         "master_mother_sheet_url": { "type": "string", "maxLength": 500 },
         "master_dashboard_sheet_url": { "type": "string", "maxLength": 500 },
+        "farah_sheet_url": { "type": "string", "maxLength": 500 },
+        "abdo_sheet_url": { "type": "string", "maxLength": 500 },
         "updated_at": { "type": "string", "format": "date-time" }
       },
       "required": ["initialized", "updated_at"]
+    },
+    "SalesTask": {
+      "title": "SalesTask",
+      "description": "Task assigned by Team Leader or Sales Manager to a sales agent or team leader.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "maxLength": 180 },
+        "description": { "type": "string", "maxLength": 1000 },
+        "assigned_to_email": { "type": "string", "format": "email", "maxLength": 160 },
+        "assigned_to_name": { "type": "string", "maxLength": 120 },
+        "team_id": { "type": "string", "enum": ["abdo", "farah", "independent"] },
+        "assigned_by_email": { "type": "string", "format": "email", "maxLength": 160 },
+        "assigned_by_name": { "type": "string", "maxLength": 120 },
+        "due_date": { "type": "string", "maxLength": 40 },
+        "priority": { "type": "string", "enum": ["HIGH", "MEDIUM", "LOW"] },
+        "status": { "type": "string", "enum": ["PENDING", "IN_PROGRESS", "DONE"] },
+        "lead_ref": { "type": "string", "maxLength": 40 },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "title", "description", "assigned_to_email", "assigned_to_name", "team_id",
+        "assigned_by_email", "assigned_by_name", "due_date", "priority", "status",
+        "created_at", "updated_at"
+      ]
+    },
+    "SalesEvaluation": {
+      "title": "SalesEvaluation",
+      "description": "Leader-to-Sales review or Leader-to-Leader follow-up feedback and star rating.",
+      "type": "object",
+      "properties": {
+        "target_email": { "type": "string", "format": "email", "maxLength": 160 },
+        "target_name": { "type": "string", "maxLength": 120 },
+        "team_id": { "type": "string", "enum": ["abdo", "farah", "independent"] },
+        "evaluator_email": { "type": "string", "format": "email", "maxLength": 160 },
+        "evaluator_name": { "type": "string", "maxLength": 120 },
+        "evaluator_role_label": { "type": "string", "maxLength": 120 },
+        "rating": { "type": "number" },
+        "note": { "type": "string", "maxLength": 1500 },
+        "eval_type": { "type": "string", "enum": ["SALES_REVIEW", "LEADER_TO_LEADER"] },
+        "date_key": { "type": "string", "maxLength": 40 },
+        "created_at": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "target_email", "target_name", "team_id", "evaluator_email", "evaluator_name",
+        "evaluator_role_label", "rating", "note", "eval_type", "date_key", "created_at"
+      ]
+    },
+    "PresentationBooking": {
+      "title": "PresentationBooking",
+      "description": "Cairo-time presentation and unit viewing booking linked to an employee, date, time slot, and required Top Deal unit code.",
+      "type": "object",
+      "properties": {
+        "booking_code": { "type": "string", "maxLength": 40 },
+        "employee_email": { "type": "string", "format": "email", "maxLength": 160 },
+        "employee_name": { "type": "string", "maxLength": 120 },
+        "team_id": { "type": "string", "enum": ["abdo", "farah", "independent"] },
+        "date_key": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "time_slot": { "type": "string", "pattern": "^[0-9]{2}:[0-9]{2}$" },
+        "timezone": { "type": "string", "enum": ["Africa/Cairo"] },
+        "unit_code": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "client_name": { "type": "string", "maxLength": 140 },
+        "notes": { "type": "string", "maxLength": 1000 },
+        "status": { "type": "string", "enum": ["CONFIRMED", "COMPLETED", "CANCELLED"] },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "booking_code", "employee_email", "employee_name", "team_id",
+        "date_key", "time_slot", "timezone", "unit_code", "notes", "status",
+        "created_at", "updated_at"
+      ]
     }
   },
   "firestore": {
@@ -309,7 +395,19 @@
     },
     "/app_meta/{metaId}": {
       "schema": { "$ref": "#/entities/AppMeta" },
-      "description": "One-time database initialization sentinel and saved Master Sheet URLs."
+      "description": "One-time database initialization sentinel and saved Master Sheet & Team Sheet URLs."
+    },
+    "/sales_tasks/{taskId}": {
+      "schema": { "$ref": "#/entities/SalesTask" },
+      "description": "Tasks distributed by Team Leaders or Sales Manager to sales team members."
+    },
+    "/sales_evaluations/{evalId}": {
+      "schema": { "$ref": "#/entities/SalesEvaluation" },
+      "description": "Feedback notes and 1-5 star ratings for Sales Reps and Leader-to-Leader follow-ups."
+    },
+    "/presentation_bookings/{bookingId}": {
+      "schema": { "$ref": "#/entities/PresentationBooking" },
+      "description": "Cairo-time presentation and unit viewing bookings with unit code and conflict prevention."
     }
   }
 }
