@@ -6,6 +6,9 @@
   "functions": {
     "api/drive/**/*.ts": {
       "maxDuration": 30
+    },
+    "api/sheets/**/*.ts": {
+      "maxDuration": 30
     }
   },
   "rewrites": [

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   Archive,
   ArrowLeftRight,
   BarChart3,
@@ -12,6 +13,7 @@ import {
   ExternalLink,
   FileSpreadsheet,
   Flame,
+  KeyRound,
   Lock,
   Plus,
   RefreshCw,
@@ -37,6 +39,7 @@ import {
   toGoogleFormViewUrl,
 } from '../data/topdealDefaults';
 import type { LeadWithDocId } from '../services/firestoreData';
+import { matchesSalesRepIdentity } from '../services/teamSheetsSync';
 import {
   canAddSalesLeadsToReport,
   canViewSalesReport,
@@ -47,6 +50,7 @@ import {
   type DemoUserProfile,
   type LeadStatus,
   type PropertyUnit,
+  type RepSheetSyncStatus,
   type SalesInspectionEntry,
   type SalesInspectionStatus,
   type SalesReportFixedConfig,
@@ -67,6 +71,12 @@ interface SalesReportsTabProps {
   units: PropertyUnit[];
   repPerformanceRows: TeamPerformanceRepRow[];
   lastSyncedAt?: string;
+  isCloudSynced?: boolean;
+  syncingSheets?: boolean;
+  repSyncStatuses?: Record<string, RepSheetSyncStatus>;
+  sheetWarnings?: string[];
+  onSyncNow?: () => Promise<void>;
+  onConnectGoogleAndSync?: () => Promise<void>;
   onCreateInspection: (payload: CreateSalesInspectionPayload) => Promise<void>;
   onUpdateInspectionStatus: (
     inspectionId: string,
@@ -130,16 +140,6 @@ const INSPECTION_STATUS_LABELS: Record<SalesInspectionStatus, { label: string; c
   },
 };
 
-function normalizeMatch(v: string): string {
-  return (v || '')
-    .trim()
-    .toLowerCase()
-    .replace(/[أإآ]/g, 'ا')
-    .replace(/ة/g, 'ه')
-    .replace(/ى/g, 'ي')
-    .replace(/\s+/g, ' ');
-}
-
 function getCairoTodayKey(): string {
   try {
     const parts = new Intl.DateTimeFormat('en-CA', {
@@ -166,6 +166,12 @@ export function SalesReportsTab({
   units,
   repPerformanceRows,
   lastSyncedAt,
+  isCloudSynced = false,
+  syncingSheets = false,
+  repSyncStatuses = {},
+  sheetWarnings = [],
+  onSyncNow,
+  onConnectGoogleAndSync,
   onCreateInspection,
   onUpdateInspectionStatus,
   onAddLeadForSales,
@@ -254,23 +260,32 @@ export function SalesReportsTab({
 
   const repInspections = useMemo(() => {
     if (!activeRep) return [];
-    const targetEmail = activeRep.sales_email.toLowerCase();
-    const targetNameNorm = normalizeMatch(activeRep.sales_name);
-    return inspections.filter((item) => {
-      if (item.sales_email.toLowerCase() === targetEmail) return true;
-      return normalizeMatch(item.sales_name) === targetNameNorm;
-    });
+    const target = {
+      email: activeRep.sales_email,
+      sales_name: activeRep.sales_name,
+      display_name: activeRep.display_name_ar,
+    };
+    return inspections.filter((item) =>
+      matchesSalesRepIdentity(
+        { email: item.sales_email, name: item.sales_name },
+        target
+      )
+    );
   }, [inspections, activeRep]);
 
   const repLeads = useMemo(() => {
     if (!activeRep) return [];
-    const targetEmail = activeRep.sales_email.toLowerCase();
-    const targetNameNorm = normalizeMatch(activeRep.sales_name);
-    return leads.filter((l) => {
-      if (l.assigned_sales_email?.toLowerCase() === targetEmail) return true;
-      const ln = normalizeMatch(l.assigned_sales_name);
-      return ln === targetNameNorm || ln.includes(targetNameNorm);
-    });
+    const target = {
+      email: activeRep.sales_email,
+      sales_name: activeRep.sales_name,
+      display_name: activeRep.display_name_ar,
+    };
+    return leads.filter((l) =>
+      matchesSalesRepIdentity(
+        { email: l.assigned_sales_email, name: l.assigned_sales_name },
+        target
+      )
+    );
   }, [leads, activeRep]);
 
   const activeRepLeads = useMemo(
@@ -344,10 +359,16 @@ export function SalesReportsTab({
         conversionPct: 0,
       };
     }
-    const basePerf = repPerformanceRows.find((r) => {
-      if (r.email && r.email.toLowerCase() === activeRep.sales_email.toLowerCase()) return true;
-      return normalizeMatch(r.sales_name).includes(normalizeMatch(activeRep.sales_name));
-    });
+    const basePerf = repPerformanceRows.find((r) =>
+      matchesSalesRepIdentity(
+        { email: r.email, name: r.sales_name },
+        {
+          email: activeRep.sales_email,
+          sales_name: activeRep.sales_name,
+          display_name: activeRep.display_name_ar,
+        }
+      )
+    );
     const clientsCount = Math.max(basePerf?.clients ?? 0, repLeads.length);
     const visitsCount = Math.max(basePerf?.visits ?? 0, repInspections.length);
     const dataCount = Math.max(basePerf?.data ?? 0, repUnits.length);
@@ -369,19 +390,22 @@ export function SalesReportsTab({
 
   const allRepsMainReportRows = useMemo(() => {
     return visibleConfigs.map((cfg) => {
-      const cfgEmail = cfg.sales_email.toLowerCase();
-      const cfgNorm = normalizeMatch(cfg.sales_name);
-      const perf = repPerformanceRows.find(
-        (r) => r.email?.toLowerCase() === cfgEmail || normalizeMatch(r.sales_name) === cfgNorm
+      const target = {
+        email: cfg.sales_email,
+        sales_name: cfg.sales_name,
+        display_name: cfg.display_name_ar,
+      };
+      const perf = repPerformanceRows.find((r) =>
+        matchesSalesRepIdentity({ email: r.email, name: r.sales_name }, target)
       );
-      const rLeads = leads.filter(
-        (l) =>
-          l.assigned_sales_email?.toLowerCase() === cfgEmail ||
-          normalizeMatch(l.assigned_sales_name) === cfgNorm
+      const rLeads = leads.filter((l) =>
+        matchesSalesRepIdentity(
+          { email: l.assigned_sales_email, name: l.assigned_sales_name },
+          target
+        )
       );
-      const rInsp = inspections.filter(
-        (i) =>
-          i.sales_email.toLowerCase() === cfgEmail || normalizeMatch(i.sales_name) === cfgNorm
+      const rInsp = inspections.filter((i) =>
+        matchesSalesRepIdentity({ email: i.sales_email, name: i.sales_name }, target)
       );
       const uber = rInsp.reduce((s, i) => s + (i.paid_amount_egp || 0), 0);
       const clients = Math.max(perf?.clients ?? 0, rLeads.length);
@@ -523,18 +547,41 @@ export function SalesReportsTab({
               <h1 className="text-base sm:text-lg font-black text-slate-900 dark:text-white">
                 تقارير السيلز الثابتة والمعاينات
               </h1>
-              <span className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-500/10 border border-emerald-500/25 px-2.5 py-0.5 rounded-md">
+              <span
+                className={`inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-0.5 rounded-md border ${
+                  isCloudSynced
+                    ? 'text-emerald-700 dark:text-emerald-300 bg-emerald-500/10 border-emerald-500/25'
+                    : 'text-amber-800 dark:text-amber-300 bg-amber-500/10 border-amber-500/30'
+                }`}
+              >
                 <Lock className="w-3 h-3" />
-                <span>تقارير ثابتة · مزامنة لحظية</span>
+                <span>
+                  {isCloudSynced
+                    ? 'تقارير ثابتة · مزامنة سحابية لحظية'
+                    : 'وضع المعاينة المحلية · سجّل الدخول للمزامنة السحابية'}
+                </span>
               </span>
             </div>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              كل تغيير في المعاينات أو الليدز أو تغيير الوش يسمع فوراً في Main Report وباقي تقارير المنظومة
+              {isCloudSynced
+                ? 'كل تغيير في المعاينات أو الليدز أو تغيير الوش يسمع فوراً في Main Report وباقي تقارير المنظومة'
+                : 'التعديلات الحالية محلية على هذا الجهاز فقط حتى تسجل الدخول بحساب الشركة في Firebase'}
               {lastSyncedAt ? ` · آخر مزامنة: ${lastSyncedAt.slice(11, 16)}` : ''}
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {onSyncNow && (
+              <button
+                type="button"
+                disabled={syncingSheets}
+                onClick={() => void onSyncNow()}
+                className="min-h-[44px] px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#1E293B] hover:border-[#D4AF37] text-slate-800 dark:text-slate-100 text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+              >
+                <RefreshCw className={`w-4 h-4 ${syncingSheets ? 'animate-spin' : ''}`} />
+                <span>{syncingSheets ? 'جاري المزامنة...' : 'مزامنة الشيتات'}</span>
+              </button>
+            )}
             {visibleConfigs.length > 1 && (
               <select
                 aria-label="اختر السيلز"
@@ -577,18 +624,33 @@ export function SalesReportsTab({
           <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
             {visibleConfigs.map((cfg) => {
               const active = cfg.rep_key === activeRep.rep_key;
+              const st = repSyncStatuses[cfg.rep_key];
+              const hasSheetUrl = Boolean((cfg.report_sheet_url || '').trim());
               return (
                 <button
                   key={cfg.rep_key}
                   type="button"
                   onClick={() => setSelectedRepKey(cfg.rep_key)}
-                  className={`shrink-0 min-h-[36px] px-3 rounded-lg border text-xs font-bold transition-colors cursor-pointer ${
+                  className={`shrink-0 min-h-[36px] px-3 rounded-lg border text-xs font-bold transition-colors cursor-pointer inline-flex items-center gap-1.5 ${
                     active
                       ? 'border-emerald-600 bg-emerald-600 text-white'
                       : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#1E293B]/60 text-slate-700 dark:text-slate-200 hover:border-emerald-500'
                   }`}
                 >
-                  {cfg.sales_name}
+                  <span
+                    className={`w-1.5 h-1.5 rounded-full ${
+                      st?.status === 'synced'
+                        ? active
+                          ? 'bg-white'
+                          : 'bg-emerald-500'
+                        : st?.status === 'error'
+                          ? 'bg-rose-500'
+                          : hasSheetUrl
+                            ? 'bg-amber-400'
+                            : 'bg-slate-300 dark:bg-slate-600'
+                    }`}
+                  />
+                  <span>{cfg.sales_name}</span>
                 </button>
               );
             })}
@@ -671,6 +733,102 @@ export function SalesReportsTab({
             )}
           </div>
         </div>
+
+        {/* Per-Rep Google Sheet Sync Status & Private Sheet OAuth Banner */}
+        {(() => {
+          const repStatus = repSyncStatuses[activeRep.rep_key];
+          const hasSheetUrl = Boolean((activeRep.report_sheet_url || '').trim());
+          if (!hasSheetUrl) {
+            return (
+              <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+                <div className="flex items-start gap-2 text-amber-900 dark:text-amber-200">
+                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+                  <div>
+                    <span className="font-extrabold">
+                      شيت تقرير {activeRep.display_name_ar} غير مربوط بعد:
+                    </span>{' '}
+                    الرابط المضاف حالياً هو Google Form المعاينات فقط. لمزامنة بيانات {activeRep.sales_name} تلقائياً، الصق رابط جدول <strong>Google Sheet</strong> الخاص بالتقرير.
+                  </div>
+                </div>
+                {isAdminOrCeo && onSaveFixedReportConfig && (
+                  <button
+                    type="button"
+                    onClick={handleOpenConfigModal}
+                    className="shrink-0 min-h-[36px] px-3 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Settings2 className="w-3.5 h-3.5" />
+                    <span>ربط شيت {activeRep.sales_name}</span>
+                  </button>
+                )}
+              </div>
+            );
+          }
+
+          if (repStatus?.status === 'synced') {
+            return (
+              <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs text-emerald-900 dark:text-emerald-200">
+                <div className="flex items-center gap-2 font-bold">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                  <span>
+                    متصل ومزامن: <strong>{repStatus.sheet_title || activeRep.sales_name}</strong> ({repStatus.tab_count ?? 0} تبويب · {repStatus.leads_count ?? 0} عميل · {repStatus.inspections_count ?? 0} معاينة)
+                  </span>
+                </div>
+                {repStatus.synced_at && (
+                  <span className="text-[11px] font-mono-tabular opacity-80">
+                    آخر قراءة: {repStatus.synced_at.slice(11, 16)}
+                  </span>
+                )}
+              </div>
+            );
+          }
+
+          if (repStatus?.status === 'error') {
+            return (
+              <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+                <div className="flex items-start gap-2 text-rose-900 dark:text-rose-200">
+                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-rose-600 dark:text-rose-400" />
+                  <div>
+                    <span className="font-extrabold">تعذر مزامنة شيت {activeRep.sales_name}:</span>{' '}
+                    {repStatus.error}
+                  </div>
+                </div>
+                {onConnectGoogleAndSync && (
+                  <button
+                    type="button"
+                    disabled={syncingSheets}
+                    onClick={() => void onConnectGoogleAndSync()}
+                    className="shrink-0 min-h-[36px] px-3 rounded-lg bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-[11px] font-extrabold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                  >
+                    <KeyRound className="w-3.5 h-3.5" />
+                    <span>تسجيل الدخول بـ Google للشيتات الخاصة</span>
+                  </button>
+                )}
+              </div>
+            );
+          }
+
+          if (sheetWarnings.length > 0 && onConnectGoogleAndSync) {
+            return (
+              <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-900 dark:text-amber-200">
+                <div className="flex items-center gap-2">
+                  <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                  <span>بعض الشيتات خاصة وتحتاج تصريح Google Sheets لقراءتها.</span>
+                </div>
+                <button
+                  type="button"
+                  disabled={syncingSheets}
+                  onClick={() => void onConnectGoogleAndSync()}
+                  className="shrink-0 min-h-[34px] px-3 rounded-lg bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-[11px] font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <KeyRound className="w-3.5 h-3.5" />
+                  <span>ربط حساب Google</span>
+                </button>
+              </div>
+            );
+          }
+
+          return null;
+        })()}
 
         {/* Workbook Sheet Tabs Strip (matching screenshot) */}
         <div className="flex items-center gap-1 overflow-x-auto border-b border-slate-200 dark:border-slate-800 pb-0.5">

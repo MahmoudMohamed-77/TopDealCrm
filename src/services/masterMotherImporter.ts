@@ -16,6 +16,8 @@ import type {
 import {
   extractSpreadsheetId,
   fetchMasterWorkbookFromGoogleSheets,
+  fetchPublicGoogleWorkbookFromServer,
+  isPublishedWebSheetUrl,
   type LoadedSheetTab,
 } from './googleSheetsMaster';
 import {
@@ -393,7 +395,7 @@ export interface ParsedMasterMotherWorkbook {
 
 export async function readMasterMotherDatabaseSheet(
   sheetUrlOrId: string,
-  accessToken: string,
+  accessToken?: string | null,
   driveIndex?: DrivePhotoIndex
 ): Promise<ParsedMasterMotherWorkbook> {
   const spreadsheetId = extractSpreadsheetId(sheetUrlOrId);
@@ -401,7 +403,22 @@ export async function readMasterMotherDatabaseSheet(
     throw new Error('يرجى لصق رابط شيت Admin Master Mother Database الصحيح.');
   }
 
-  const workbook = await fetchMasterWorkbookFromGoogleSheets(spreadsheetId, accessToken);
+  let workbook;
+  if (isPublishedWebSheetUrl(sheetUrlOrId)) {
+    workbook = await fetchPublicGoogleWorkbookFromServer(sheetUrlOrId);
+  } else if (accessToken) {
+    try {
+      workbook = await fetchMasterWorkbookFromGoogleSheets(spreadsheetId, accessToken);
+    } catch (oauthErr) {
+      try {
+        workbook = await fetchPublicGoogleWorkbookFromServer(sheetUrlOrId);
+      } catch {
+        throw oauthErr;
+      }
+    }
+  } else {
+    workbook = await fetchPublicGoogleWorkbookFromServer(sheetUrlOrId);
+  }
 
   // 1. Parse sales range allocations (prefer Index tab first)
   let allocations: Array<SalesRangeAllocation & { assigned_email?: string }> = [];

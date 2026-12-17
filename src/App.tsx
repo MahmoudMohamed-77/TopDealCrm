@@ -146,8 +146,10 @@ import { fetchSheetsWebhookUpdates } from './services/googleSheetsMaster';
 import { readMasterMotherDatabaseSheet } from './services/masterMotherImporter';
 import {
   extractTeamContentFromWebhookWorkbooks,
+  matchesSalesRepIdentity,
   parseTeamSheetCsvFallback,
   parseWebhookEventsToLeadsAndInspections,
+  resolveCanonicalSalesEmail,
   syncAllSalesReportSheets,
   syncDualTeamSheets,
   type SheetRepAggregate,
@@ -172,6 +174,7 @@ import {
   type PageKey,
   type PresentationBooking,
   type PresentationBookingStatus,
+  type RepSheetSyncStatus,
   type SalesEvaluationItem,
   type SalesFormItem,
   type SalesInspectionEntry,
@@ -198,6 +201,7 @@ const DEFAULT_ADMIN_MOTHER_CSV_URL =
 const ADMIN_MOTHER_CSV_STORAGE_KEY = 'topdeal_admin_mother_csv_v1';
 const ADMIN_MOTHER_SOURCE_STORAGE_KEY = 'topdeal_admin_mother_source_v1';
 const TEAM_SHEETS_URLS_STORAGE_KEY = 'topdeal_team_sheets_urls_v1';
+const SALES_REPORT_CONFIGS_STORAGE_KEY = 'topdeal_sales_report_configs_v1';
 
 interface ToastItem {
   id: number;
@@ -249,11 +253,36 @@ export default function App() {
   const [salesInspections, setSalesInspections] = useState<SalesInspectionEntry[]>(() =>
     createSeedSalesInspections()
   );
-  const [salesReportConfigs, setSalesReportConfigs] = useState<SalesReportFixedConfig[]>(() => [
-    ...SALES_REPORT_FIXED_CONFIGS,
-  ]);
+  const [salesReportConfigs, setSalesReportConfigs] = useState<SalesReportFixedConfig[]>(() => {
+    try {
+      const saved = window.localStorage.getItem(SALES_REPORT_CONFIGS_STORAGE_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved) as Record<
+          string,
+          { inspection_form_url?: string; report_sheet_url?: string; updated_at?: string }
+        >;
+        return SALES_REPORT_FIXED_CONFIGS.map((base) => {
+          const override = parsed?.[base.rep_key];
+          if (!override) return { ...base };
+          return {
+            ...base,
+            inspection_form_url: override.inspection_form_url ?? base.inspection_form_url,
+            report_sheet_url: override.report_sheet_url ?? base.report_sheet_url,
+            updated_at: override.updated_at ?? base.updated_at,
+          };
+        });
+      }
+    } catch {
+      // Ignore storage error
+    }
+    return [...SALES_REPORT_FIXED_CONFIGS];
+  });
   const [reportsLastSyncedAt, setReportsLastSyncedAt] = useState<string | undefined>(undefined);
   const [sheetRepRows, setSheetRepRows] = useState<SheetRepAggregate[]>([]);
+  const [masterLiveRepRows, setMasterLiveRepRows] = useState<SheetRepAggregate[]>([]);
+  const [salesReportSyncStatuses, setSalesReportSyncStatuses] = useState<
+    Record<string, RepSheetSyncStatus>
+  >({});
   const [syncingTeamSheets, setSyncingTeamSheets] = useState(false);
   const [teamSheetsLastSyncedAt, setTeamSheetsLastSyncedAt] = useState<string | undefined>(
     undefined
@@ -270,6 +299,7 @@ export default function App() {
   const appWebhookSeqRef = useRef(0);
   const lastDriveSyncTsRef = useRef(0);
   const lastTeamAutoSyncTsRef = useRef(0);
+  const teamSyncInFlightRef = useRef(false);
   const [localTeamSheetUrls, setLocalTeamSheetUrls] = useState<{ farah: string; abdo: string }>(
     () => {
       try {
@@ -1184,15 +1214,55 @@ export default function App() {
     }
     try {
       let token = getCachedGoogleAccessToken();
-      if (!token) {
-        const authRes = await signInWithGoogleSheets();
-        token = authRes.accessToken;
+      let parsed;
+      try {
+        // Try reading via cached OAuth token OR public/shared/published link first without blocking popup
+        parsed = await readMasterMotherDatabaseSheet(sheetUrl, token);
+      } catch (firstErr) {
+        if (!token) {
+          const authRes = await signInWithGoogleSheets();
+          token = authRes.accessToken;
+          parsed = await readMasterMotherDatabaseSheet(sheetUrl, token);
+        } else {
+          throw firstErr;
+        }
       }
-      const parsed = await readMasterMotherDatabaseSheet(sheetUrl, token);
       if (parsed.allocations.length === 0 && parsed.units.length === 0) {
         throw new Error(
           'لم يتم العثور على نطاقات سيلز أو وحدات في الشيت. تأكد من اختيار شيت Admin Master Mother Database.'
         );
+      }
+      if (parsed.motherSnapshot) {
+        setMotherSnapshot(parsed.motherSnapshot);
+      }
+      if (!firebaseUser) {
+        setMasterDb((prev) =>
+          prev
+            ? {
+                ...prev,
+                allocations: parsed.allocations.length > 0 ? parsed.allocations : prev.allocations,
+              }
+            : prev
+        );
+        if (parsed.units.length > 0) {
+          setUnits(
+            parsed.units.map((u, idx) => ({
+              ...u,
+              id: u.id || idx + 100,
+              phone_unlocked: true,
+              phone_request_status: 'APPROVED',
+            }))
+          );
+        }
+        pushToast(
+          `تم استيراد "${parsed.spreadsheetTitle}": ${parsed.allocations.length} نطاق سيلز و ${parsed.units.length} وحدة (معاينة محلية)`,
+          'success'
+        );
+        return {
+          spreadsheetTitle: parsed.spreadsheetTitle,
+          allocationsSaved: parsed.allocations.length,
+          unitsSaved: parsed.units.length,
+        };
       }
       const saved = await importMasterMotherDatabaseToFirestore(
         {
@@ -1202,9 +1272,6 @@ export default function App() {
         },
         realUser
       );
-      if (parsed.motherSnapshot) {
-        setMotherSnapshot(parsed.motherSnapshot);
-      }
       pushToast(
         `تم استيراد "${parsed.spreadsheetTitle}": ${saved.allocationsSaved} نطاق سيلز و ${saved.unitsSaved} وحدة إلى Firestore`,
         'success'
@@ -1654,10 +1721,27 @@ export default function App() {
       is_fixed: true,
       updated_at: new Date().toISOString(),
     };
-    setSalesReportConfigs((prev) =>
-      prev.map((c) => (c.rep_key === normalized.rep_key ? normalized : c))
+    const nextConfigs = salesReportConfigs.map((c) =>
+      c.rep_key === normalized.rep_key ? normalized : c
     );
+    setSalesReportConfigs(nextConfigs);
     setReportsLastSyncedAt(normalized.updated_at);
+    try {
+      const mapToStore: Record<
+        string,
+        { inspection_form_url: string; report_sheet_url: string; updated_at?: string }
+      > = {};
+      for (const c of nextConfigs) {
+        mapToStore[c.rep_key] = {
+          inspection_form_url: c.inspection_form_url || '',
+          report_sheet_url: c.report_sheet_url || '',
+          updated_at: c.updated_at,
+        };
+      }
+      window.localStorage.setItem(SALES_REPORT_CONFIGS_STORAGE_KEY, JSON.stringify(mapToStore));
+    } catch {
+      // Ignore storage error
+    }
     if (firebaseUser) {
       try {
         await saveSalesReportConfigInFirestore(normalized);
@@ -1666,18 +1750,29 @@ export default function App() {
         throw err;
       }
     }
+    let farahUrl = appMeta.farah_sheet_url || localTeamSheetUrls.farah;
+    let abdoUrl = appMeta.abdo_sheet_url || localTeamSheetUrls.abdo;
     if (normalized.sales_email.toLowerCase() === 'farah@topdeal.investments' && normalized.report_sheet_url) {
+      farahUrl = normalized.report_sheet_url;
       await handleSaveTeamSheetUrls({
-        farahSheetUrl: normalized.report_sheet_url,
-        abdoSheetUrl: appMeta.abdo_sheet_url || localTeamSheetUrls.abdo,
+        farahSheetUrl: farahUrl,
+        abdoSheetUrl: abdoUrl,
       });
     } else if (normalized.sales_email.toLowerCase() === 'abdo@topdeal.investments' && normalized.report_sheet_url) {
+      abdoUrl = normalized.report_sheet_url;
       await handleSaveTeamSheetUrls({
-        farahSheetUrl: appMeta.farah_sheet_url || localTeamSheetUrls.farah,
-        abdoSheetUrl: normalized.report_sheet_url,
+        farahSheetUrl: farahUrl,
+        abdoSheetUrl: abdoUrl,
       });
     }
-    pushToast(`تم تثبيت وحفظ روابط تقرير ${normalized.sales_name} للجميع`, 'success');
+    pushToast(`تم تثبيت وحفظ روابط تقرير ${normalized.sales_name} — جاري المزامنة الآن...`, 'success');
+    if (normalized.report_sheet_url.trim()) {
+      void handleSyncDualTeamSheets(
+        { farahSheetUrl: farahUrl, abdoSheetUrl: abdoUrl },
+        false,
+        { overrideReportConfigs: nextConfigs }
+      );
+    }
   };
 
   const handleSaveTeamSheetUrls = async (urls: {
@@ -1757,16 +1852,33 @@ export default function App() {
     );
   }, [pushToast]);
 
+  const salesReportSheetUrlsKey = useMemo(
+    () => salesReportConfigs.map((c) => `${c.rep_key}:${c.report_sheet_url || ''}`).join('|'),
+    [salesReportConfigs]
+  );
+
   const handleSyncDualTeamSheets = async (
     urls: {
       farahSheetUrl: string;
       abdoSheetUrl: string;
     },
-    silent = false
+    silent = false,
+    options?: {
+      requestGoogleAuth?: boolean;
+      overrideReportConfigs?: SalesReportFixedConfig[];
+    }
   ) => {
+    if (teamSyncInFlightRef.current && silent) return;
+    teamSyncInFlightRef.current = true;
     if (!silent) setSyncingTeamSheets(true);
     try {
-      const token = getCachedGoogleAccessToken();
+      let token = getCachedGoogleAccessToken();
+      if (!token && options?.requestGoogleAuth) {
+        const authRes = await signInWithGoogleSheets();
+        token = authRes.accessToken;
+      }
+
+      const activeConfigs = options?.overrideReportConfigs || salesReportConfigs;
 
       const [dualRes, salesRes, webhookRes] = await Promise.all([
         syncDualTeamSheets({
@@ -1776,12 +1888,14 @@ export default function App() {
           teamUsers,
         }),
         syncAllSalesReportSheets({
-          reportConfigs: salesReportConfigs,
+          reportConfigs: activeConfigs,
           accessToken: token,
           teamUsers,
         }),
         fetchSheetsWebhookUpdates(0).catch(() => null),
       ]);
+
+      setSalesReportSyncStatuses(salesRes.repSyncStatuses);
 
       let combinedLeads = [...dualRes.leads, ...salesRes.leads];
       let combinedInspections = [...dualRes.inspections, ...salesRes.inspections];
@@ -1826,14 +1940,19 @@ export default function App() {
           (dualRes.farahTitle ? 1 : 0) +
           (dualRes.abdoTitle ? 1 : 0) +
           salesRes.syncedSheetCount;
-        if (sheetsLoaded > 0 || combinedLeads.length > 0) {
+        if (sheetsLoaded > 0 || combinedLeads.length > 0 || combinedInspections.length > 0) {
           pushToast(
-            `تمت مزامنة ${sheetsLoaded} شيت (${combinedLeads.length} عميل و ${combinedInspections.length} معاينة) تلقائياً`,
+            `تمت مزامنة ${sheetsLoaded} شيت (${combinedLeads.length} عميل و ${combinedInspections.length} معاينة) بنجاح`,
             'success'
+          );
+        } else if (salesRes.totalConfiguredSheets === 0) {
+          pushToast(
+            'لم يُربط رابط Google Sheet للتقارير الفردية بعد — اضغط "ضبط الروابط الثابتة" للصق رابط شيت السيلز (مثل محمد أيمن).',
+            'info'
           );
         } else {
           pushToast(
-            'لم تُفتح الشيتات بعد للمزامنة التلقائية — اجعل المشاركة "Anyone with the link" أو أضف كود Apps Script في الشيت.',
+            'لم تُفتح الشيتات بعد للمزامنة التلقائية — اجعل المشاركة "Anyone with the link" أو انشر الشيت للويب أو سجّل الدخول بـ Google.',
             'info'
           );
         }
@@ -1846,6 +1965,7 @@ export default function App() {
         );
       }
     } finally {
+      teamSyncInFlightRef.current = false;
       if (!silent) setSyncingTeamSheets(false);
     }
   };
@@ -1855,10 +1975,10 @@ export default function App() {
     if (!autoSyncEnabled || !effectiveUser || effectiveUser.role === 'VIEWER') return;
     let active = true;
 
-    const runTeamAutoSync = async () => {
-      if (!active) return;
+    const runTeamAutoSync = async (force = false) => {
+      if (!active || teamSyncInFlightRef.current) return;
       const now = Date.now();
-      if (now - lastTeamAutoSyncTsRef.current < 25_000) return;
+      if (!force && now - lastTeamAutoSyncTsRef.current < 25_000) return;
       lastTeamAutoSyncTsRef.current = now;
       await handleSyncDualTeamSheets(
         {
@@ -1900,7 +2020,7 @@ export default function App() {
       }
     };
 
-    void runTeamAutoSync();
+    void runTeamAutoSync(true);
     const teamTimer = setInterval(() => {
       void runTeamAutoSync();
     }, 60_000);
@@ -1930,7 +2050,7 @@ export default function App() {
     appMeta.abdo_sheet_url,
     localTeamSheetUrls.farah,
     localTeamSheetUrls.abdo,
-    salesReportConfigs.length,
+    salesReportSheetUrlsKey,
   ]);
 
   const handleImportTeamSheetCsvFallback = (params: {
@@ -2750,10 +2870,13 @@ export default function App() {
       id: s.id,
       date_key: s.date_key,
       sales_name: s.sales_name,
+      sales_email: s.sales_email,
       team_id: s.team_id,
       client_name: s.unit_code_or_details,
       client_phone: s.client_phone,
       district: `${s.transport_mode}${s.paid_amount_egp > 0 ? ` (${s.paid_amount_egp} ج)` : ''}`,
+      transport_mode: s.transport_mode,
+      paid_amount_egp: s.paid_amount_egp,
       notes: s.notes,
       status:
         s.status === 'CONFIRMED'
@@ -2766,46 +2889,128 @@ export default function App() {
     ...teamInspections.filter((ti) => !salesInspections.some((si) => si.id === ti.id)),
   ];
 
+  // Merge Google Sheet synced inspections into SalesReportsTab format so sheet rows appear in "معايناتك مقوية جيبك"
+  const mergedSalesInspectionsForReports: SalesInspectionEntry[] = (() => {
+    const out: SalesInspectionEntry[] = [...salesInspections];
+    const seenKeys = new Set(
+      salesInspections.map(
+        (s) => `${s.sales_email.toLowerCase()}_${s.date_key}_${(s.client_phone || '').replace(/\D/g, '')}`
+      )
+    );
+    for (const ti of teamInspections) {
+      if (ti.source === 'crm') continue;
+      if (out.some((s) => s.id === ti.id)) continue;
+      const resolvedEmail = (
+        ti.sales_email ||
+        resolveCanonicalSalesEmail(ti.sales_name) ||
+        salesReportConfigs.find((c) =>
+          matchesSalesRepIdentity(
+            { name: ti.sales_name },
+            { email: c.sales_email, sales_name: c.sales_name, display_name: c.display_name_ar }
+          )
+        )?.sales_email ||
+        ''
+      ).toLowerCase();
+      const dedupeKey = `${resolvedEmail}_${ti.date_key}_${(ti.client_phone || '').replace(/\D/g, '')}`;
+      if (ti.client_phone && seenKeys.has(dedupeKey)) continue;
+      if (ti.client_phone) seenKeys.add(dedupeKey);
+      const statusNorm = (ti.status || '').toLowerCase();
+      const mappedStatus: SalesInspectionStatus =
+        statusNorm.includes('تمت') || statusNorm.includes('مكتمل')
+          ? 'COMPLETED'
+          : statusNorm.includes('مراجع') || statusNorm.includes('متابع')
+            ? 'PENDING_REVIEW'
+            : 'CONFIRMED';
+      out.push({
+        id: ti.id,
+        sales_email: resolvedEmail,
+        sales_name: ti.sales_name,
+        team_id: ti.team_id,
+        client_phone: ti.client_phone || '—',
+        unit_code_or_details:
+          [ti.unit_code, ti.client_name !== ti.unit_code ? ti.client_name : '', ti.district]
+            .filter(Boolean)
+            .join(' — ') || 'معاينة من Google Sheet',
+        transport_mode: ti.transport_mode || 'اوبر',
+        paid_amount_egp: ti.paid_amount_egp ?? 0,
+        date_key: ti.date_key,
+        notes: ti.notes,
+        status: mappedStatus,
+        created_by_email: resolvedEmail || 'sheets@topdeal.investments',
+        created_by_name: 'Google Sheets Sync',
+        created_at: `${ti.date_key}T10:00:00Z`,
+        updated_at: `${ti.date_key}T10:00:00Z`,
+      });
+    }
+    return out;
+  })();
+
+  const mergedSheetRepRows: SheetRepAggregate[] = [...masterLiveRepRows, ...sheetRepRows];
+
   // Live merged rep performance baseline for Main Report & Analysis in SalesReportsTab
   const syncedRepPerformanceRows: TeamPerformanceRepRow[] = createSeedTeamRepPerformance().map(
     (row) => {
-      const rowEmail = (row.email || '').toLowerCase();
-      const rowNameLower = row.sales_name.trim().toLowerCase();
-      const matchCfg = salesReportConfigs.find(
-        (c) =>
-          c.sales_name.toLowerCase() === rowNameLower ||
-          (rowEmail !== '' && c.sales_email.toLowerCase() === rowEmail)
+      const matchCfg = salesReportConfigs.find((c) =>
+        matchesSalesRepIdentity(
+          { email: row.email, name: row.sales_name },
+          { email: c.sales_email, sales_name: c.sales_name, display_name: c.display_name_ar }
+        )
       );
-      const emailKey = (matchCfg?.sales_email || rowEmail).toLowerCase();
-      const sheetAgg = sheetRepRows.find((sr) => {
-        const sLower = sr.sales_name.trim().toLowerCase();
-        return sLower === rowNameLower || sLower.includes(rowNameLower) || rowNameLower.includes(sLower);
-      });
-      const extraInsp = salesInspections.filter(
-        (i) =>
-          emailKey !== '' &&
-          i.sales_email.toLowerCase() === emailKey &&
-          (i.status === 'CONFIRMED' || i.status === 'COMPLETED')
-      ).length;
-      const sheetTeamInsps = teamInspections.filter((i) => {
-        const iName = i.sales_name.trim().toLowerCase();
-        return i.source !== 'crm' && (iName === rowNameLower || iName.includes(rowNameLower));
-      }).length;
-      const repLeads = leads.filter(
-        (l) => emailKey !== '' && (l.assigned_sales_email || '').toLowerCase() === emailKey
+      const emailKey = (matchCfg?.sales_email || row.email || '').toLowerCase();
+      const targetIdentity = {
+        email: emailKey,
+        sales_name: matchCfg?.sales_name || row.sales_name,
+        display_name: matchCfg?.display_name_ar || row.sales_name,
+      };
+
+      const matchingSheetRows = mergedSheetRepRows.filter((sr) =>
+        matchesSalesRepIdentity({ name: sr.sales_name }, targetIdentity)
+      );
+      const sheetAgg =
+        matchingSheetRows.length > 0
+          ? matchingSheetRows.reduce(
+              (acc, cur) => ({
+                ads: Math.max(acc.ads, cur.ads),
+                data: Math.max(acc.data, cur.data),
+                clients: Math.max(acc.clients, cur.clients),
+                visits: Math.max(acc.visits, cur.visits),
+              }),
+              { ads: 0, data: 0, clients: 0, visits: 0 }
+            )
+          : null;
+
+      const repAllInspections = mergedSalesInspectionsForReports.filter((i) =>
+        matchesSalesRepIdentity(
+          { email: i.sales_email, name: i.sales_name },
+          targetIdentity
+        )
+      );
+      const repLeads = leads.filter((l) =>
+        matchesSalesRepIdentity(
+          { email: l.assigned_sales_email, name: l.assigned_sales_name },
+          targetIdentity
+        )
       );
       const hotLeads = repLeads.filter((l) => l.is_hot).length;
+      const syncedVisitCount = repAllInspections.filter(
+        (i) => i.status === 'CONFIRMED' || i.status === 'COMPLETED'
+      ).length;
+
       return {
         ...row,
         email: emailKey || row.email,
-        ads: sheetAgg ? sheetAgg.ads : row.ads,
-        data: sheetAgg ? sheetAgg.data : row.data,
-        clients: sheetAgg ? Math.max(sheetAgg.clients, repLeads.length) : Math.max(row.clients, repLeads.length),
-        open_leads_count: sheetAgg ? Math.max(sheetAgg.clients, repLeads.length) : Math.max(row.open_leads_count, repLeads.length),
+        ads: sheetAgg && sheetAgg.ads > 0 ? sheetAgg.ads : row.ads,
+        data: sheetAgg && sheetAgg.data > 0 ? sheetAgg.data : row.data,
+        clients: sheetAgg
+          ? Math.max(sheetAgg.clients, repLeads.length)
+          : Math.max(row.clients, repLeads.length),
+        open_leads_count: sheetAgg
+          ? Math.max(sheetAgg.clients, repLeads.length)
+          : Math.max(row.open_leads_count, repLeads.length),
         hot_count: sheetAgg ? hotLeads : Math.max(row.hot_count, hotLeads),
         visits: sheetAgg
-          ? Math.max(sheetAgg.visits, extraInsp + sheetTeamInsps)
-          : Math.max(row.visits, extraInsp + sheetTeamInsps),
+          ? Math.max(sheetAgg.visits, syncedVisitCount)
+          : Math.max(row.visits, syncedVisitCount),
       };
     }
   );
@@ -3034,6 +3239,7 @@ export default function App() {
               savedSheetUrl={appMeta.master_dashboard_sheet_url}
               autoSyncEnabled={autoSyncEnabled}
               onToggleAutoSync={handleToggleAutoSync}
+              onLiveMasterMetricsChange={setMasterLiveRepRows}
               onSaveSheetUrl={
                 isRealAdminOrCeo
                   ? async (url) => {
@@ -3056,7 +3262,7 @@ export default function App() {
                 evaluations={salesEvaluations}
                 repBaseline={createSeedTeamRepPerformance()}
                 inspections={syncedTeamInspections}
-                sheetRepRows={sheetRepRows}
+                sheetRepRows={mergedSheetRepRows}
                 farahSheetUrl={appMeta.farah_sheet_url || localTeamSheetUrls.farah}
                 abdoSheetUrl={appMeta.abdo_sheet_url || localTeamSheetUrls.abdo}
                 syncingSheets={syncingTeamSheets}
@@ -3064,7 +3270,10 @@ export default function App() {
                 syncWarnings={teamSheetsWarnings}
                 loading={loading}
                 onSaveSheetUrls={handleSaveTeamSheetUrls}
-                onSyncGoogleSheets={handleSyncDualTeamSheets}
+                onSyncGoogleSheets={(urls) => handleSyncDualTeamSheets(urls, false)}
+                onConnectGoogleAndSync={(urls) =>
+                  handleSyncDualTeamSheets(urls, false, { requestGoogleAuth: true })
+                }
                 onImportCsvFallback={handleImportTeamSheetCsvFallback}
                 onCreateTask={handleCreateSalesTask}
                 onUpdateTaskStatus={handleUpdateSalesTaskStatus}
@@ -3087,11 +3296,34 @@ export default function App() {
                 currentUser={effectiveUser}
                 teamUsers={teamUsers}
                 reportConfigs={salesReportConfigs}
-                inspections={salesInspections}
+                inspections={mergedSalesInspectionsForReports}
                 leads={leads}
                 units={catalogUnits}
                 repPerformanceRows={syncedRepPerformanceRows}
-                lastSyncedAt={reportsLastSyncedAt}
+                lastSyncedAt={reportsLastSyncedAt || teamSheetsLastSyncedAt}
+                isCloudSynced={Boolean(firebaseUser)}
+                syncingSheets={syncingTeamSheets}
+                repSyncStatuses={salesReportSyncStatuses}
+                sheetWarnings={teamSheetsWarnings}
+                onSyncNow={() =>
+                  handleSyncDualTeamSheets(
+                    {
+                      farahSheetUrl: appMeta.farah_sheet_url || localTeamSheetUrls.farah,
+                      abdoSheetUrl: appMeta.abdo_sheet_url || localTeamSheetUrls.abdo,
+                    },
+                    false
+                  )
+                }
+                onConnectGoogleAndSync={() =>
+                  handleSyncDualTeamSheets(
+                    {
+                      farahSheetUrl: appMeta.farah_sheet_url || localTeamSheetUrls.farah,
+                      abdoSheetUrl: appMeta.abdo_sheet_url || localTeamSheetUrls.abdo,
+                    },
+                    false,
+                    { requestGoogleAuth: true }
+                  )
+                }
                 onCreateInspection={handleCreateSalesInspection}
                 onUpdateInspectionStatus={handleUpdateSalesInspectionStatus}
                 onAddLeadForSales={handleCreateBuyerRequest}

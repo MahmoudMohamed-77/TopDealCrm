@@ -1,4 +1,7 @@
 import crypto from 'crypto';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
 import type { IncomingHttpHeaders } from 'http';
 
 export type WebhookSourceType = 'master' | 'farah' | 'abdo' | 'sales_rep' | 'form';
@@ -38,11 +41,62 @@ const MAX_EVENTS = 300;
 const MAX_TABS_PER_WORKBOOK = 35;
 const MAX_ROWS_PER_TAB = 6000;
 const MAX_COLS_PER_ROW = 50;
+const WEBHOOK_CACHE_FILE = path.join(os.tmpdir(), 'topdeal-sheets-webhook-cache.json');
 
 let eventSeq = 0;
 let lastUpdatedAt: string | null = null;
 const workbookSnapshots = new Map<string, WebhookWorkbookSnapshot>();
 const recentEvents: WebhookSheetEvent[] = [];
+
+function hydrateWebhookCacheFromDisk(): void {
+  try {
+    if (!fs.existsSync(WEBHOOK_CACHE_FILE)) return;
+    const raw = fs.readFileSync(WEBHOOK_CACHE_FILE, 'utf8');
+    if (!raw.trim()) return;
+    const parsed = JSON.parse(raw) as {
+      eventSeq?: number;
+      lastUpdatedAt?: string | null;
+      workbooks?: Array<[string, WebhookWorkbookSnapshot]>;
+      recentEvents?: WebhookSheetEvent[];
+    };
+    if (typeof parsed.eventSeq === 'number' && Number.isFinite(parsed.eventSeq)) {
+      eventSeq = Math.max(0, parsed.eventSeq);
+    }
+    if (typeof parsed.lastUpdatedAt === 'string') {
+      lastUpdatedAt = parsed.lastUpdatedAt;
+    }
+    if (Array.isArray(parsed.workbooks)) {
+      for (const entry of parsed.workbooks) {
+        if (Array.isArray(entry) && typeof entry[0] === 'string' && entry[1]?.tabs) {
+          workbookSnapshots.set(entry[0], entry[1]);
+        }
+      }
+    }
+    if (Array.isArray(parsed.recentEvents)) {
+      recentEvents.push(...parsed.recentEvents.slice(-MAX_EVENTS));
+    }
+  } catch {
+    // Ignore corrupt or unavailable cache file
+  }
+}
+
+function persistWebhookCacheToDisk(): void {
+  try {
+    const tmpFile = `${WEBHOOK_CACHE_FILE}.${process.pid}.tmp`;
+    const payload = JSON.stringify({
+      eventSeq,
+      lastUpdatedAt,
+      workbooks: Array.from(workbookSnapshots.entries()),
+      recentEvents: recentEvents.slice(-MAX_EVENTS),
+    });
+    fs.writeFileSync(tmpFile, payload, 'utf8');
+    fs.renameSync(tmpFile, WEBHOOK_CACHE_FILE);
+  } catch {
+    // Ignore read-only filesystem errors
+  }
+}
+
+hydrateWebhookCacheFromDisk();
 
 function clampText(val: unknown, maxLen = 500): string {
   const s = String(val ?? '').trim();
@@ -227,6 +281,7 @@ export function ingestSheetsWebhookPayload(body: unknown): {
     recentEvents.splice(0, recentEvents.length - MAX_EVENTS);
   }
   eventsAdded = 1;
+  persistWebhookCacheToDisk();
 
   return {
     seq: eventSeq,

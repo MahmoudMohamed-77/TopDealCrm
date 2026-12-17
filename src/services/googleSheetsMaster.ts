@@ -1,4 +1,5 @@
 import type { DashboardSummary, LeadsPerSalesRow, SqcReportRow } from '../types';
+import { clearCachedGoogleAccessToken } from './googleAuth';
 
 export const DEFAULT_MASTER_DASHBOARD_SHEET_URL =
   'https://docs.google.com/spreadsheets/d/1YNJNWZ-Z7yVsQFZskrSq82P2ilPODE_5qS1zjpcGQ0g/edit?gid=900001#gid=900001';
@@ -35,11 +36,44 @@ export interface ComputedSheetDashboard {
   sheetDetectedYear?: number | null;
 }
 
+const masterWorkbookMemoryCache = new Map<string, LoadedMasterWorkbook>();
+
+export function getCachedMasterWorkbook(urlOrId: string): LoadedMasterWorkbook | null {
+  const id = extractSpreadsheetId(urlOrId);
+  if (!id) return null;
+  return masterWorkbookMemoryCache.get(id) ?? null;
+}
+
+export function setCachedMasterWorkbook(workbook: LoadedMasterWorkbook | null, urlOrId?: string): void {
+  if (!workbook) {
+    if (urlOrId) {
+      const id = extractSpreadsheetId(urlOrId);
+      if (id) masterWorkbookMemoryCache.delete(id);
+    }
+    return;
+  }
+  masterWorkbookMemoryCache.set(workbook.spreadsheetId, workbook);
+  if (urlOrId) {
+    const id = extractSpreadsheetId(urlOrId);
+    if (id && id !== workbook.spreadsheetId) {
+      masterWorkbookMemoryCache.set(id, workbook);
+    }
+  }
+}
+
+export function isPublishedWebSheetUrl(input: string): boolean {
+  const trimmed = input.trim();
+  return /\/spreadsheets\/d\/e\/2PACX-[a-zA-Z0-9-_]{20,}/.test(trimmed) || /^2PACX-[a-zA-Z0-9-_]{20,}$/.test(trimmed);
+}
+
 export function extractSpreadsheetId(input: string): string | null {
   const trimmed = input.trim();
   if (!trimmed) return null;
+  const pubMatch = trimmed.match(/\/spreadsheets\/d\/e\/(2PACX-[a-zA-Z0-9-_]{20,})/);
+  if (pubMatch) return pubMatch[1];
   const urlMatch = trimmed.match(/\/spreadsheets\/d\/([a-zA-Z0-9-_]{20,})/);
   if (urlMatch) return urlMatch[1];
+  if (/^2PACX-[a-zA-Z0-9-_]{20,}$/.test(trimmed)) return trimmed;
   if (/^[a-zA-Z0-9-_]{20,}$/.test(trimmed)) return trimmed;
   return null;
 }
@@ -207,10 +241,14 @@ export async function fetchMasterWorkbookFromGoogleSheets(
   spreadsheetId: string,
   accessToken: string
 ): Promise<LoadedMasterWorkbook> {
+  if (isPublishedWebSheetUrl(spreadsheetId)) {
+    return fetchPublicGoogleWorkbookFromServer(spreadsheetId);
+  }
+
   const metaRes = await fetch(
     `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
       spreadsheetId
-    )}?fields=properties(title,locale),sheets.properties(title,sheetId,gridProperties)`,
+    )}?fields=properties(title,locale),sheets.properties(title,sheetId,sheetType,gridProperties)`,
     {
       headers: { Authorization: `Bearer ${accessToken}` },
     }
@@ -218,9 +256,15 @@ export async function fetchMasterWorkbookFromGoogleSheets(
 
   if (!metaRes.ok) {
     const errText = await metaRes.text();
-    if (metaRes.status === 401 || metaRes.status === 403) {
+    if (metaRes.status === 401) {
+      clearCachedGoogleAccessToken();
       throw new Error(
-        'لا يملك الحساب المسجّل صلاحية قراءة هذا الشيت، أو انتهت الجلسة. أعد تسجيل الدخول بحساب Google.'
+        'انتهت صلاحية جلسة Google Sheets. اضغط "دخول Google للشيت الخاص" لتجديد الصلاحية.'
+      );
+    }
+    if (metaRes.status === 403) {
+      throw new Error(
+        'لا يملك الحساب المسجّل صلاحية قراءة هذا الشيت. تأكد من مشاركة الشيت مع نفس بريد Google أو أعد تسجيل الدخول.'
       );
     }
     if (metaRes.status === 404) {
@@ -231,81 +275,114 @@ export async function fetchMasterWorkbookFromGoogleSheets(
 
   const metaJson = (await metaRes.json()) as {
     properties?: { title?: string; locale?: string };
-    sheets?: Array<{ properties?: { title?: string } }>;
+    sheets?: Array<{ properties?: { title?: string; sheetType?: string } }>;
   };
 
   const spreadsheetTitle = metaJson.properties?.title || 'Master Data Center';
   const locale = metaJson.properties?.locale || 'en_US';
+  // Only query GRID sheets (chart/object sheets cause batchGet HTTP 400 errors!)
   const tabTitles = (metaJson.sheets || [])
+    .filter((s) => !s.properties?.sheetType || s.properties.sheetType === 'GRID')
     .map((s) => s.properties?.title)
     .filter((t): t is string => Boolean(t))
     .slice(0, 40);
 
   if (tabTitles.length === 0) {
-    throw new Error('لم يتم العثور على أي تبويبات داخل جدول البيانات.');
+    throw new Error('لم يتم العثور على أي تبويبات بيانات داخل جدول البيانات.');
   }
 
-  const rangesQuery = tabTitles
-    .map((t) => `ranges=${encodeURIComponent(`'${t.replace(/'/g, "''")}'!A1:AZ25000`)}`)
-    .join('&');
+  const quoteRange = (title: string) => `'${title.replace(/'/g, "''")}'`;
+
+  const fetchBatchValues = async (
+    titles: string[],
+    extraParams: string
+  ): Promise<Array<unknown[][] | undefined>> => {
+    const rangesQuery = titles.map((t) => `ranges=${encodeURIComponent(quoteRange(t))}`).join('&');
+    const url = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
+      spreadsheetId
+    )}/values:batchGet?${rangesQuery}&${extraParams}`;
+    const res = await fetch(url, { headers: { Authorization: `Bearer ${accessToken}` } });
+    if (res.ok) {
+      const json = (await res.json()) as {
+        valueRanges?: Array<{ values?: unknown[][] }>;
+      };
+      return titles.map((_t, idx) => json.valueRanges?.[idx]?.values);
+    }
+    if (res.status === 401) {
+      clearCachedGoogleAccessToken();
+      throw new Error('انتهت صلاحية جلسة Google Sheets. أعد تسجيل الدخول بحساب Google.');
+    }
+    // Fallback: fetch each tab individually so a single problematic tab never breaks the whole sync
+    const individual = await Promise.allSettled(
+      titles.map(async (t) => {
+        const singleRes = await fetch(
+          `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
+            spreadsheetId
+          )}/values/${encodeURIComponent(quoteRange(t))}?${extraParams}`,
+          { headers: { Authorization: `Bearer ${accessToken}` } }
+        );
+        if (!singleRes.ok) return undefined;
+        const json = (await singleRes.json()) as { values?: unknown[][] };
+        return json.values;
+      })
+    );
+    return individual.map((r) => (r.status === 'fulfilled' ? r.value : undefined));
+  };
+
+  // Chunk into batches of 6 tabs to avoid URI length limits with Arabic tab names
+  const BATCH_SIZE = 6;
+  const formattedByTab: string[][][] = [];
+  const unformattedByTab: Array<unknown[][] | undefined> = [];
+
+  for (let i = 0; i < tabTitles.length; i += BATCH_SIZE) {
+    const chunk = tabTitles.slice(i, i + BATCH_SIZE);
+    const [fmtChunk, unfmtChunk] = await Promise.all([
+      fetchBatchValues(chunk, 'valueRenderOption=FORMATTED_VALUE'),
+      fetchBatchValues(chunk, 'valueRenderOption=UNFORMATTED_VALUE&dateTimeRenderOption=SERIAL_NUMBER').catch(
+        () => chunk.map(() => undefined)
+      ),
+    ]);
+    for (let j = 0; j < chunk.length; j++) {
+      const rows = (fmtChunk[j] as string[][] | undefined) || [];
+      formattedByTab.push(rows);
+      unformattedByTab.push(unfmtChunk[j]);
+    }
+  }
 
   const dashTabCandidate =
     tabTitles.find((t) => normalizeText(t) === 'dashboard') ||
     tabTitles.find((t) => normalizeText(t).includes('dashboard')) ||
     tabTitles[0];
 
-  const [formattedRes, unformattedRes, formulaRes] = await Promise.all([
-    fetch(
-      `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
-        spreadsheetId
-      )}/values:batchGet?${rangesQuery}&valueRenderOption=FORMATTED_VALUE`,
-      { headers: { Authorization: `Bearer ${accessToken}` } }
-    ),
-    fetch(
-      `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
-        spreadsheetId
-      )}/values:batchGet?${rangesQuery}&valueRenderOption=UNFORMATTED_VALUE&dateTimeRenderOption=SERIAL_NUMBER`,
-      { headers: { Authorization: `Bearer ${accessToken}` } }
-    ).catch(() => null),
-    fetch(
+  let dashboardFormulas: string[][] | undefined;
+  try {
+    const formulaRes = await fetch(
       `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
         spreadsheetId
       )}/values/${encodeURIComponent(
-        `'${dashTabCandidate.replace(/'/g, "''")}'!A1:J120`
+        `${quoteRange(dashTabCandidate)}!A1:J120`
       )}?valueRenderOption=FORMULA`,
       { headers: { Authorization: `Bearer ${accessToken}` } }
-    ).catch(() => null),
-  ]);
-
-  if (!formattedRes.ok) {
-    throw new Error(`تعذر تحميل محتوى التبويبات من Google Sheets (${formattedRes.status}).`);
-  }
-
-  const formattedJson = (await formattedRes.json()) as {
-    valueRanges?: Array<{ range?: string; values?: string[][] }>;
-  };
-
-  let unformattedRanges: Array<{ values?: unknown[][] }> = [];
-  if (unformattedRes && unformattedRes.ok) {
-    const uJson = (await unformattedRes.json()) as {
-      valueRanges?: Array<{ values?: unknown[][] }>;
-    };
-    unformattedRanges = uJson.valueRanges || [];
-  }
-
-  let dashboardFormulas: string[][] | undefined;
-  if (formulaRes && formulaRes.ok) {
-    const fJson = (await formulaRes.json()) as { values?: string[][] };
-    dashboardFormulas = fJson.values || undefined;
+    );
+    if (formulaRes.ok) {
+      const fJson = (await formulaRes.json()) as { values?: string[][] };
+      dashboardFormulas = fJson.values || undefined;
+    }
+  } catch {
+    // Optional formula inspection
   }
 
   const tabs: LoadedSheetTab[] = tabTitles.map((title, idx) => ({
     title,
-    rows: formattedJson.valueRanges?.[idx]?.values || [],
-    unformattedRows: unformattedRanges[idx]?.values,
+    rows: formattedByTab[idx] || [],
+    unformattedRows: unformattedByTab[idx],
   }));
 
-  return {
+  if (tabs.every((t) => t.rows.length === 0)) {
+    throw new Error('تعذر تحميل محتوى التبويبات من Google Sheets — جميع التبويبات فارغة.');
+  }
+
+  const loaded: LoadedMasterWorkbook = {
     spreadsheetId,
     spreadsheetTitle,
     locale,
@@ -313,6 +390,8 @@ export async function fetchMasterWorkbookFromGoogleSheets(
     dashboardFormulas,
     fetchedAt: new Date().toISOString(),
   };
+  setCachedMasterWorkbook(loaded);
+  return loaded;
 }
 
 export function autoDetectSheetTabs(workbook: LoadedMasterWorkbook): SheetTabMapping {
@@ -1360,15 +1439,33 @@ export function computeMasterDashboardFromWorkbook(
   };
 }
 
+async function safeReadJson<T>(res: Response): Promise<T | null> {
+  const text = await res.text();
+  if (!text.trim()) return null;
+  try {
+    return JSON.parse(text) as T;
+  } catch {
+    return null;
+  }
+}
+
 export async function fetchPublicGoogleWorkbookFromServer(
   urlOrId: string
 ): Promise<LoadedMasterWorkbook> {
   const res = await fetch(
     `/api/sheets/public-workbook?url=${encodeURIComponent(urlOrId.trim())}`
   );
-  const data = (await res.json()) as LoadedMasterWorkbook & { error?: string };
+  const data = await safeReadJson<LoadedMasterWorkbook & { error?: string }>(res);
   if (!res.ok) {
-    throw new Error(data.error || 'تعذر قراءة الشيت المشترك من Google Sheets.');
+    throw new Error(
+      data?.error ||
+        (res.status === 404
+          ? 'خدمة قراءة Google Sheets غير متاحة على الخادم حالياً (404).'
+          : `تعذر قراءة الشيت المشترك من Google Sheets (${res.status}).`)
+    );
+  }
+  if (!data || !Array.isArray(data.tabs)) {
+    throw new Error('استجابة غير صالحة من خدمة مزامنة Google Sheets.');
   }
   return data;
 }
@@ -1413,10 +1510,11 @@ export async function fetchSheetsWebhookUpdates(
   const res = await fetch(
     `/api/sheets/webhook-events?since=${encodeURIComponent(String(sinceSeq))}`
   );
-  if (!res.ok) {
+  const data = await safeReadJson<SheetsWebhookUpdatesResponse>(res);
+  if (!res.ok || !data) {
     throw new Error('تعذر فحص تحديثات المزامنة اللحظية.');
   }
-  return (await res.json()) as SheetsWebhookUpdatesResponse;
+  return data;
 }
 
 export function buildGoogleAppsScriptAutoSyncCode(

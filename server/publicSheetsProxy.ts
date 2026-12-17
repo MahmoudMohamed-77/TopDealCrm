@@ -24,19 +24,27 @@ export class PublicSheetHttpError extends Error {
 export function extractGoogleSpreadsheetId(raw: string): {
   spreadsheetId: string | null;
   gid: string | null;
+  isPublishedWeb: boolean;
 } {
   const trimmed = String(raw || '').trim();
-  if (!trimmed) return { spreadsheetId: null, gid: null };
+  if (!trimmed) return { spreadsheetId: null, gid: null, isPublishedWeb: false };
   const gidMatch = trimmed.match(/[?&#]gid=(\d+)/i);
   const gid = gidMatch ? gidMatch[1] : null;
+  const pubMatch = trimmed.match(/\/spreadsheets\/d\/e\/(2PACX-[a-zA-Z0-9-_]{20,160})/);
+  if (pubMatch) {
+    return { spreadsheetId: pubMatch[1], gid, isPublishedWeb: true };
+  }
   const urlMatch = trimmed.match(/\/spreadsheets\/d\/([a-zA-Z0-9-_]{20,120})/);
   if (urlMatch) {
-    return { spreadsheetId: urlMatch[1], gid };
+    return { spreadsheetId: urlMatch[1], gid, isPublishedWeb: false };
+  }
+  if (/^2PACX-[a-zA-Z0-9-_]{20,160}$/.test(trimmed)) {
+    return { spreadsheetId: trimmed, gid, isPublishedWeb: true };
   }
   if (/^[a-zA-Z0-9-_]{20,120}$/.test(trimmed)) {
-    return { spreadsheetId: trimmed, gid };
+    return { spreadsheetId: trimmed, gid, isPublishedWeb: false };
   }
-  return { spreadsheetId: null, gid: null };
+  return { spreadsheetId: null, gid: null, isPublishedWeb: false };
 }
 
 function decodeJsStringLiteral(raw: string): string {
@@ -64,7 +72,7 @@ function extractTabsFromHtmlView(
   const tabs: Array<{ title: string; gid: string }> = [];
   const seenGids = new Set<string>();
 
-  // Pattern 1: Google htmlview script pushes items.push({name: "...", ..., gid: "..."})
+  // Pattern 1: Google htmlview / pubhtml script pushes items.push({name: "...", ..., gid: "..."})
   const pushRegex = /items\.push\(\s*\{[^}]*?name\s*:\s*"((?:\\.|[^"\\])*)"[^}]*?gid\s*:\s*"(\d+)"/g;
   let m: RegExpExecArray | null;
   while ((m = pushRegex.exec(html)) !== null) {
@@ -96,10 +104,18 @@ function extractTabsFromHtmlView(
   return tabs.slice(0, 30);
 }
 
+async function fetchWithTimeout(url: string, headers: Record<string, string>, timeoutMs = 15000) {
+  return fetch(url, {
+    headers,
+    redirect: 'follow',
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+}
+
 export async function fetchPublicGoogleWorkbook(
   urlOrId: string
 ): Promise<PublicWorkbookResponse> {
-  const { spreadsheetId, gid: fallbackGid } = extractGoogleSpreadsheetId(urlOrId);
+  const { spreadsheetId, gid: fallbackGid, isPublishedWeb } = extractGoogleSpreadsheetId(urlOrId);
   if (!spreadsheetId) {
     throw new PublicSheetHttpError(
       400,
@@ -113,10 +129,46 @@ export async function fetchPublicGoogleWorkbook(
     'Accept-Language': 'ar,en-US;q=0.9,en;q=0.8',
   };
 
-  const htmlRes = await fetch(
-    `https://docs.google.com/spreadsheets/d/${encodeURIComponent(spreadsheetId)}/htmlview`,
-    { headers, redirect: 'follow' }
-  );
+  const fetchTabCsv = async (gid: string): Promise<string[][]> => {
+    const candidates = isPublishedWeb
+      ? [
+          `https://docs.google.com/spreadsheets/d/e/${encodeURIComponent(
+            spreadsheetId
+          )}/pub?gid=${encodeURIComponent(gid)}&single=true&output=csv`,
+          `https://docs.google.com/spreadsheets/d/e/${encodeURIComponent(
+            spreadsheetId
+          )}/pub?output=csv`,
+        ]
+      : [
+          `https://docs.google.com/spreadsheets/d/${encodeURIComponent(
+            spreadsheetId
+          )}/gviz/tq?tqx=out:csv&gid=${encodeURIComponent(gid)}`,
+          `https://docs.google.com/spreadsheets/d/${encodeURIComponent(
+            spreadsheetId
+          )}/export?format=csv&gid=${encodeURIComponent(gid)}`,
+        ];
+
+    for (const csvUrl of candidates) {
+      try {
+        const csvRes = await fetchWithTimeout(csvUrl, headers);
+        if (!csvRes.ok || csvRes.url.includes('accounts.google.com')) continue;
+        const csvText = await csvRes.text();
+        const trimmed = csvText.trimStart();
+        if (!trimmed || trimmed.startsWith('<!DOCTYPE') || trimmed.startsWith('<html')) continue;
+        const parsed = parseCsvToGrid(csvText);
+        if (parsed.length > 0) return parsed;
+      } catch {
+        // Try next export URL
+      }
+    }
+    return [];
+  };
+
+  const htmlViewUrl = isPublishedWeb
+    ? `https://docs.google.com/spreadsheets/d/e/${encodeURIComponent(spreadsheetId)}/pubhtml`
+    : `https://docs.google.com/spreadsheets/d/${encodeURIComponent(spreadsheetId)}/htmlview`;
+
+  const htmlRes = await fetchWithTimeout(htmlViewUrl, headers);
 
   if (
     htmlRes.url.includes('accounts.google.com') ||
@@ -125,15 +177,28 @@ export async function fetchPublicGoogleWorkbook(
   ) {
     throw new PublicSheetHttpError(
       403,
-      'هذا الشيت خاص ولا يسمح بالقراءة بدون تسجيل دخول. افتح الشيت في Google Sheets ← Share ← غيّر General access إلى Anyone with the link (Viewer)، أو أضف النطاق في Firebase Authorized Domains.'
+      'هذا الشيت خاص ولا يسمح بالقراءة بدون تسجيل دخول. افتح الشيت في Google Sheets ← Share ← غيّر General access إلى Anyone with the link (Viewer)، أو سجّل الدخول بحساب Google.'
     );
   }
 
   if (htmlRes.status === 404) {
-    throw new PublicSheetHttpError(404, 'لم يتم العثور على جدول البيانات في Google Sheets.');
+    throw new PublicSheetHttpError(
+      404,
+      'لم يتم العثور على جدول البيانات في Google Sheets (الرابط غير موجود أو محذوف).'
+    );
   }
 
   if (!htmlRes.ok) {
+    const fallbackRows = await fetchTabCsv(fallbackGid || '0');
+    if (fallbackRows.length > 0) {
+      return {
+        spreadsheetId,
+        spreadsheetTitle: 'Google Sheet',
+        locale: 'en_US',
+        tabs: [{ title: 'Sheet1', rows: fallbackRows }],
+        fetchedAt: new Date().toISOString(),
+      };
+    }
     throw new PublicSheetHttpError(
       502,
       `تعذر الاتصال بـ Google Sheets لقراءة التبويبات (${htmlRes.status}).`
@@ -144,34 +209,23 @@ export async function fetchPublicGoogleWorkbook(
   if (html.includes('accounts.google.com/ServiceLogin') || html.includes('Sign in - Google Accounts')) {
     throw new PublicSheetHttpError(
       403,
-      'هذا الشيت مقفول بصلاحيات خاصة. اجعل مشاركته "Anyone with the link → Viewer" أو سجّل الدخول بحساب Google بعد إضافة النطاق في Firebase.'
+      'هذا الشيت مقفول بصلاحيات خاصة. اجعل مشاركته "Anyone with the link → Viewer" أو سجّل الدخول بحساب Google.'
     );
   }
 
   const titleMatch = html.match(/<title>([\s\S]*?)<\/title>/i);
   const rawTitle = titleMatch ? decodeHtmlEntities(titleMatch[1]).trim() : 'Master Data Center';
-  const spreadsheetTitle = rawTitle.replace(/\s*[-–|]\s*Google\s+(?:Sheets|جداول بيانات).*$/i, '').trim() || 'Master Data Center';
+  const spreadsheetTitle =
+    rawTitle.replace(/\s*[-–|]\s*Google\s+(?:Sheets|جداول بيانات).*$/i, '').trim() ||
+    'Master Data Center';
 
   const tabRefs = extractTabsFromHtmlView(html, fallbackGid);
 
   const tabResults = await Promise.allSettled(
-    tabRefs.map(async (tab): Promise<PublicSheetTabData> => {
-      const csvUrl = `https://docs.google.com/spreadsheets/d/${encodeURIComponent(
-        spreadsheetId
-      )}/gviz/tq?tqx=out:csv&gid=${encodeURIComponent(tab.gid)}`;
-      const csvRes = await fetch(csvUrl, { headers, redirect: 'follow' });
-      if (!csvRes.ok || csvRes.url.includes('accounts.google.com')) {
-        return { title: tab.title, rows: [] };
-      }
-      const csvText = await csvRes.text();
-      if (csvText.trimStart().startsWith('<!DOCTYPE') || csvText.trimStart().startsWith('<html')) {
-        return { title: tab.title, rows: [] };
-      }
-      return {
-        title: tab.title,
-        rows: parseCsvToGrid(csvText),
-      };
-    })
+    tabRefs.map(async (tab): Promise<PublicSheetTabData> => ({
+      title: tab.title,
+      rows: await fetchTabCsv(tab.gid),
+    }))
   );
 
   const tabs: PublicSheetTabData[] = tabResults
@@ -181,7 +235,7 @@ export async function fetchPublicGoogleWorkbook(
   if (tabs.length === 0 || tabs.every((t) => t.rows.length === 0)) {
     throw new PublicSheetHttpError(
       403,
-      'تعذر استخراج بيانات الصفوف من الشيت. تأكد أن الشيت مضبوط على "Anyone with the link → Viewer" أو سجّل الدخول بـ Google.'
+      'تعذر استخراج بيانات الصفوف من الشيت. تأكد أن الشيت مضبوط على "Anyone with the link → Viewer" أو سجّل الدخول بحساب Google.'
     );
   }
 

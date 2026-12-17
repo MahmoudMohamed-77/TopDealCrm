@@ -406,14 +406,28 @@ export interface TeamInspectionRecord {
   id: string;
   date_key: string;
   sales_name: string;
+  sales_email?: string;
   team_id: TeamId;
   client_name: string;
   client_phone?: string;
   district: string;
   unit_code?: string;
+  transport_mode?: TransportMode;
+  paid_amount_egp?: number;
   notes: string;
   status: string;
-  source: 'farah_sheet' | 'abdo_sheet' | 'crm';
+  source: 'farah_sheet' | 'abdo_sheet' | 'sales_sheet' | 'crm';
+}
+
+export interface RepSheetSyncStatus {
+  rep_key: string;
+  status: 'synced' | 'error' | 'not_configured';
+  sheet_title?: string;
+  tab_count?: number;
+  leads_count?: number;
+  inspections_count?: number;
+  error?: string;
+  synced_at?: string;
 }
 
 export interface TeamPerformanceRepRow {

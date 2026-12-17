@@ -65,6 +65,7 @@ interface TeamFollowUpTabProps {
   loading: boolean;
   onSaveSheetUrls: (urls: { farahSheetUrl: string; abdoSheetUrl: string }) => Promise<void>;
   onSyncGoogleSheets: (urls: { farahSheetUrl: string; abdoSheetUrl: string }) => Promise<void>;
+  onConnectGoogleAndSync?: (urls: { farahSheetUrl: string; abdoSheetUrl: string }) => Promise<void>;
   onImportCsvFallback: (params: { team: 'farah' | 'abdo'; csvText: string; tabHint: string }) => void;
   onCreateTask: (payload: {
     title: string;
@@ -184,6 +185,7 @@ export function TeamFollowUpTab({
   loading,
   onSaveSheetUrls,
   onSyncGoogleSheets,
+  onConnectGoogleAndSync,
   onImportCsvFallback,
   onCreateTask,
   onUpdateTaskStatus,
@@ -1821,6 +1823,20 @@ export function TeamFollowUpTab({
                 />
               </div>
 
+              {syncWarnings && syncWarnings.length > 0 && (
+                <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 p-3 space-y-1 text-xs text-amber-900 dark:text-amber-200">
+                  <div className="font-extrabold flex items-center gap-1.5">
+                    <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                    <span>ملاحظات آخر محاولة مزامنة:</span>
+                  </div>
+                  {syncWarnings.map((w, idx) => (
+                    <div key={idx} className="text-[11px] leading-relaxed">
+                      • {w}
+                    </div>
+                  ))}
+                </div>
+              )}
+
               <div className="flex flex-wrap gap-2">
                 <button
                   type="button"
@@ -1834,13 +1850,31 @@ export function TeamFollowUpTab({
                       farahSheetUrl: farahUrlInput.trim(),
                       abdoSheetUrl: abdoUrlInput.trim(),
                     });
-                    setSheetsModalOpen(false);
                   }}
                   className="flex-1 min-h-[46px] inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold cursor-pointer disabled:opacity-60"
                 >
                   <RefreshCw className={`w-4 h-4 ${syncingSheets ? 'animate-spin' : ''}`} />
                   <span>{syncingSheets ? 'جاري قراءة الشيتين...' : 'مزامنة Google Sheets الآن'}</span>
                 </button>
+                {onConnectGoogleAndSync && (
+                  <button
+                    type="button"
+                    disabled={syncingSheets}
+                    onClick={async () => {
+                      await onSaveSheetUrls({
+                        farahSheetUrl: farahUrlInput.trim(),
+                        abdoSheetUrl: abdoUrlInput.trim(),
+                      });
+                      await onConnectGoogleAndSync({
+                        farahSheetUrl: farahUrlInput.trim(),
+                        abdoSheetUrl: abdoUrlInput.trim(),
+                      });
+                    }}
+                    className="min-h-[46px] px-4 py-2 rounded-xl bg-slate-900 dark:bg-[#D4AF37] text-white dark:text-[#0F172A] text-xs font-extrabold cursor-pointer disabled:opacity-60"
+                  >
+                    دخول Google للشيت الخاص
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={async () => {

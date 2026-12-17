@@ -47,13 +47,16 @@ import {
   fetchMasterWorkbookFromGoogleSheets,
   fetchPublicGoogleWorkbookFromServer,
   fetchSheetsWebhookUpdates,
+  getCachedMasterWorkbook,
+  setCachedMasterWorkbook,
   type LoadedMasterWorkbook,
   type SheetTabMapping,
 } from '../services/googleSheetsMaster';
 import { saveSyncedMonthlyDashboardsToFirestore } from '../services/firestoreData';
 import { matchesAnyField, matchesSalesAgent } from '../utils/searchNormalize';
 import { buildAdminSheetDataset } from '../utils/adminSheetData';
-import { buildLocalPreviewDashboard } from '../data/topdealDefaults';
+import { buildLocalPreviewDashboard, resolveSalesTeamByName } from '../data/topdealDefaults';
+import type { SheetRepAggregate } from '../services/teamSheetsSync';
 import type {
   DashboardSummary,
   Lead,
@@ -94,6 +97,7 @@ interface DashboardTabProps {
   onSaveSheetUrl?: (url: string) => Promise<void>;
   autoSyncEnabled?: boolean;
   onToggleAutoSync?: (enabled: boolean) => void;
+  onLiveMasterMetricsChange?: (rows: SheetRepAggregate[]) => void;
 }
 
 type LeadsChartMetric = 'distributor_holding_now' | 'mother_base_clients' | 'previews_visits';
@@ -175,6 +179,7 @@ export function DashboardTab({
   onSaveSheetUrl,
   autoSyncEnabled = true,
   onToggleAutoSync,
+  onLiveMasterMetricsChange,
 }: DashboardTabProps) {
   const [leadsChartMetric, setLeadsChartMetric] =
     useState<LeadsChartMetric>('distributor_holding_now');
@@ -192,29 +197,49 @@ export function DashboardTab({
   const [googleEmail, setGoogleEmail] = useState<string | null>(auth.currentUser?.email ?? null);
   const [googleToken, setGoogleToken] = useState<string | null>(null);
   const [signingInGoogle, setSigningInGoogle] = useState(false);
-  const [sheetUrlInput, setSheetUrlInput] = useState(
-    savedSheetUrl || DEFAULT_MASTER_DASHBOARD_SHEET_URL
-  );
+  const initialSheetUrl = (() => {
+    if (savedSheetUrl) return savedSheetUrl;
+    try {
+      const localSaved = window.localStorage.getItem('topdeal_master_sheet_url');
+      if (localSaved && localSaved.trim()) return localSaved.trim();
+    } catch {
+      // Ignore storage error
+    }
+    return DEFAULT_MASTER_DASHBOARD_SHEET_URL;
+  })();
+
+  const [sheetUrlInput, setSheetUrlInput] = useState(initialSheetUrl);
+  const [committedSheetUrl, setCommittedSheetUrl] = useState(initialSheetUrl);
   const [syncingSheet, setSyncingSheet] = useState(false);
   const [sheetError, setSheetError] = useState<string | null>(null);
   const [copiedDomain, setCopiedDomain] = useState(false);
-  const [workbook, setWorkbook] = useState<LoadedMasterWorkbook | null>(null);
-  const [tabMapping, setTabMapping] = useState<SheetTabMapping>({
-    dashboardTab: '',
-    adsLogTab: '',
-    distributorTab: '',
-    motherBaseTab: '',
-    previewsTab: '',
-    sqcTab: '',
+  const [workbook, setWorkbook] = useState<LoadedMasterWorkbook | null>(() =>
+    getCachedMasterWorkbook(initialSheetUrl)
+  );
+  const [tabMapping, setTabMapping] = useState<SheetTabMapping>(() => {
+    const cached = getCachedMasterWorkbook(initialSheetUrl);
+    return cached
+      ? autoDetectSheetTabs(cached)
+      : {
+          dashboardTab: '',
+          adsLogTab: '',
+          distributorTab: '',
+          motherBaseTab: '',
+          previewsTab: '',
+          sqcTab: '',
+        };
   });
   const [showTabMapper, setShowTabMapper] = useState(false);
   const [showDataSources, setShowDataSources] = useState(false);
   const [showAppsScriptPanel, setShowAppsScriptPanel] = useState(false);
   const [scriptSourceType, setScriptSourceType] = useState<'master' | 'farah' | 'abdo' | 'sales_rep'>('master');
   const [copiedAppsScript, setCopiedAppsScript] = useState(false);
-  const [lastAutoSyncTime, setLastAutoSyncTime] = useState<string | null>(null);
+  const [lastAutoSyncTime, setLastAutoSyncTime] = useState<string | null>(
+    () => getCachedMasterWorkbook(initialSheetUrl)?.fetchedAt ?? null
+  );
   const lastWebhookSeqRef = useRef<number>(0);
   const lastAutoPollTsRef = useRef<number>(0);
+  const masterSyncInFlightRef = useRef<boolean>(false);
 
   // Toggleable series visibility on the SQC grouped bar chart
   const [visibleSeries, setVisibleSeries] = useState({
@@ -227,6 +252,12 @@ export function DashboardTab({
   useEffect(() => {
     if (savedSheetUrl) {
       setSheetUrlInput(savedSheetUrl);
+      setCommittedSheetUrl(savedSheetUrl);
+      try {
+        window.localStorage.setItem('topdeal_master_sheet_url', savedSheetUrl);
+      } catch {
+        // Ignore storage error
+      }
     }
   }, [savedSheetUrl]);
 
@@ -244,8 +275,18 @@ export function DashboardTab({
     silent = false
   ) => {
     setWorkbook(loaded);
+    setCachedMasterWorkbook(loaded, cleanUrl);
+    setSheetError(null);
     const detected = autoDetectSheetTabs(loaded);
     setTabMapping(detected);
+    if (cleanUrl) {
+      setCommittedSheetUrl(cleanUrl);
+      try {
+        window.localStorage.setItem('topdeal_master_sheet_url', cleanUrl);
+      } catch {
+        // Ignore storage error
+      }
+    }
     if (onSaveSheetUrl && cleanUrl) {
       onSaveSheetUrl(cleanUrl).catch(() => {});
     }
@@ -308,27 +349,41 @@ export function DashboardTab({
     accessToken: string,
     targetUrl: string,
     silent = false
-  ) => {
+  ): Promise<boolean> => {
     const cleanUrl = targetUrl.trim() || DEFAULT_MASTER_DASHBOARD_SHEET_URL;
     const spreadsheetId = extractSpreadsheetId(cleanUrl);
     if (!spreadsheetId) {
       setSheetError('يرجى لصق رابط Google Sheet صحيح (أو معرف الجدول Spreadsheet ID).');
-      return;
+      return false;
     }
 
-    setSyncingSheet(true);
-    setSheetError(null);
+    if (masterSyncInFlightRef.current && silent) return false;
+    masterSyncInFlightRef.current = true;
+    if (!silent) setSyncingSheet(true);
+    if (!silent) setSheetError(null);
     try {
       const loaded = await fetchMasterWorkbookFromGoogleSheets(spreadsheetId, accessToken);
       applyLoadedWorkbook(loaded, cleanUrl, silent);
+      setLastAutoSyncTime(new Date().toISOString());
+      return true;
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'تعذر قراءة جدول البيانات من Google Sheets.';
-      setSheetError(msg);
-      if (!silent) {
-        onToast?.(msg, 'error');
+      // Automatically fall back to public/shared proxy if OAuth token expired or lacks permission
+      try {
+        const publicLoaded = await fetchPublicGoogleWorkbookFromServer(cleanUrl);
+        applyLoadedWorkbook(publicLoaded, cleanUrl, silent);
+        setLastAutoSyncTime(new Date().toISOString());
+        return true;
+      } catch {
+        const msg = err instanceof Error ? err.message : 'تعذر قراءة جدول البيانات من Google Sheets.';
+        setSheetError(msg);
+        if (!silent) {
+          onToast?.(msg, 'error');
+        }
+        return false;
       }
     } finally {
-      setSyncingSheet(false);
+      masterSyncInFlightRef.current = false;
+      if (!silent) setSyncingSheet(false);
     }
   };
 
@@ -342,6 +397,8 @@ export function DashboardTab({
       return false;
     }
 
+    if (masterSyncInFlightRef.current && silent) return false;
+    masterSyncInFlightRef.current = true;
     if (!silent) setSyncingSheet(true);
     if (!silent) setSheetError(null);
     try {
@@ -352,12 +409,13 @@ export function DashboardTab({
       return true;
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'تعذر قراءة الشيت المشترك من Google Sheets.';
+      setSheetError(msg);
       if (!silent) {
-        setSheetError(msg);
         onToast?.(msg, 'error');
       }
       return false;
     } finally {
+      masterSyncInFlightRef.current = false;
       if (!silent) setSyncingSheet(false);
     }
   };
@@ -366,9 +424,9 @@ export function DashboardTab({
   useEffect(() => {
     if (googleToken && !workbook && !autoSyncedRef.current) {
       autoSyncedRef.current = true;
-      void syncWorkbookWithToken(googleToken, sheetUrlInput || DEFAULT_MASTER_DASHBOARD_SHEET_URL, true);
+      void syncWorkbookWithToken(googleToken, committedSheetUrl || DEFAULT_MASTER_DASHBOARD_SHEET_URL, true);
     }
-  }, [googleToken, workbook]);
+  }, [googleToken, workbook, committedSheetUrl]);
 
   // Always-On Background Auto-Sync:
   // 1) Polls webhook push snapshots every 20s (instant Apps Script pushes)
@@ -377,11 +435,11 @@ export function DashboardTab({
     if (!autoSyncEnabled) return;
     let active = true;
 
-    const runMasterAutoSync = async () => {
-      if (!active) return;
-      const targetUrl = sheetUrlInput || DEFAULT_MASTER_DASHBOARD_SHEET_URL;
+    const runMasterAutoSync = async (force = false) => {
+      if (!active || masterSyncInFlightRef.current) return;
+      const targetUrl = committedSheetUrl || DEFAULT_MASTER_DASHBOARD_SHEET_URL;
       const now = Date.now();
-      if (now - lastAutoPollTsRef.current < 12_000) return;
+      if (!force && now - lastAutoPollTsRef.current < 12_000) return;
       lastAutoPollTsRef.current = now;
 
       try {
@@ -402,7 +460,6 @@ export function DashboardTab({
 
       if (googleToken) {
         await syncWorkbookWithToken(googleToken, targetUrl, true);
-        if (active) setLastAutoSyncTime(new Date().toISOString());
       } else {
         await syncPublicSharedWorkbook(targetUrl, true);
       }
@@ -418,7 +475,7 @@ export function DashboardTab({
           if (wh.workbooks.master && wh.workbooks.master.tabs?.length > 0) {
             applyLoadedWorkbook(
               wh.workbooks.master,
-              sheetUrlInput || DEFAULT_MASTER_DASHBOARD_SHEET_URL,
+              committedSheetUrl || DEFAULT_MASTER_DASHBOARD_SHEET_URL,
               true
             );
             setSheetError(null);
@@ -430,7 +487,7 @@ export function DashboardTab({
       }
     };
 
-    void runMasterAutoSync();
+    void runMasterAutoSync(true);
 
     const sheetTimer = setInterval(() => {
       void runMasterAutoSync();
@@ -455,16 +512,20 @@ export function DashboardTab({
       document.removeEventListener('visibilitychange', onVisibility);
       window.removeEventListener('focus', onVisibility);
     };
-  }, [autoSyncEnabled, googleToken, sheetUrlInput]);
+  }, [autoSyncEnabled, googleToken, committedSheetUrl]);
 
   // 1-click Master Sync without forcing blocked OAuth popups first!
   const handleQuickSyncMasterSheet = async () => {
-    const targetUrl = sheetUrlInput || DEFAULT_MASTER_DASHBOARD_SHEET_URL;
+    const targetUrl = sheetUrlInput.trim() || DEFAULT_MASTER_DASHBOARD_SHEET_URL;
+    setCommittedSheetUrl(targetUrl);
+    lastAutoPollTsRef.current = 0;
     setSheetError(null);
 
     if (googleToken) {
-      await syncWorkbookWithToken(googleToken, targetUrl, false);
-      setLastAutoSyncTime(new Date().toISOString());
+      const ok = await syncWorkbookWithToken(googleToken, targetUrl, false);
+      if (!ok) {
+        setShowDataSources(true);
+      }
       return;
     }
 
@@ -490,17 +551,16 @@ export function DashboardTab({
   };
 
   const handleGoogleConnect = async () => {
+    const targetUrl = sheetUrlInput.trim() || DEFAULT_MASTER_DASHBOARD_SHEET_URL;
+    setCommittedSheetUrl(targetUrl);
+    lastAutoPollTsRef.current = 0;
     setSheetError(null);
     setSigningInGoogle(true);
     try {
       const res = await signInWithGoogleSheets();
       setGoogleEmail(res.user.email || res.user.displayName || 'Google User');
       setGoogleToken(res.accessToken);
-      await syncWorkbookWithToken(
-        res.accessToken,
-        sheetUrlInput || DEFAULT_MASTER_DASHBOARD_SHEET_URL,
-        false
-      );
+      await syncWorkbookWithToken(res.accessToken, targetUrl, false);
       setLastAutoSyncTime(new Date().toISOString());
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'تعذر تفعيل تصريح Google Sheets.';
@@ -513,14 +573,18 @@ export function DashboardTab({
 
   const handleCloseSheet = () => {
     setWorkbook(null);
+    setCachedMasterWorkbook(null, committedSheetUrl);
     setSheetError(null);
     onToast?.('تم العودة إلى بيانات Firestore المحفوظة', 'info');
   };
 
   const handleSyncMasterSheet = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
+    const targetUrl = sheetUrlInput.trim() || DEFAULT_MASTER_DASHBOARD_SHEET_URL;
+    setCommittedSheetUrl(targetUrl);
+    lastAutoPollTsRef.current = 0;
     if (googleToken) {
-      await syncWorkbookWithToken(googleToken, sheetUrlInput, false);
+      await syncWorkbookWithToken(googleToken, targetUrl, false);
       return;
     }
     await handleQuickSyncMasterSheet();
@@ -557,6 +621,38 @@ export function DashboardTab({
   }, [workbook, tabMapping, selectedMonth, selectedYear, summary, motherSnapshot, units, leads]);
 
   const isLiveSheetMode = Boolean(liveComputed);
+
+  useEffect(() => {
+    if (!onLiveMasterMetricsChange || !liveComputed?.summary) return;
+    const rows: SheetRepAggregate[] = [];
+    for (const sqc of liveComputed.summary.sqc_report) {
+      const name = (sqc.sales_r || sqc.sales_d || '').trim();
+      if (!name || name === '—' || name === '-') continue;
+      rows.push({
+        sales_name: name,
+        team_id: resolveSalesTeamByName(name),
+        ads: sqc.ads ?? 0,
+        data: sqc.data ?? 0,
+        clients: sqc.clients ?? 0,
+        visits: sqc.visits ?? 0,
+      });
+    }
+    for (const lps of liveComputed.summary.leads_per_sales) {
+      const name = (lps.sales_name || '').trim();
+      if (!name || name === '—' || name === '-') continue;
+      rows.push({
+        sales_name: name,
+        team_id: resolveSalesTeamByName(name),
+        ads: 0,
+        data: 0,
+        clients: lps.mother_base_clients || lps.distributor_holding_now || 0,
+        visits: lps.previews_visits || 0,
+      });
+    }
+    if (rows.length > 0) {
+      onLiveMasterMetricsChange(rows);
+    }
+  }, [liveComputed, onLiveMasterMetricsChange]);
   const isAllMonths = selectedMonth === 0;
   const periodLabel = isAllMonths ? `سنة ${selectedYear}` : `شهر ${selectedMonth} / ${selectedYear}`;
 
@@ -1016,21 +1112,39 @@ export function DashboardTab({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {/* Always-On Auto-Sync Toggle */}
+          {/* Always-On Auto-Sync Toggle / Status */}
           <button
             type="button"
-            onClick={() => onToggleAutoSync?.(!autoSyncEnabled)}
+            onClick={() => {
+              if (autoSyncEnabled && !workbook && sheetError) {
+                setShowDataSources(true);
+                return;
+              }
+              onToggleAutoSync?.(!autoSyncEnabled);
+            }}
             className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-bold transition-colors cursor-pointer whitespace-nowrap ${
-              autoSyncEnabled
-                ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
-                : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] text-slate-600 dark:text-slate-300'
+              autoSyncEnabled && !workbook && sheetError
+                ? 'border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-300'
+                : autoSyncEnabled
+                  ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                  : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] text-slate-600 dark:text-slate-300'
             }`}
           >
-            <Radio className={`w-3.5 h-3.5 ${autoSyncEnabled ? 'text-emerald-500 animate-pulse' : 'text-slate-400'}`} />
+            <Radio
+              className={`w-3.5 h-3.5 ${
+                autoSyncEnabled && !workbook && sheetError
+                  ? 'text-amber-500'
+                  : autoSyncEnabled
+                    ? 'text-emerald-500 animate-pulse'
+                    : 'text-slate-400'
+              }`}
+            />
             <span>
-              {autoSyncEnabled
-                ? `مزامنة دائمة: مفعّلة${lastAutoSyncTime ? ` · ${lastAutoSyncTime.slice(11, 16)}` : ''}`
-                : 'المزامنة الدائمة: متوقفة'}
+              {autoSyncEnabled && !workbook && sheetError
+                ? 'الشيت خاص — اضغط لضبط المزامنة'
+                : autoSyncEnabled
+                  ? `مزامنة دائمة: مفعّلة${lastAutoSyncTime ? ` · ${lastAutoSyncTime.slice(11, 16)}` : ''}`
+                  : 'المزامنة الدائمة: متوقفة'}
             </span>
           </button>
 
@@ -1135,6 +1249,36 @@ export function DashboardTab({
           )}
         </div>
       </div>
+
+      {/* Actionable Sync Notice when Master Sheet is blocked (403 Private / 404 Not Found) */}
+      {!workbook && sheetError && !showDataSources && (
+        <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 px-4 py-3 flex flex-col md:flex-row md:items-center justify-between gap-3 text-xs">
+          <div className="text-amber-900 dark:text-amber-200 font-semibold leading-relaxed">
+            <span className="font-extrabold">تعذر مزامنة Master Data Center تلقائياً: </span>
+            {sheetError}
+          </div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              disabled={signingInGoogle}
+              onClick={handleGoogleConnect}
+              className="px-3 py-1.5 rounded-lg bg-slate-900 dark:bg-[#D4AF37] text-white dark:text-[#0F172A] font-extrabold cursor-pointer disabled:opacity-60 whitespace-nowrap"
+            >
+              {signingInGoogle ? 'جاري الربط...' : 'دخول Google لقراءة الشيت الخاص'}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setShowDataSources(true);
+                setShowAppsScriptPanel(true);
+              }}
+              className="px-3 py-1.5 rounded-lg border border-amber-600/30 bg-white/80 dark:bg-[#111827] text-amber-900 dark:text-amber-200 font-bold cursor-pointer whitespace-nowrap"
+            >
+              تغيير الرابط / كود Apps Script
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Expandable Data Sources Panel (Live Sync Mode + CSV Upload + Google Sheets Connector) */}
       {showDataSources && (

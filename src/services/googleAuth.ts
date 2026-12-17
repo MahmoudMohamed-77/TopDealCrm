@@ -217,6 +217,10 @@ export async function signInWithCompanyGoogle(): Promise<{
   try {
     isSigningIn = true;
     const result = await signInWithPopup(auth, loginProvider);
+    const credential = GoogleAuthProvider.credentialFromResult(result);
+    if (credential?.accessToken && !cachedAccessToken) {
+      setCachedAccessToken(credential.accessToken);
+    }
     return { user: result.user, accessToken: cachedAccessToken };
   } catch (err) {
     const code =
@@ -274,6 +278,10 @@ export async function signInWithGoogleSheets(): Promise<{
 
 export function getCachedGoogleAccessToken(): string | null {
   return cachedAccessToken;
+}
+
+export function clearCachedGoogleAccessToken(): void {
+  setCachedAccessToken(null);
 }
 
 export async function signOutCompanyGoogle(): Promise<void> {
