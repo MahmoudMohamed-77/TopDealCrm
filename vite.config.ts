@@ -13,6 +13,7 @@ export default defineConfig(() => {
       VitePWA({
         registerType: 'autoUpdate',
         includeAssets: [
+          'favicon.ico',
           'icon.svg',
           'apple-touch-icon.png',
           'pwa-192x192.png',
@@ -26,8 +27,8 @@ export default defineConfig(() => {
           description: 'تطبيق إدارة العقارات والمبيعات وعرض الوحدات — شركة توب ديل للاستثمار العقاري بمدينة الشروق',
           lang: 'ar',
           dir: 'rtl',
-          theme_color: '#0F172A',
-          background_color: '#0F172A',
+          theme_color: '#F8FAFC',
+          background_color: '#F8FAFC',
           display: 'standalone',
           orientation: 'portrait-primary',
           start_url: '/',

@@ -11,7 +11,7 @@ import {
   ShieldCheck,
   Sun,
 } from 'lucide-react';
-import { PWAInstallButton } from './PWAInstallButton';
+import { MobileInstallBanner, PWAInstallButton } from './PWAInstallButton';
 import { TopDealLogo } from './TopDealLogo';
 
 interface LoginScreenProps {
@@ -134,6 +134,8 @@ export function LoginScreen({
           </button>
         </div>
       </header>
+
+      <MobileInstallBanner />
 
       {/* Main Centered Login Card */}
       <main className="flex-1 flex items-center justify-center px-4 py-8">

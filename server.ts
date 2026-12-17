@@ -1,3 +1,4 @@
+import 'dotenv/config';
 import express from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -52,6 +53,14 @@ import {
   fetchPublicDriveMediaBatch,
   sanitizeDriveFolderId,
 } from './server/drivePublicProxy.ts';
+import { AiMatcherHttpError, matchRequestWithGemini } from './server/aiMatcher.ts';
+import { fetchPublicGoogleWorkbook, PublicSheetHttpError } from './server/publicSheetsProxy.ts';
+import {
+  getSheetsWebhookSnapshot,
+  ingestSheetsWebhookPayload,
+  verifySheetsWebhookSecret,
+} from './server/sheetsWebhook.ts';
+import { runWhatsAppMatchingBot } from './server/whatsappMatchBot.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -357,7 +366,8 @@ function buildDashboardSummary(month = 12, year = 2026): DashboardSummary {
 
 async function startServer() {
   const app = express();
-  app.use(express.json({ limit: '1mb' }));
+  app.use(express.json({ limit: '8mb' }));
+  app.use(express.urlencoded({ extended: true }));
 
   // --- Authentication & First-Run Setup Routes ---
   app.get('/api/auth/status', (_req, res) => {
@@ -1389,6 +1399,191 @@ async function startServer() {
     } catch (err) {
       res.status(502).json({
         error: err instanceof Error ? err.message : 'تعذر تحميل دفعة الوسائط من Google Drive.',
+      });
+    }
+  });
+
+  // --- Shared/Public Google Sheets Multi-Tab Workbook Proxy ---
+  app.get('/api/sheets/public-workbook', async (req, res) => {
+    try {
+      const urlOrId = String(req.query.url || req.query.spreadsheetId || '').trim();
+      const workbook = await fetchPublicGoogleWorkbook(urlOrId);
+      res.json(workbook);
+    } catch (err) {
+      if (err instanceof PublicSheetHttpError) {
+        res.status(err.status).json({ error: err.message });
+        return;
+      }
+      res.status(502).json({
+        error:
+          err instanceof Error
+            ? err.message
+            : 'تعذر قراءة جدول البيانات من Google Sheets.',
+      });
+    }
+  });
+
+  // --- Always-On Google Sheets / Forms Push Webhook (Google Apps Script) ---
+  app.post('/api/sheets/webhook', (req, res) => {
+    const check = verifySheetsWebhookSecret(req.headers);
+    if (!check.ok) {
+      res.status(check.status || 401).json({ error: check.error || 'Unauthorized' });
+      return;
+    }
+    try {
+      const summary = ingestSheetsWebhookPayload(req.body);
+      res.json({ ok: true, ...summary });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'تعذر معالجة تحديث الشيت الوارد.',
+      });
+    }
+  });
+
+  app.get('/api/sheets/webhook-events', (req, res) => {
+    const since = String(req.query.since || '').trim();
+    res.json(getSheetsWebhookSnapshot(since));
+  });
+
+  // --- Gemini AI Request Matching for طلبات العملاء ---
+  app.post('/api/ai/match-request', async (req, res) => {
+    try {
+      const body = req.body ?? {};
+      const clientUnits = Array.isArray(body.units) && body.units.length > 0 ? body.units : units;
+      const result = await matchRequestWithGemini({
+        request_text: String(body.request_text || ''),
+        client_name: body.client_name ? String(body.client_name) : undefined,
+        interest_district: body.interest_district ? String(body.interest_district) : undefined,
+        budget_egp: body.budget_egp !== undefined ? Number(body.budget_egp) : undefined,
+        finishing: body.finishing ? String(body.finishing) : undefined,
+        unit_type: body.unit_type ? String(body.unit_type) : undefined,
+        min_area_sqm: body.min_area_sqm !== undefined ? Number(body.min_area_sqm) : undefined,
+        rooms: body.rooms !== undefined ? Number(body.rooms) : undefined,
+        units: clientUnits,
+      });
+      res.json(result);
+    } catch (err) {
+      if (err instanceof AiMatcherHttpError) {
+        res.status(err.status).json({ error: err.message });
+        return;
+      }
+      res.status(500).json({
+        error:
+          err instanceof Error
+            ? err.message
+            : 'حدث خطأ غير متوقع أثناء مطابقة الطلب بالذكاء الاصطناعي.',
+      });
+    }
+  });
+
+  // --- 2nd WhatsApp Bot: Weighted Priority Database Matching & Webhook ---
+  app.post('/api/whatsapp/matching-bot', async (req, res) => {
+    try {
+      const body = req.body ?? {};
+      const clientUnits = Array.isArray(body.units) && body.units.length > 0 ? body.units : units;
+      const result = await runWhatsAppMatchingBot({
+        message: String(body.message || ''),
+        budget_egp: body.budget_egp !== undefined ? Number(body.budget_egp) : undefined,
+        district: body.district ? String(body.district) : undefined,
+        rooms: body.rooms !== undefined ? Number(body.rooms) : undefined,
+        finishing: body.finishing ? String(body.finishing) : undefined,
+        unit_type: body.unit_type ? String(body.unit_type) : undefined,
+        weights: {
+          price: Number(body.weights?.price ?? 40),
+          location: Number(body.weights?.location ?? 35),
+          rooms: Number(body.weights?.rooms ?? 25),
+        },
+        units: clientUnits,
+        use_ai: body.use_ai !== false,
+      });
+      res.json(result);
+    } catch (err) {
+      res.status(500).json({
+        error:
+          err instanceof Error
+            ? err.message
+            : 'تعذر تشغيل بوت مطابقة الطلبات حالياً.',
+      });
+    }
+  });
+
+  // Meta WhatsApp Cloud API Webhook Verification
+  app.get('/api/whatsapp/webhook', (req, res) => {
+    const mode = req.query['hub.mode'];
+    const token = req.query['hub.verify_token'];
+    const challenge = req.query['hub.challenge'];
+    const expectedToken = (process.env.WHATSAPP_VERIFY_TOKEN || 'topdeal_match_bot').trim();
+    if (mode === 'subscribe' && token === expectedToken) {
+      res.status(200).send(String(challenge || 'OK'));
+      return;
+    }
+    res.status(403).json({ error: 'Invalid WhatsApp webhook verify token' });
+  });
+
+  // Universal WhatsApp Bot Webhook (Meta Cloud API / Twilio / Evolution / n8n / Make)
+  app.post('/api/whatsapp/webhook', async (req, res) => {
+    try {
+      const body = req.body ?? {};
+      const metaMessage =
+        body?.entry?.[0]?.changes?.[0]?.value?.messages?.[0]?.text?.body || '';
+      const metaFrom =
+        body?.entry?.[0]?.changes?.[0]?.value?.messages?.[0]?.from || '';
+      const incomingText = String(
+        metaMessage || body.Body || body.text || body.message || ''
+      ).trim();
+      const senderPhone = String(metaFrom || body.From || body.from || '').trim();
+
+      if (!incomingText) {
+        res.status(200).json({ ok: true, ignored: true });
+        return;
+      }
+
+      const result = await runWhatsAppMatchingBot({
+        message: incomingText,
+        weights: {
+          price: Number(body.weights?.price ?? 40),
+          location: Number(body.weights?.location ?? 35),
+          rooms: Number(body.weights?.rooms ?? 25),
+        },
+        units,
+        use_ai: true,
+      });
+
+      // If Meta WhatsApp Cloud API credentials are configured, send outbound reply automatically
+      const waToken = (process.env.WHATSAPP_ACCESS_TOKEN || '').trim();
+      const waPhoneId = (process.env.WHATSAPP_PHONE_NUMBER_ID || '').trim();
+      let sentViaCloudApi = false;
+      if (waToken && waPhoneId && senderPhone) {
+        const apiResp = await fetch(
+          `https://graph.facebook.com/v21.0/${encodeURIComponent(waPhoneId)}/messages`,
+          {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${waToken}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              messaging_product: 'whatsapp',
+              to: senderPhone.replace(/\D/g, ''),
+              type: 'text',
+              text: { body: result.whatsapp_reply_text },
+            }),
+          }
+        );
+        sentViaCloudApi = apiResp.ok;
+      }
+
+      res.json({
+        ok: true,
+        from: senderPhone || null,
+        sent_via_cloud_api: sentViaCloudApi,
+        reply_text: result.whatsapp_reply_text,
+        matches: result.matches,
+        parsed_criteria: result.parsed_criteria,
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Webhook matching error',
       });
     }
   });

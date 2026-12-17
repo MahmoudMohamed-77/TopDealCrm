@@ -12,6 +12,7 @@ import {
   Plus,
   Repeat2,
   SlidersHorizontal,
+  Sparkles,
   Users,
   X,
 } from 'lucide-react';
@@ -48,6 +49,7 @@ interface RegisterDataLauncherModalProps {
   onOpenInternalUnit: () => void;
   onOpenInternalLead: () => void;
   onOpenAddForm?: () => void;
+  onOpenAiMatch?: () => void;
   onToast: (message: string, tone?: 'success' | 'info' | 'error') => void;
 }
 
@@ -73,6 +75,7 @@ export function RegisterDataLauncherModal({
   onOpenInternalUnit,
   onOpenInternalLead,
   onOpenAddForm,
+  onOpenAiMatch,
   onToast,
 }: RegisterDataLauncherModalProps) {
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -223,7 +226,7 @@ export function RegisterDataLauncherModal({
             <MessageCircle className="w-5 h-5 text-emerald-600 dark:text-emerald-400 shrink-0" />
             <div className="min-w-0">
               <h2 className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-white truncate">
-                إضافة إعلان عبر بوت واتساب — {currentUser.display_name}
+                إضافة data عبر بوت واتساب — {currentUser.display_name}
               </h2>
               <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
                 رقم البوت: <span dir="ltr" className="font-mono-tabular font-bold">{TOPDEAL_WHATSAPP_BOT_DISPLAY}</span> · مزامن مع كودك الجاي
@@ -242,13 +245,36 @@ export function RegisterDataLauncherModal({
 
         {/* Scrollable Content */}
         <div className="p-4 sm:p-6 overflow-y-auto overscroll-y-contain space-y-5">
+          {onOpenAiMatch && (
+            <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-slate-100 dark:bg-[#1E293B] border border-slate-200 dark:border-slate-700">
+              <button
+                type="button"
+                className="min-h-[40px] px-3 rounded-lg bg-white dark:bg-[#0F172A] text-emerald-700 dark:text-emerald-400 text-xs font-extrabold shadow-xs inline-flex items-center justify-center gap-1.5 cursor-default"
+              >
+                <MessageCircle className="w-3.5 h-3.5 shrink-0" />
+                <span>بوت 1: إضافة data</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  onOpenAiMatch();
+                  onClose();
+                }}
+                className="relative z-10 min-h-[40px] px-3 rounded-lg text-slate-700 dark:text-slate-200 hover:bg-white/70 dark:hover:bg-[#0F172A]/60 active:scale-[0.98] text-xs font-extrabold inline-flex items-center justify-center gap-1.5 transition-all cursor-pointer"
+              >
+                <Sparkles className="w-3.5 h-3.5 text-[#D4AF37] shrink-0" />
+                <span>بوت 2: مطابقة الطلبات</span>
+              </button>
+            </div>
+          )}
+
           {/* Screenshot-matched Hero Section */}
           <div className="space-y-1.5">
             <div className="text-xs font-extrabold text-emerald-600 dark:text-emerald-400">
-              إضافة إعلان
+              إضافة data
             </div>
             <h3 className="text-xl sm:text-2xl font-black text-slate-900 dark:text-white leading-snug">
-              ابعتها لينا. هنعرضهالك. و انت اقفل الديل.
+              ابعتها لينا وهنرفعهالك.
             </h3>
             <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 leading-relaxed">
               بدون فورمز. ابعت أي رسالة من شاتك — البوت هيتولى تسجيل البيانات بكود وحدتك الجاي ومزامنتها مع الفورم.
@@ -340,6 +366,78 @@ export function RegisterDataLauncherModal({
               </select>
             </div>
 
+            {/* Directly visible Price, Floor, Rooms & Bathrooms fields */}
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-0.5">
+              <div className="space-y-1">
+                <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300">
+                  السعر (ج.م)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  dir="ltr"
+                  value={priceEgp}
+                  onChange={(e) => setPriceEgp(e.target.value)}
+                  placeholder="5800000"
+                  className="w-full min-h-[42px] px-2.5 py-1.5 text-xs font-mono-tabular font-bold rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#1E293B] text-slate-900 dark:text-white focus:outline-none focus:border-[#D4AF37]"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300">
+                  الدور
+                </label>
+                <input
+                  type="text"
+                  list="topdeal-floor-options"
+                  value={floor}
+                  onChange={(e) => setFloor(e.target.value)}
+                  placeholder="الدور الثاني"
+                  className="w-full min-h-[42px] px-2.5 py-1.5 text-xs font-bold rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#1E293B] text-slate-900 dark:text-white focus:outline-none focus:border-[#D4AF37]"
+                />
+                <datalist id="topdeal-floor-options">
+                  <option value="أرضي بحديقة" />
+                  <option value="الدور الأرضي" />
+                  <option value="الدور الأول" />
+                  <option value="الدور الثاني" />
+                  <option value="الدور الثالث" />
+                  <option value="الدور الرابع" />
+                  <option value="الدور الخامس" />
+                  <option value="رووف / بنتهاوس" />
+                </datalist>
+              </div>
+
+              <div className="space-y-1">
+                <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300">
+                  عدد الغرف
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  dir="ltr"
+                  value={rooms}
+                  onChange={(e) => setRooms(e.target.value)}
+                  placeholder="3"
+                  className="w-full min-h-[42px] px-2.5 py-1.5 text-xs font-mono-tabular font-bold rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#1E293B] text-slate-900 dark:text-white focus:outline-none focus:border-[#D4AF37]"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300">
+                  عدد الحمامات
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  dir="ltr"
+                  value={bathrooms}
+                  onChange={(e) => setBathrooms(e.target.value)}
+                  placeholder="2"
+                  className="w-full min-h-[42px] px-2.5 py-1.5 text-xs font-mono-tabular font-bold rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#1E293B] text-slate-900 dark:text-white focus:outline-none focus:border-[#D4AF37]"
+                />
+              </div>
+            </div>
+
             {/* Expandable Quick Template Details */}
             <div className="pt-1">
               <button
@@ -351,7 +449,7 @@ export function RegisterDataLauncherModal({
                 <span>
                   {showTemplateEditor
                     ? 'إخفاء تعديل تفاصيل القالب'
-                    : 'تعديل تفاصيل القالب (المنطقة، المساحة، السعر، جوجل درايف)'}
+                    : 'تعديل تفاصيل إضافية (المنطقة، المساحة، جوجل درايف، ملاحظات)'}
                 </span>
                 {showTemplateEditor ? (
                   <ChevronUp className="w-3.5 h-3.5" />
@@ -379,73 +477,18 @@ export function RegisterDataLauncherModal({
                     </select>
                   </div>
 
-                  <div className="grid grid-cols-2 gap-2">
-                    <div className="space-y-1">
-                      <label className="text-[11px] font-bold text-slate-700 dark:text-slate-300">
-                        المساحة (م²)
-                      </label>
-                      <input
-                        type="number"
-                        min={20}
-                        dir="ltr"
-                        value={areaSqm}
-                        onChange={(e) => setAreaSqm(e.target.value)}
-                        className="w-full min-h-[42px] px-3 py-2 text-xs font-mono-tabular rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#1E293B] text-slate-900 dark:text-white focus:outline-none focus:border-[#D4AF37]"
-                      />
-                    </div>
-                    <div className="space-y-1">
-                      <label className="text-[11px] font-bold text-slate-700 dark:text-slate-300">
-                        السعر (ج.م)
-                      </label>
-                      <input
-                        type="number"
-                        min={0}
-                        dir="ltr"
-                        value={priceEgp}
-                        onChange={(e) => setPriceEgp(e.target.value)}
-                        className="w-full min-h-[42px] px-3 py-2 text-xs font-mono-tabular rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#1E293B] text-slate-900 dark:text-white focus:outline-none focus:border-[#D4AF37]"
-                      />
-                    </div>
-                  </div>
-
-                  <div className="grid grid-cols-3 gap-2">
-                    <div className="space-y-1">
-                      <label className="text-[11px] font-bold text-slate-700 dark:text-slate-300">
-                        الغرف
-                      </label>
-                      <input
-                        type="number"
-                        min={0}
-                        dir="ltr"
-                        value={rooms}
-                        onChange={(e) => setRooms(e.target.value)}
-                        className="w-full min-h-[42px] px-2.5 py-2 text-xs font-mono-tabular rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#1E293B] text-slate-900 dark:text-white focus:outline-none focus:border-[#D4AF37]"
-                      />
-                    </div>
-                    <div className="space-y-1">
-                      <label className="text-[11px] font-bold text-slate-700 dark:text-slate-300">
-                        الحمامات
-                      </label>
-                      <input
-                        type="number"
-                        min={0}
-                        dir="ltr"
-                        value={bathrooms}
-                        onChange={(e) => setBathrooms(e.target.value)}
-                        className="w-full min-h-[42px] px-2.5 py-2 text-xs font-mono-tabular rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#1E293B] text-slate-900 dark:text-white focus:outline-none focus:border-[#D4AF37]"
-                      />
-                    </div>
-                    <div className="space-y-1">
-                      <label className="text-[11px] font-bold text-slate-700 dark:text-slate-300">
-                        الدور
-                      </label>
-                      <input
-                        type="text"
-                        value={floor}
-                        onChange={(e) => setFloor(e.target.value)}
-                        className="w-full min-h-[42px] px-2.5 py-2 text-xs rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#1E293B] text-slate-900 dark:text-white focus:outline-none focus:border-[#D4AF37]"
-                      />
-                    </div>
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-bold text-slate-700 dark:text-slate-300">
+                      المساحة (م²)
+                    </label>
+                    <input
+                      type="number"
+                      min={20}
+                      dir="ltr"
+                      value={areaSqm}
+                      onChange={(e) => setAreaSqm(e.target.value)}
+                      className="w-full min-h-[42px] px-3 py-2 text-xs font-mono-tabular rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#1E293B] text-slate-900 dark:text-white focus:outline-none focus:border-[#D4AF37]"
+                    />
                   </div>
 
                   <div className="space-y-1">
@@ -577,12 +620,11 @@ export function RegisterDataLauncherModal({
             </div>
           </div>
 
-          {/* 3 Numbered Steps */}
-          <div className="grid grid-cols-3 gap-2 py-1">
+          {/* 2 Numbered Steps */}
+          <div className="grid grid-cols-2 gap-2 py-1">
             {[
               { num: '1', label: 'ابعتها لينا' },
               { num: '2', label: 'هنرفعهالك' },
-              { num: '3', label: 'هتقفل الديل' },
             ].map((step) => (
               <div
                 key={step.num}

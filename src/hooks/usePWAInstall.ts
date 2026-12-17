@@ -9,6 +9,8 @@ export function usePWAInstall() {
   const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null);
   const [isInstalled, setIsInstalled] = useState(false);
   const [isIOS, setIsIOS] = useState(false);
+  const [isAndroid, setIsAndroid] = useState(false);
+  const [isInAppBrowser, setIsInAppBrowser] = useState(false);
 
   useEffect(() => {
     const standaloneQuery = window.matchMedia('(display-mode: standalone)');
@@ -21,7 +23,12 @@ export function usePWAInstall() {
     const isIOSDevice =
       /iPad|iPhone|iPod/.test(ua) ||
       (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+    const isAndroidDevice = /Android/i.test(ua);
+    const inApp = /FBAN|FBAV|Instagram|WhatsApp|Line|Snapchat|Twitter/i.test(ua);
+
     setIsIOS(isIOSDevice);
+    setIsAndroid(isAndroidDevice);
+    setIsInAppBrowser(inApp);
 
     const handleBeforeInstallPrompt = (e: Event) => {
       e.preventDefault();
@@ -66,6 +73,8 @@ export function usePWAInstall() {
     canPromptNatively: Boolean(installPrompt),
     isInstalled,
     isIOS,
+    isAndroid,
+    isInAppBrowser,
     promptInstall,
   };
 }

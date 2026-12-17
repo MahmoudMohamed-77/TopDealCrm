@@ -12,11 +12,13 @@
         "title_ar": { "type": "string", "maxLength": 140 },
         "team_id": { "type": "string", "enum": ["abdo", "farah", "independent"] },
         "org_role": { "type": "string", "enum": ["SALES_MANAGER", "TEAM_LEADER", "SALES_REP"] },
-        "allowed_pages": { "type": "array", "description": "Permitted PageKey list (max 14 items)" },
+        "allowed_pages": { "type": "array", "description": "Permitted PageKey list (max 15 items)" },
         "is_active": { "type": "boolean" },
         "range_start": { "type": "number" },
         "range_end": { "type": "number" },
         "responder_form_url": { "type": "string", "maxLength": 500 },
+        "can_add_sales_leads": { "type": "boolean" },
+        "allowed_report_emails": { "type": "array", "description": "Permitted sales report emails (or ALL)" },
         "created_at": { "type": "string", "format": "date-time" },
         "updated_at": { "type": "string", "format": "date-time" }
       },
@@ -354,6 +356,55 @@
         "date_key", "time_slot", "timezone", "unit_code", "notes", "status",
         "created_at", "updated_at"
       ]
+    },
+    "SalesInspection": {
+      "title": "SalesInspection",
+      "description": "Per-sales inspection record matching the 'معايناتك مقوية جيبك' form synced across Main Report and Team Follow-up.",
+      "type": "object",
+      "properties": {
+        "sales_email": { "type": "string", "format": "email", "maxLength": 160 },
+        "sales_name": { "type": "string", "maxLength": 120 },
+        "team_id": { "type": "string", "enum": ["abdo", "farah", "independent"] },
+        "client_phone": { "type": "string", "maxLength": 40 },
+        "unit_code_or_details": { "type": "string", "maxLength": 240 },
+        "transport_mode": { "type": "string", "enum": ["العميل", "اوبر", "مره مع العميل ومره مع الاوبر"] },
+        "paid_amount_egp": { "type": "number" },
+        "date_key": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "notes": { "type": "string", "maxLength": 1000 },
+        "status": { "type": "string", "enum": ["CONFIRMED", "PENDING_REVIEW", "COMPLETED"] },
+        "created_by_email": { "type": "string", "format": "email", "maxLength": 160 },
+        "created_by_name": { "type": "string", "maxLength": 120 },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "sales_email", "sales_name", "team_id", "client_phone", "unit_code_or_details",
+        "transport_mode", "paid_amount_egp", "date_key", "notes", "status",
+        "created_by_email", "created_by_name", "created_at", "updated_at"
+      ]
+    },
+    "SalesReportConfig": {
+      "title": "SalesReportConfig",
+      "description": "Fixed per-sales inspection Google Form and Report Google Sheet configuration.",
+      "type": "object",
+      "properties": {
+        "rep_key": { "type": "string", "maxLength": 80 },
+        "sales_email": { "type": "string", "format": "email", "maxLength": 160 },
+        "sales_name": { "type": "string", "maxLength": 120 },
+        "display_name_ar": { "type": "string", "maxLength": 140 },
+        "team_id": { "type": "string", "enum": ["abdo", "farah", "independent"] },
+        "range_start": { "type": "number" },
+        "range_end": { "type": "number" },
+        "inspection_form_url": { "type": "string", "maxLength": 500 },
+        "report_sheet_url": { "type": "string", "maxLength": 500 },
+        "is_fixed": { "type": "boolean" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "rep_key", "sales_email", "sales_name", "display_name_ar", "team_id",
+        "range_start", "range_end", "inspection_form_url", "report_sheet_url",
+        "is_fixed", "updated_at"
+      ]
     }
   },
   "firestore": {
@@ -408,6 +459,14 @@
     "/presentation_bookings/{bookingId}": {
       "schema": { "$ref": "#/entities/PresentationBooking" },
       "description": "Cairo-time presentation and unit viewing bookings with unit code and conflict prevention."
+    },
+    "/sales_inspections/{inspectionId}": {
+      "schema": { "$ref": "#/entities/SalesInspection" },
+      "description": "Per-sales inspection entries synced across individual Main Reports and executive follow-ups."
+    },
+    "/sales_report_configs/{repKey}": {
+      "schema": { "$ref": "#/entities/SalesReportConfig" },
+      "description": "Fixed per-sales Google Form inspection links and Google Sheet report links."
     }
   }
 }

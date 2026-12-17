@@ -3,6 +3,7 @@ import {
   Check,
   CheckCircle2,
   Eye,
+  FileSpreadsheet,
   KeyRound,
   Lock,
   Mail,
@@ -13,6 +14,7 @@ import {
   UserPlus,
   X,
 } from 'lucide-react';
+import { SALES_REPORT_FIXED_CONFIGS } from '../data/topdealDefaults';
 import { BOOTSTRAPPED_CEO_EMAIL } from '../services/firebaseClient';
 import {
   ALL_PAGE_DEFINITIONS,
@@ -42,6 +44,8 @@ interface PermissionsTabProps {
       is_active?: boolean;
       team_id?: TeamId;
       org_role?: OrgRole;
+      can_add_sales_leads?: boolean;
+      allowed_report_emails?: string[];
     }
   ) => Promise<void>;
   onSendPasswordReset?: (email: string) => Promise<void>;
@@ -93,6 +97,8 @@ export function PermissionsTab({
   const [draftPages, setDraftPages] = useState<Record<string, PageKey[]>>({});
   const [draftTeams, setDraftTeams] = useState<Record<string, TeamId>>({});
   const [draftOrgRoles, setDraftOrgRoles] = useState<Record<string, OrgRole>>({});
+  const [draftCanAddLeads, setDraftCanAddLeads] = useState<Record<string, boolean>>({});
+  const [draftAllowedReports, setDraftAllowedReports] = useState<Record<string, string[]>>({});
   const [savingId, setSavingId] = useState<string | null>(null);
   const [resettingEmail, setResettingEmail] = useState<string | null>(null);
   const [addOpen, setAddOpen] = useState(false);
@@ -107,6 +113,8 @@ export function PermissionsTab({
   const [newTitle, setNewTitle] = useState('استشاري مبيعات');
   const [newResponderUrl, setNewResponderUrl] = useState('');
   const [newPages, setNewPages] = useState<PageKey[]>([...ROLE_DEFAULT_PAGES.SALES]);
+  const [newCanAddLeads, setNewCanAddLeads] = useState<boolean>(true);
+  const [newAllowedReports, setNewAllowedReports] = useState<string[]>([]);
   const [creating, setCreating] = useState(false);
 
   const isPrimaryCeo = (u: DemoUserProfile) =>
@@ -121,6 +129,29 @@ export function PermissionsTab({
     u.org_role ??
     (u.role === 'CEO' || u.role === 'ADMIN' ? 'SALES_MANAGER' : 'SALES_REP');
 
+  const getDefaultCanAddLeads = (u: DemoUserProfile): boolean =>
+    u.can_add_sales_leads ??
+    (u.role === 'CEO' ||
+      u.role === 'ADMIN' ||
+      u.org_role === 'SALES_MANAGER' ||
+      u.org_role === 'TEAM_LEADER');
+
+  const getEffectiveCanAddLeads = (u: DemoUserProfile): boolean =>
+    draftCanAddLeads[u.id] ?? getDefaultCanAddLeads(u);
+
+  const getDefaultAllowedReports = (u: DemoUserProfile): string[] => {
+    if (u.allowed_report_emails && u.allowed_report_emails.length > 0) {
+      return u.allowed_report_emails;
+    }
+    if (u.role === 'CEO' || u.role === 'ADMIN' || u.org_role === 'SALES_MANAGER') {
+      return ['ALL'];
+    }
+    return [u.email.trim().toLowerCase()];
+  };
+
+  const getEffectiveAllowedReports = (u: DemoUserProfile): string[] =>
+    draftAllowedReports[u.id] ?? getDefaultAllowedReports(u);
+
   const isDirty = (u: DemoUserProfile) => {
     const roleChanged = draftRoles[u.id] !== undefined && draftRoles[u.id] !== u.role;
     const teamChanged =
@@ -134,7 +165,23 @@ export function PermissionsTab({
       pages !== undefined &&
       (pages.length !== u.allowed_pages.length ||
         pages.some((p) => !u.allowed_pages.includes(p)));
-    return roleChanged || teamChanged || orgRoleChanged || pagesChanged;
+    const canAddLeadsChanged =
+      draftCanAddLeads[u.id] !== undefined &&
+      draftCanAddLeads[u.id] !== getDefaultCanAddLeads(u);
+    const reports = draftAllowedReports[u.id];
+    const baseReports = getDefaultAllowedReports(u);
+    const reportsChanged =
+      reports !== undefined &&
+      (reports.length !== baseReports.length ||
+        reports.some((r) => !baseReports.includes(r)));
+    return (
+      roleChanged ||
+      teamChanged ||
+      orgRoleChanged ||
+      pagesChanged ||
+      canAddLeadsChanged ||
+      reportsChanged
+    );
   };
 
   const isAdminOnlyPage = (pageKey: PageKey) =>
@@ -159,6 +206,17 @@ export function PermissionsTab({
     setDraftPages((prev) => ({ ...prev, [u.id]: next }));
   };
 
+  const toggleReportAccessEmail = (u: DemoUserProfile, targetEmail: string) => {
+    const normalized = targetEmail.trim().toLowerCase();
+    const current = getEffectiveAllowedReports(u).filter((r) => r !== 'ALL');
+    const exists = current.includes(normalized);
+    const next = exists ? current.filter((r) => r !== normalized) : [...current, normalized];
+    setDraftAllowedReports((prev) => ({
+      ...prev,
+      [u.id]: next.length > 0 ? next : [u.email.trim().toLowerCase()],
+    }));
+  };
+
   const applyRoleTemplate = (u: DemoUserProfile, role: UserRole) => {
     if (isPrimaryCeo(u) && role !== 'CEO') return;
     if (role === 'CEO' && currentUser.role !== 'CEO') return;
@@ -171,6 +229,22 @@ export function PermissionsTab({
           : getEffectiveOrgRole(u);
     if (role !== 'VIEWER') {
       setDraftOrgRoles((prev) => ({ ...prev, [u.id]: nextOrgRole }));
+      const isMgrOrLeader =
+        role === 'CEO' ||
+        role === 'ADMIN' ||
+        nextOrgRole === 'SALES_MANAGER' ||
+        nextOrgRole === 'TEAM_LEADER';
+      setDraftCanAddLeads((prev) => ({ ...prev, [u.id]: isMgrOrLeader }));
+      setDraftAllowedReports((prev) => ({
+        ...prev,
+        [u.id]:
+          role === 'CEO' || role === 'ADMIN' || nextOrgRole === 'SALES_MANAGER'
+            ? ['ALL']
+            : [u.email.trim().toLowerCase()],
+      }));
+    } else {
+      setDraftCanAddLeads((prev) => ({ ...prev, [u.id]: false }));
+      setDraftAllowedReports((prev) => ({ ...prev, [u.id]: [] }));
     }
     const basePages = [...ROLE_DEFAULT_PAGES[role]];
     if (nextOrgRole === 'SALES_MANAGER' && role !== 'VIEWER' && !basePages.includes('team_follow_up')) {
@@ -187,11 +261,15 @@ export function PermissionsTab({
       const nextPages = getEffectivePages(u).filter(
         (p) => !isPageBlockedForRole(p, nextRole, nextOrgRole)
       );
+      const nextCanAddLeads = nextRole === 'VIEWER' ? false : getEffectiveCanAddLeads(u);
+      const nextAllowedReports = nextRole === 'VIEWER' ? [] : getEffectiveAllowedReports(u);
       await onUpdateUser(u.id, {
         role: nextRole,
         allowed_pages: nextPages.length > 0 ? nextPages : [...ROLE_DEFAULT_PAGES[nextRole]],
         team_id: getEffectiveTeam(u),
         org_role: nextOrgRole,
+        can_add_sales_leads: nextCanAddLeads,
+        allowed_report_emails: nextAllowedReports,
       });
       setDraftRoles((prev) => {
         const copy = { ...prev };
@@ -209,6 +287,16 @@ export function PermissionsTab({
         return copy;
       });
       setDraftOrgRoles((prev) => {
+        const copy = { ...prev };
+        delete copy[u.id];
+        return copy;
+      });
+      setDraftCanAddLeads((prev) => {
+        const copy = { ...prev };
+        delete copy[u.id];
+        return copy;
+      });
+      setDraftAllowedReports((prev) => {
         const copy = { ...prev };
         delete copy[u.id];
         return copy;
@@ -232,24 +320,34 @@ export function PermissionsTab({
     e.preventDefault();
     setCreating(true);
     try {
+      const cleanEmail = newEmail.trim().toLowerCase();
+      const effOrg: OrgRole =
+        newRole === 'CEO' || newRole === 'ADMIN' ? 'SALES_MANAGER' : newOrgRole;
+      const resolvedReports =
+        newRole === 'VIEWER'
+          ? []
+          : newAllowedReports.length > 0
+            ? newAllowedReports
+            : newRole === 'CEO' || newRole === 'ADMIN' || effOrg === 'SALES_MANAGER'
+              ? ['ALL']
+              : [cleanEmail];
       await onCreateUser({
         display_name: newName.trim(),
-        email: newEmail.trim().toLowerCase(),
+        email: cleanEmail,
         password: newPassword.trim() || undefined,
         role: newRole,
         title_ar: newTitle.trim(),
         team_id: newTeamId,
-        org_role:
-          newRole === 'CEO' || newRole === 'ADMIN' ? 'SALES_MANAGER' : newOrgRole,
+        org_role: effOrg,
         allowed_pages: (() => {
-          const effOrg: OrgRole =
-            newRole === 'CEO' || newRole === 'ADMIN' ? 'SALES_MANAGER' : newOrgRole;
           const filtered = newPages.filter(
             (p) => !isPageBlockedForRole(p, newRole, effOrg)
           );
           return filtered.length > 0 ? filtered : [...ROLE_DEFAULT_PAGES[newRole]];
         })(),
         responder_form_url: newResponderUrl.trim() || undefined,
+        can_add_sales_leads: newRole === 'VIEWER' ? false : newCanAddLeads,
+        allowed_report_emails: resolvedReports,
       });
       setNewName('');
       setNewEmail('');
@@ -260,6 +358,8 @@ export function PermissionsTab({
       setNewTitle('استشاري مبيعات');
       setNewResponderUrl('');
       setNewPages([...ROLE_DEFAULT_PAGES.SALES]);
+      setNewCanAddLeads(true);
+      setNewAllowedReports([]);
       setAddOpen(false);
     } finally {
       setCreating(false);
@@ -538,6 +638,121 @@ export function PermissionsTab({
                     })}
                   </div>
                 </div>
+
+                {/* Fixed Per-Sales Reports & Lead Addition Permissions */}
+                {effRole !== 'VIEWER' && (
+                  <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-[#0F172A]/50 p-3.5 space-y-3">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                      <div className="space-y-0.5">
+                        <div className="text-xs font-extrabold text-slate-800 dark:text-slate-100 flex items-center gap-1.5">
+                          <FileSpreadsheet className="w-3.5 h-3.5 text-[#D4AF37]" />
+                          <span>صلاحية تقارير السيلز الثابتة وإضافة الليدز</span>
+                        </div>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                          فورمات المعاينات والروابط ثابتة لكل سيلز؛ هنا تحدد من يمكنه إضافة ليدز وأي تقارير يتابعها.
+                        </p>
+                      </div>
+
+                      <button
+                        type="button"
+                        disabled={lockedForNonCeo}
+                        onClick={() =>
+                          setDraftCanAddLeads((prev) => ({
+                            ...prev,
+                            [user.id]: !getEffectiveCanAddLeads(user),
+                          }))
+                        }
+                        className={`inline-flex items-center gap-2 px-3 py-2 rounded-lg border text-xs font-bold transition-colors cursor-pointer disabled:opacity-50 min-h-[38px] whitespace-nowrap ${
+                          getEffectiveCanAddLeads(user)
+                            ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                            : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-[#1E293B] text-slate-500 dark:text-slate-400'
+                        }`}
+                      >
+                        <span
+                          className={`w-4 h-4 rounded flex items-center justify-center border ${
+                            getEffectiveCanAddLeads(user)
+                              ? 'bg-emerald-600 border-emerald-600 text-white'
+                              : 'border-slate-400 dark:border-slate-600'
+                          }`}
+                        >
+                          {getEffectiveCanAddLeads(user) && <Check className="w-3 h-3" />}
+                        </span>
+                        <span>السماح بإضافة ليدز في تقارير السيلز</span>
+                      </button>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={lockedForNonCeo}
+                        onClick={() =>
+                          setDraftAllowedReports((prev) => ({ ...prev, [user.id]: ['ALL'] }))
+                        }
+                        className={`px-3 py-1.5 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer disabled:opacity-50 ${
+                          getEffectiveAllowedReports(user).includes('ALL')
+                            ? 'bg-[#D4AF37] border-[#D4AF37] text-[#0F172A]'
+                            : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-[#1E293B] text-slate-600 dark:text-slate-300'
+                        }`}
+                      >
+                        كل تقارير السيلز (13 تقرير)
+                      </button>
+                      <button
+                        type="button"
+                        disabled={lockedForNonCeo}
+                        onClick={() =>
+                          setDraftAllowedReports((prev) => ({
+                            ...prev,
+                            [user.id]: [user.email.trim().toLowerCase()],
+                          }))
+                        }
+                        className={`px-3 py-1.5 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer disabled:opacity-50 ${
+                          !getEffectiveAllowedReports(user).includes('ALL')
+                            ? 'bg-slate-900 dark:bg-slate-200 border-slate-900 dark:border-slate-200 text-white dark:text-slate-900'
+                            : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-[#1E293B] text-slate-600 dark:text-slate-300'
+                        }`}
+                      >
+                        تقارير محددة / تقريره الثابت فقط
+                      </button>
+                    </div>
+
+                    {!getEffectiveAllowedReports(user).includes('ALL') && (
+                      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2 pt-1">
+                        {SALES_REPORT_FIXED_CONFIGS.map((cfg) => {
+                          const targetEmail = cfg.sales_email.trim().toLowerCase();
+                          const selected = getEffectiveAllowedReports(user).includes(targetEmail);
+                          const isOwn = targetEmail === user.email.trim().toLowerCase();
+                          return (
+                            <button
+                              key={cfg.rep_key}
+                              type="button"
+                              disabled={lockedForNonCeo}
+                              onClick={() => toggleReportAccessEmail(user, targetEmail)}
+                              className={`text-right px-2.5 py-2 rounded-lg border text-[11px] font-bold flex items-center gap-2 transition-colors cursor-pointer disabled:opacity-50 ${
+                                selected
+                                  ? 'border-[#D4AF37]/70 bg-[#D4AF37]/10 text-slate-900 dark:text-white'
+                                  : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-[#1E293B] text-slate-500 dark:text-slate-400'
+                              }`}
+                            >
+                              <span
+                                className={`w-3.5 h-3.5 rounded flex items-center justify-center shrink-0 border ${
+                                  selected
+                                    ? 'bg-[#D4AF37] border-[#D4AF37] text-[#0F172A]'
+                                    : 'border-slate-400 dark:border-slate-600'
+                                }`}
+                              >
+                                {selected && <Check className="w-2.5 h-2.5" />}
+                              </span>
+                              <span className="truncate">
+                                {cfg.sales_name}
+                                {isOwn ? ' (حسابه)' : ''}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 {/* Password Reset & Save Row */}
                 {!lockedForNonCeo && (
@@ -835,6 +1050,100 @@ export function PermissionsTab({
                   })}
                 </div>
               </div>
+
+              {newRole !== 'VIEWER' && (
+                <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#1E293B]/60 p-3.5 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-extrabold text-slate-800 dark:text-white flex items-center gap-1.5">
+                      <FileSpreadsheet className="w-4 h-4 text-[#D4AF37]" />
+                      <span>صلاحية إضافة الليدز وتقارير السيلز الثابتة</span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setNewCanAddLeads((prev) => !prev)}
+                      className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border text-xs font-bold cursor-pointer ${
+                        newCanAddLeads
+                          ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                          : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0F172A] text-slate-500'
+                      }`}
+                    >
+                      <span
+                        className={`w-3.5 h-3.5 rounded flex items-center justify-center border ${
+                          newCanAddLeads
+                            ? 'bg-emerald-600 border-emerald-600 text-white'
+                            : 'border-slate-400'
+                        }`}
+                      >
+                        {newCanAddLeads && <Check className="w-2.5 h-2.5" />}
+                      </span>
+                      <span>السماح بإضافة ليدز في التقارير</span>
+                    </button>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setNewAllowedReports(['ALL'])}
+                      className={`px-3 py-1.5 rounded-lg text-[11px] font-bold border cursor-pointer ${
+                        newAllowedReports.includes('ALL')
+                          ? 'bg-[#D4AF37] border-[#D4AF37] text-[#0F172A]'
+                          : 'border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                      }`}
+                    >
+                      جميع تقارير السيلز (13)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setNewAllowedReports(
+                          newEmail.trim() ? [newEmail.trim().toLowerCase()] : []
+                        )
+                      }
+                      className={`px-3 py-1.5 rounded-lg text-[11px] font-bold border cursor-pointer ${
+                        !newAllowedReports.includes('ALL')
+                          ? 'bg-slate-900 dark:bg-slate-200 border-slate-900 dark:border-slate-200 text-white dark:text-slate-900'
+                          : 'border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                      }`}
+                    >
+                      تقارير محددة / تقريره الثابت فقط
+                    </button>
+                  </div>
+                  {!newAllowedReports.includes('ALL') && (
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
+                      {SALES_REPORT_FIXED_CONFIGS.map((cfg) => {
+                        const targetEmail = cfg.sales_email.trim().toLowerCase();
+                        const selected = newAllowedReports.includes(targetEmail);
+                        return (
+                          <button
+                            key={cfg.rep_key}
+                            type="button"
+                            onClick={() =>
+                              setNewAllowedReports((prev) =>
+                                prev.includes(targetEmail)
+                                  ? prev.filter((e) => e !== targetEmail)
+                                  : [...prev.filter((e) => e !== 'ALL'), targetEmail]
+                              )
+                            }
+                            className={`text-right px-2.5 py-1.5 rounded-lg border text-[11px] font-bold flex items-center gap-1.5 cursor-pointer ${
+                              selected
+                                ? 'border-[#D4AF37]/70 bg-[#D4AF37]/10 text-slate-900 dark:text-white'
+                                : 'border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400'
+                            }`}
+                          >
+                            <span
+                              className={`w-3 h-3 rounded flex items-center justify-center border ${
+                                selected ? 'bg-[#D4AF37] border-[#D4AF37] text-[#0F172A]' : 'border-slate-400'
+                              }`}
+                            >
+                              {selected && <Check className="w-2 h-2" />}
+                            </span>
+                            <span className="truncate">{cfg.sales_name}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
 
               <div className="pt-2 flex items-center justify-end gap-2">
                 <button

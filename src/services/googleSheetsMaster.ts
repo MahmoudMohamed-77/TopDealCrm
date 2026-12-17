@@ -1359,3 +1359,113 @@ export function computeMasterDashboardFromWorkbook(
     sheetDetectedYear: parsedDash.detectedYear,
   };
 }
+
+export async function fetchPublicGoogleWorkbookFromServer(
+  urlOrId: string
+): Promise<LoadedMasterWorkbook> {
+  const res = await fetch(
+    `/api/sheets/public-workbook?url=${encodeURIComponent(urlOrId.trim())}`
+  );
+  const data = (await res.json()) as LoadedMasterWorkbook & { error?: string };
+  if (!res.ok) {
+    throw new Error(data.error || 'تعذر قراءة الشيت المشترك من Google Sheets.');
+  }
+  return data;
+}
+
+export interface WebhookWorkbookSnapshot extends LoadedMasterWorkbook {
+  source_type: 'master' | 'farah' | 'abdo' | 'sales_rep' | 'form';
+  key: string;
+  salesEmail?: string;
+  salesName?: string;
+  seq: number;
+}
+
+export interface WebhookSheetEvent {
+  seq: number;
+  receivedAt: string;
+  source_type: 'master' | 'farah' | 'abdo' | 'sales_rep' | 'form';
+  spreadsheet_id?: string;
+  spreadsheet_title?: string;
+  tab_title?: string;
+  sales_email?: string;
+  sales_name?: string;
+  event_type: 'workbook_snapshot' | 'row_edit' | 'form_submit' | 'batch_rows';
+  rows: Record<string, string>[];
+}
+
+export interface SheetsWebhookUpdatesResponse {
+  seq: number;
+  lastUpdatedAt: string | null;
+  secretRequired: boolean;
+  workbooks: {
+    master: WebhookWorkbookSnapshot | null;
+    farah: WebhookWorkbookSnapshot | null;
+    abdo: WebhookWorkbookSnapshot | null;
+    salesReps: WebhookWorkbookSnapshot[];
+  };
+  events: WebhookSheetEvent[];
+}
+
+export async function fetchSheetsWebhookUpdates(
+  sinceSeq = 0
+): Promise<SheetsWebhookUpdatesResponse> {
+  const res = await fetch(
+    `/api/sheets/webhook-events?since=${encodeURIComponent(String(sinceSeq))}`
+  );
+  if (!res.ok) {
+    throw new Error('تعذر فحص تحديثات المزامنة اللحظية.');
+  }
+  return (await res.json()) as SheetsWebhookUpdatesResponse;
+}
+
+export function buildGoogleAppsScriptAutoSyncCode(
+  webhookUrl: string,
+  sourceType: 'master' | 'farah' | 'abdo' | 'sales_rep' = 'master'
+): string {
+  const safeUrl = webhookUrl.trim() || 'https://YOUR_APP_URL/api/sheets/webhook';
+  return `// 1. افتح Google Sheet الخاص بك ← Extensions ← Apps Script
+// 2. الصق هذا الكود واحفظه، ثم أضف Trigger (من علامة الساعة ⏰) على الدالة syncTopDealNow
+//    أو onSheetEdit / onFormSubmit لتعمل المزامنة دائماً تلقائياً حتى لو الشيت خاص!
+
+const TOPDEAL_WEBHOOK_URL = '${safeUrl}';
+const TOPDEAL_SOURCE_TYPE = '${sourceType}'; // master | farah | abdo | sales_rep
+
+function syncTopDealNow() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const sheets = ss.getSheets();
+  const tabs = sheets.map(function (sh) {
+    const lastRow = Math.min(sh.getLastRow(), 5000);
+    const lastCol = Math.min(sh.getLastColumn(), 40);
+    const values = lastRow > 0 && lastCol > 0
+      ? sh.getRange(1, 1, lastRow, lastCol).getDisplayValues()
+      : [];
+    return { title: sh.getName(), rows: values };
+  });
+
+  const payload = {
+    source_type: TOPDEAL_SOURCE_TYPE,
+    spreadsheet_id: ss.getId(),
+    spreadsheet_title: ss.getName(),
+    event_type: 'workbook_snapshot',
+    tabs: tabs,
+  };
+
+  UrlFetchApp.fetch(TOPDEAL_WEBHOOK_URL, {
+    method: 'post',
+    contentType: 'application/json',
+    payload: JSON.stringify(payload),
+    muteHttpExceptions: true,
+  });
+}
+
+function onSheetEdit(e) {
+  syncTopDealNow();
+}
+
+function onFormSubmit(e) {
+  syncTopDealNow();
+}
+`;
+}
+

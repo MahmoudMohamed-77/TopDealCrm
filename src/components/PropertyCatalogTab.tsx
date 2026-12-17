@@ -19,6 +19,7 @@ import {
   RefreshCw,
   Search,
   SlidersHorizontal,
+  Sparkles,
   Star,
   Unlock,
   X,
@@ -63,6 +64,7 @@ interface PropertyCatalogTabProps {
   onSyncGoogleDrive?: (folderUrl: string, optionalSheetUrl?: string) => Promise<void>;
   onSelectUnit: (unit: PropertyUnit) => void;
   onOpenSellerModal: () => void;
+  onOpenAiMatch?: () => void;
   onToast?: (message: string, tone?: 'success' | 'info' | 'error') => void;
 }
 
@@ -92,6 +94,7 @@ export function PropertyCatalogTab({
   onSyncGoogleDrive,
   onSelectUnit,
   onOpenSellerModal,
+  onOpenAiMatch,
   onToast,
 }: PropertyCatalogTabProps) {
   const [searchQuery, setSearchQuery] = useState('');
@@ -280,6 +283,10 @@ export function PropertyCatalogTab({
     };
   }, [pagedUnits, driveSyncMeta?.syncedAt, mediaByFolderId]);
 
+  useEffect(() => {
+    setBrokenImages({});
+  }, [driveSyncMeta?.syncedAt]);
+
   // Quietly pre-warm the NEXT page's first 12 cards in the background so clicking "Next Page" feels instant
   useEffect(() => {
     if (safePage >= totalPages) return;
@@ -389,8 +396,19 @@ export function PropertyCatalogTab({
           </div>
         </div>
 
-        {activeRole !== 'VIEWER' && (onRefreshPublicDrive || onSyncGoogleDrive) && (
-          <div className="flex items-center gap-2 shrink-0">
+        {activeRole !== 'VIEWER' && (onOpenAiMatch || onRefreshPublicDrive || onSyncGoogleDrive) && (
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {onOpenAiMatch && (
+              <button
+                type="button"
+                onClick={onOpenAiMatch}
+                className="min-h-[44px] sm:min-h-0 inline-flex items-center gap-1.5 px-3 py-2 sm:py-1.5 rounded-xl sm:rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                <span>بوت مطابقة الطلبات</span>
+              </button>
+            )}
+
             {onRefreshPublicDrive && (
               <button
                 type="button"
@@ -406,18 +424,20 @@ export function PropertyCatalogTab({
               </button>
             )}
 
-            <button
-              type="button"
-              onClick={() => setShowDrivePanel((v) => !v)}
-              className={`min-h-[44px] sm:min-h-0 inline-flex items-center gap-1.5 px-3 py-2 sm:py-1.5 rounded-xl sm:rounded-lg border text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
-                showDrivePanel
-                  ? 'border-slate-900 bg-slate-900 text-white dark:border-[#D4AF37] dark:bg-[#D4AF37]/15 dark:text-[#E5C158]'
-                  : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] text-slate-700 dark:text-slate-200 hover:border-slate-300 dark:hover:border-slate-700'
-              }`}
-            >
-              <FolderSync className="w-3.5 h-3.5" />
-              <span>إعدادات Drive</span>
-            </button>
+            {(onRefreshPublicDrive || onSyncGoogleDrive) && (
+              <button
+                type="button"
+                onClick={() => setShowDrivePanel((v) => !v)}
+                className={`min-h-[44px] sm:min-h-0 inline-flex items-center gap-1.5 px-3 py-2 sm:py-1.5 rounded-xl sm:rounded-lg border text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                  showDrivePanel
+                    ? 'border-slate-900 bg-slate-900 text-white dark:border-[#D4AF37] dark:bg-[#D4AF37]/15 dark:text-[#E5C158]'
+                    : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] text-slate-700 dark:text-slate-200 hover:border-slate-300 dark:hover:border-slate-700'
+                }`}
+              >
+                <FolderSync className="w-3.5 h-3.5" />
+                <span>إعدادات Drive</span>
+              </button>
+            )}
           </div>
         )}
       </div>

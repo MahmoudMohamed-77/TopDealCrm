@@ -2,11 +2,13 @@ import { getApps, initializeApp } from 'firebase/app';
 import {
   createUserWithEmailAndPassword,
   getAuth,
+  getRedirectResult,
   GoogleAuthProvider,
   onAuthStateChanged,
   sendPasswordResetEmail,
   signInWithEmailAndPassword,
   signInWithPopup,
+  signInWithRedirect,
   type User,
 } from 'firebase/auth';
 import firebaseConfig from '../../firebase-applet-config.json';
@@ -93,6 +95,20 @@ export function subscribeGoogleAccessToken(listener: (token: string | null) => v
 export function initCompanyGoogleAuth(
   onUserChanged: (user: User | null, accessToken: string | null) => void
 ) {
+  // Capture any Google OAuth redirect result on mobile browsers / standalone PWAs
+  getRedirectResult(auth)
+    .then((res) => {
+      if (res) {
+        const cred = GoogleAuthProvider.credentialFromResult(res);
+        if (cred?.accessToken) {
+          setCachedAccessToken(cred.accessToken);
+        }
+      }
+    })
+    .catch(() => {
+      // Ignore stale redirect errors on initial boot
+    });
+
   return onAuthStateChanged(auth, (user: User | null) => {
     if (!user) {
       setCachedAccessToken(null);
@@ -203,6 +219,19 @@ export async function signInWithCompanyGoogle(): Promise<{
     const result = await signInWithPopup(auth, loginProvider);
     return { user: result.user, accessToken: cachedAccessToken };
   } catch (err) {
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: unknown }).code || '')
+        : '';
+    if (
+      code === 'auth/popup-blocked' ||
+      code === 'auth/operation-not-supported-in-this-environment'
+    ) {
+      await signInWithRedirect(auth, loginProvider);
+      return new Promise(() => {
+        // Browser navigates to Google OAuth redirect
+      });
+    }
     throw new Error(formatFirebaseAuthError(err));
   } finally {
     isSigningIn = false;
@@ -224,6 +253,19 @@ export async function signInWithGoogleSheets(): Promise<{
     setCachedAccessToken(token);
     return { user: result.user, accessToken: token };
   } catch (err) {
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: unknown }).code || '')
+        : '';
+    if (
+      code === 'auth/popup-blocked' ||
+      code === 'auth/operation-not-supported-in-this-environment'
+    ) {
+      await signInWithRedirect(auth, sheetsProvider);
+      return new Promise(() => {
+        // Browser navigates to Google OAuth redirect
+      });
+    }
     throw new Error(formatFirebaseAuthError(err));
   } finally {
     isSigningIn = false;

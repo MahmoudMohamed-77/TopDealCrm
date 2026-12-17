@@ -1,4 +1,6 @@
 import type {
+  AiMatchRequestPayload,
+  AiMatchRequestResponse,
   AuthBootstrapStatus,
   AuthSessionResponse,
   BuyerRequestPayload,
@@ -18,6 +20,8 @@ import type {
   SellerUnitPayload,
   UnitStatus,
   UserRole,
+  WhatsAppMatchBotRequest,
+  WhatsAppMatchBotResponse,
 } from './types';
 
 const API_BASE = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/$/, '');
@@ -244,6 +248,20 @@ export const topDealApi = {
   ) {
     return apiFetch<DashboardSummary>('/api/dashboard/sqc', auth, {
       method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  matchRequestWithAi(payload: AiMatchRequestPayload) {
+    return apiFetch<AiMatchRequestResponse>('/api/ai/match-request', null, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  runWhatsAppMatchBot(payload: WhatsAppMatchBotRequest) {
+    return apiFetch<WhatsAppMatchBotResponse>('/api/whatsapp/matching-bot', null, {
+      method: 'POST',
       body: JSON.stringify(payload),
     });
   },

@@ -3,10 +3,12 @@ import type { User } from 'firebase/auth';
 import {
   BarChart3,
   Bell,
+  Bot,
   Building2,
   CalendarDays,
   CheckCircle2,
   ClipboardCheck,
+  ClipboardList,
   Database,
   Eye,
   FilePlus2,
@@ -41,11 +43,13 @@ import { PermissionsTab } from './components/PermissionsTab';
 import { PhoneRequestsTab } from './components/PhoneRequestsTab';
 import { PresentationBookingTab } from './components/PresentationBookingTab';
 import { PropertyCatalogTab, type DriveSyncMeta } from './components/PropertyCatalogTab';
-import { PWAInstallButton } from './components/PWAInstallButton';
+import { MobileInstallBanner, PWAInstallButton } from './components/PWAInstallButton';
 import { AddSalesFormModal, RegisterDataLauncherModal } from './components/SalesFormsModal';
+import { SalesReportsTab } from './components/SalesReportsTab';
 import { TeamFollowUpTab } from './components/TeamFollowUpTab';
 import { TopDealLogo } from './components/TopDealLogo';
 import { UnitModal } from './components/UnitModal';
+import { WhatsAppMatchingBotTab } from './components/WhatsAppMatchingBotTab';
 import {
   buildLocalPreviewDashboard,
   createLocalPreviewAuditExtras,
@@ -54,6 +58,7 @@ import {
   createSeedPresentationBookings,
   createSeedSalesAllocations,
   createSeedSalesEvaluations,
+  createSeedSalesInspections,
   createSeedSalesTasks,
   createSeedTeamMembers,
   createSeedTeamRepPerformance,
@@ -66,6 +71,7 @@ import {
   IMG_HALF,
   IMG_LIVING,
   IMG_VILLA,
+  SALES_REPORT_FIXED_CONFIGS,
   TOP_DEAL_CODE_MATRIX,
   TOP_DEAL_PREFIX_LEGEND,
 } from './data/topdealDefaults';
@@ -75,6 +81,7 @@ import {
   createPresentationBookingInFirestore,
   createSalesEvaluationInFirestore,
   createSalesFormInFirestore,
+  createSalesInspectionInFirestore,
   createSalesTaskInFirestore,
   createTeamMemberInFirestore,
   createUnitInFirestore,
@@ -88,6 +95,8 @@ import {
   fetchPresentationBookingsFromFirestore,
   fetchSalesEvaluationsForUser,
   fetchSalesFormsForUser,
+  fetchSalesInspectionsFromFirestore,
+  fetchSalesReportConfigsFromFirestore,
   fetchSalesTasksForUser,
   fetchTeamMembersFromFirestore,
   fetchUnitsForUser,
@@ -95,12 +104,17 @@ import {
   importMasterMotherDatabaseToFirestore,
   initializeTopDealBaseline,
   resolveSignedInProfile,
+  saveSalesReportConfigInFirestore,
   saveSheetUrlMeta,
+  subscribeLeadsForUser,
+  subscribeSalesInspectionsFromFirestore,
+  subscribeSalesReportConfigsFromFirestore,
   updateAllocationInFirestore,
   updateLeadFollowUpInFirestore,
   updateLeadStatusInFirestore,
   updateMonthlyDashboardSqcInFirestore,
   updatePresentationBookingStatusInFirestore,
+  updateSalesInspectionStatusInFirestore,
   updateSalesTaskStatusInFirestore,
   updateTeamMemberInFirestore,
   updateUnitInFirestore,
@@ -128,9 +142,13 @@ import {
   normalizeUnitCodeKey,
   scanTopDealDriveCatalog,
 } from './services/googleDrivePhotos';
+import { fetchSheetsWebhookUpdates } from './services/googleSheetsMaster';
 import { readMasterMotherDatabaseSheet } from './services/masterMotherImporter';
 import {
+  extractTeamContentFromWebhookWorkbooks,
   parseTeamSheetCsvFallback,
+  parseWebhookEventsToLeadsAndInspections,
+  syncAllSalesReportSheets,
   syncDualTeamSheets,
   type SheetRepAggregate,
 } from './services/teamSheetsSync';
@@ -142,6 +160,7 @@ import {
   type BuyerRequestPayload,
   type CreatePresentationBookingPayload,
   type CreateSalesFormPayload,
+  type CreateSalesInspectionPayload,
   type CreateTeamUserPayload,
   type DashboardSummary,
   type DemoUserProfile,
@@ -155,12 +174,16 @@ import {
   type PresentationBookingStatus,
   type SalesEvaluationItem,
   type SalesFormItem,
+  type SalesInspectionEntry,
+  type SalesInspectionStatus,
+  type SalesReportFixedConfig,
   type SalesTaskItem,
   type SellerUnitPayload,
   type TaskPriority,
   type TaskStatus,
   type TeamId,
   type TeamInspectionRecord,
+  type TeamPerformanceRepRow,
   type UnitStatus,
   type UserRole,
 } from './types';
@@ -183,7 +206,13 @@ interface ToastItem {
 }
 
 export default function App() {
-  const [darkMode, setDarkMode] = useState(true);
+  const [darkMode, setDarkMode] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('topdeal_theme') === 'dark';
+    } catch {
+      return false;
+    }
+  });
   const [authReady, setAuthReady] = useState(false);
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [showLoginScreen, setShowLoginScreen] = useState(false);
@@ -217,12 +246,30 @@ export default function App() {
   const [teamInspections, setTeamInspections] = useState<TeamInspectionRecord[]>(() =>
     createSeedInspections()
   );
+  const [salesInspections, setSalesInspections] = useState<SalesInspectionEntry[]>(() =>
+    createSeedSalesInspections()
+  );
+  const [salesReportConfigs, setSalesReportConfigs] = useState<SalesReportFixedConfig[]>(() => [
+    ...SALES_REPORT_FIXED_CONFIGS,
+  ]);
+  const [reportsLastSyncedAt, setReportsLastSyncedAt] = useState<string | undefined>(undefined);
   const [sheetRepRows, setSheetRepRows] = useState<SheetRepAggregate[]>([]);
   const [syncingTeamSheets, setSyncingTeamSheets] = useState(false);
   const [teamSheetsLastSyncedAt, setTeamSheetsLastSyncedAt] = useState<string | undefined>(
     undefined
   );
   const [teamSheetsWarnings, setTeamSheetsWarnings] = useState<string[]>([]);
+  const [autoSyncEnabled, setAutoSyncEnabled] = useState<boolean>(() => {
+    try {
+      const saved = window.localStorage.getItem('topdeal_auto_sync_v1');
+      return saved !== 'false';
+    } catch {
+      return true;
+    }
+  });
+  const appWebhookSeqRef = useRef(0);
+  const lastDriveSyncTsRef = useRef(0);
+  const lastTeamAutoSyncTsRef = useRef(0);
   const [localTeamSheetUrls, setLocalTeamSheetUrls] = useState<{ farah: string; abdo: string }>(
     () => {
       try {
@@ -283,6 +330,15 @@ export default function App() {
       root.classList.add('dark');
     } else {
       root.classList.remove('dark');
+    }
+    try {
+      window.localStorage.setItem('topdeal_theme', darkMode ? 'dark' : 'light');
+    } catch {
+      // Ignore storage failures in restricted contexts
+    }
+    const themeMeta = document.querySelector('meta[name="theme-color"]');
+    if (themeMeta) {
+      themeMeta.setAttribute('content', darkMode ? '#0F172A' : '#F8FAFC');
     }
   }, [darkMode]);
 
@@ -363,6 +419,7 @@ export default function App() {
         });
 
         if (mapped.length > 0) {
+          lastDriveSyncTsRef.current = Date.now();
           setDriveSyncedUnits(mapped);
           setDriveSyncMeta({
             folderName: res.rootFolderName,
@@ -393,11 +450,40 @@ export default function App() {
     [motherSnapshot, pushToast]
   );
 
-  // Auto-load exact real Google Drive units on initial page load (no click required!)
+  // Always auto-load exact real Google Drive units & photos on mount, and auto-refresh/retry when Always Sync is ON
   useEffect(() => {
-    loadPublicDriveCatalog(DEFAULT_DRIVE_PHOTOS_FOLDER_URL, false, true);
+    void loadPublicDriveCatalog(DEFAULT_DRIVE_PHOTOS_FOLDER_URL, false, true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => {
+    if (!autoSyncEnabled) return;
+    const driveInterval = setInterval(() => {
+      const elapsed = Date.now() - lastDriveSyncTsRef.current;
+      if (!driveSyncedUnits || driveSyncedUnits.length === 0) {
+        void loadPublicDriveCatalog(driveFolderUrl, false, true);
+      } else if (elapsed >= 180_000) {
+        void loadPublicDriveCatalog(driveFolderUrl, true, true);
+      }
+    }, 20_000);
+
+    const onDriveFocus = () => {
+      if (document.visibilityState === 'visible') {
+        const elapsed = Date.now() - lastDriveSyncTsRef.current;
+        if (!driveSyncedUnits || driveSyncedUnits.length === 0 || elapsed >= 120_000) {
+          void loadPublicDriveCatalog(driveFolderUrl, false, true);
+        }
+      }
+    };
+    document.addEventListener('visibilitychange', onDriveFocus);
+    window.addEventListener('focus', onDriveFocus);
+
+    return () => {
+      clearInterval(driveInterval);
+      document.removeEventListener('visibilitychange', onDriveFocus);
+      window.removeEventListener('focus', onDriveFocus);
+    };
+  }, [autoSyncEnabled, driveFolderUrl, driveSyncedUnits, loadPublicDriveCatalog]);
 
   const handleUploadMotherCsv = useCallback(
     async (file: File) => {
@@ -492,6 +578,9 @@ export default function App() {
     setSalesEvaluations(createSeedSalesEvaluations());
     setPresentationBookings(createSeedPresentationBookings());
     setTeamInspections(createSeedInspections());
+    setSalesInspections(createSeedSalesInspections());
+    setSalesReportConfigs([...SALES_REPORT_FIXED_CONFIGS]);
+    setReportsLastSyncedAt(new Date().toISOString());
     setPhoneRequests(seedPhoneRequests);
     setPendingCount(1);
     setSalesForms(seedForms);
@@ -541,7 +630,10 @@ export default function App() {
           setUnauthorizedAccount(null);
           setShowLoginScreen(false);
           setActiveTab((prev) =>
-            res.profile.allowed_pages.includes(prev) ? prev : res.profile.allowed_pages[0] || 'featured'
+            (prev === 'ai_matcher' && res.profile.role !== 'VIEWER') ||
+            res.profile.allowed_pages.includes(prev)
+              ? prev
+              : res.profile.allowed_pages[0] || 'featured'
           );
         } else {
           setRealUser(null);
@@ -586,11 +678,15 @@ export default function App() {
     const isViewer = effectiveUser.role === 'VIEWER';
     const isTabPermittedForRole = (p: PageKey) => {
       if (isViewer) return VIEWER_ALLOWED_PAGES.includes(p);
+      if (p === 'ai_matcher') return true;
       if (p === 'team_follow_up') return canAccessTeamFollowUp(effectiveUser);
       if (!isExec && isAdminOnlyTab(p)) return false;
       return true;
     };
-    if (!isTabPermittedForRole(activeTab) || !effectiveUser.allowed_pages.includes(activeTab)) {
+    const isAllowedPage =
+      (activeTab === 'ai_matcher' && !isViewer) ||
+      effectiveUser.allowed_pages.includes(activeTab);
+    if (!isTabPermittedForRole(activeTab) || !isAllowedPage) {
       const firstAllowed =
         effectiveUser.allowed_pages.find((p) => isTabPermittedForRole(p)) || 'featured';
       setActiveTab(firstAllowed);
@@ -620,11 +716,18 @@ export default function App() {
           !isViewer &&
           canAccessTeamFollowUp(effectiveUser) &&
           (pages.includes('team_follow_up') || isExec || effectiveUser.org_role === 'SALES_MANAGER');
+        const canSalesReports =
+          !isViewer &&
+          (pages.includes('sales_reports') ||
+            isExec ||
+            effectiveUser.org_role === 'SALES_MANAGER' ||
+            effectiveUser.org_role === 'TEAM_LEADER');
         const canLeads =
           !isViewer &&
           (canAdminTools ||
             pages.includes('leads') ||
             canTeamFollowUp ||
+            canSalesReports ||
             pages.includes('dashboard'));
         const canPhone =
           !isViewer && (pages.includes('phone_requests') || pages.includes('dashboard'));
@@ -643,7 +746,7 @@ export default function App() {
           realUser.org_role === 'TEAM_LEADER';
         const canUsers =
           !isViewer &&
-          (canLeaderRoster || pages.includes('permissions'));
+          (canLeaderRoster || pages.includes('permissions') || canSalesReports);
 
         const canBookings = !isViewer && pages.includes('presentation_booking');
 
@@ -658,6 +761,8 @@ export default function App() {
           tasksRes,
           evalsRes,
           bookingsRes,
+          salesInspectionsRes,
+          salesReportConfigsRes,
         ] = await Promise.all([
           getAppMeta().catch(
             (): AppMetaState => ({
@@ -685,6 +790,14 @@ export default function App() {
           canBookings
             ? fetchPresentationBookingsFromFirestore().catch(() => createSeedPresentationBookings())
             : Promise.resolve([]),
+          canSalesReports || canTeamFollowUp
+            ? fetchSalesInspectionsFromFirestore(effectiveUser, realUser).catch(() =>
+                createSeedSalesInspections()
+              )
+            : Promise.resolve([]),
+          canSalesReports
+            ? fetchSalesReportConfigsFromFirestore().catch(() => [...SALES_REPORT_FIXED_CONFIGS])
+            : Promise.resolve([...SALES_REPORT_FIXED_CONFIGS]),
         ]);
 
         setAppMeta(metaRes);
@@ -693,6 +806,9 @@ export default function App() {
         setSalesTasks(tasksRes);
         setSalesEvaluations(evalsRes);
         setPresentationBookings(bookingsRes);
+        setSalesInspections(salesInspectionsRes);
+        setSalesReportConfigs(salesReportConfigsRes);
+        setReportsLastSyncedAt(new Date().toISOString());
         setPhoneRequests(phoneRes.results);
         setPendingCount(phoneRes.pending_count);
         setMasterDb(masterRes);
@@ -735,6 +851,44 @@ export default function App() {
       fetchWorkspaceData();
     }
   }, [firebaseUser, realUser?.id, effectiveUser?.id, previewUserId, fetchWorkspaceData]);
+
+  // Real-time Firestore listeners so every change made by any user syncs across all sales reports
+  useEffect(() => {
+    if (!firebaseUser || !realUser || !effectiveUser || effectiveUser.role === 'VIEWER') {
+      return;
+    }
+    const unsubLeads = subscribeLeadsForUser(effectiveUser, realUser, (liveLeads) => {
+      setLeads((prev) => {
+        const sheetOnly = prev.filter((l) => l.doc_id.startsWith('sheet_'));
+        const existingPhones = new Set(
+          liveLeads.map((l) => (l.client_phone || '').replace(/\D/g, '')).filter(Boolean)
+        );
+        const retainedSheet = sheetOnly.filter((s) => {
+          const pk = (s.client_phone || '').replace(/\D/g, '');
+          return !pk || !existingPhones.has(pk);
+        });
+        return [...liveLeads, ...retainedSheet];
+      });
+      setReportsLastSyncedAt(new Date().toISOString());
+    });
+    const unsubInspections = subscribeSalesInspectionsFromFirestore(
+      effectiveUser,
+      realUser,
+      (liveInspections) => {
+        setSalesInspections(liveInspections);
+        setReportsLastSyncedAt(new Date().toISOString());
+      }
+    );
+    const unsubConfigs = subscribeSalesReportConfigsFromFirestore((liveConfigs) => {
+      setSalesReportConfigs(liveConfigs);
+      setReportsLastSyncedAt(new Date().toISOString());
+    });
+    return () => {
+      unsubLeads();
+      unsubInspections();
+      unsubConfigs();
+    };
+  }, [firebaseUser, realUser, effectiveUser]);
 
   // Auth handlers
   const handleResolvedUser = async (user: User) => {
@@ -905,6 +1059,13 @@ export default function App() {
         icon: ClipboardCheck,
         badge: salesTasks.filter((t) => t.status !== 'DONE').length || undefined,
       },
+      {
+        id: 'sales_reports',
+        label: 'تقارير السيلز والمعاينات',
+        group: 'overview',
+        icon: ClipboardList,
+        badge: salesInspections.length || undefined,
+      },
       ...(isExec
         ? [
             {
@@ -934,6 +1095,7 @@ export default function App() {
       { id: 'finished', label: 'وحدات متشطبة', group: 'properties', icon: Home, badge: finishedUnits.length },
       { id: 'half_finished', label: 'نصف تشطيب', group: 'properties', icon: Hammer, badge: halfFinishedUnits.length },
       { id: 'leads', label: 'الليدز والعملاء', group: 'properties', icon: Users, badge: leads.length },
+      { id: 'ai_matcher', label: 'بوت مطابقة الطلبات', group: 'properties', icon: Bot },
       {
         id: 'presentation_booking',
         label: 'حجز البرزنتيشن',
@@ -967,8 +1129,9 @@ export default function App() {
     const isViewer = effectiveUser.role === 'VIEWER';
     const allowTeamFollowUp = canAccessTeamFollowUp(effectiveUser);
     return all.filter((item) => {
-      if (!allowed.has(item.id)) return false;
       if (isViewer) return VIEWER_ALLOWED_PAGES.includes(item.id);
+      if (item.id === 'ai_matcher') return true;
+      if (!allowed.has(item.id)) return false;
       if (item.id === 'team_follow_up' && !allowTeamFollowUp) return false;
       if (
         (item.id === 'admin_sheet' ||
@@ -983,6 +1146,7 @@ export default function App() {
   }, [
     effectiveUser,
     salesTasks,
+    salesInspections.length,
     driveSyncedUnits?.length,
     units.length,
     adminAuditIssueCount,
@@ -1279,11 +1443,13 @@ export default function App() {
     if (!lead) return;
     if (!firebaseUser) {
       setLeads((prev) => prev.map((l) => (l.id === leadId ? { ...l, status } : l)));
+      setReportsLastSyncedAt(new Date().toISOString());
       pushToast(`تم تحديث حالة العميل إلى "${status}" (وضع المعاينة)`, 'success');
       return;
     }
     try {
       await updateLeadStatusInFirestore(lead.doc_id, status);
+      setReportsLastSyncedAt(new Date().toISOString());
       pushToast(`تم تحديث حالة العميل إلى "${status}"`, 'success');
       await fetchWorkspaceData(true);
     } catch (err) {
@@ -1345,6 +1511,7 @@ export default function App() {
         )
       );
       maybeAddInspection();
+      setReportsLastSyncedAt(new Date().toISOString());
       pushToast(`تم حفظ الفيدباك للعميل ${lead.client_name}`, 'success');
       return;
     }
@@ -1359,6 +1526,7 @@ export default function App() {
         feedback_history: nextHistory,
       });
       maybeAddInspection();
+      setReportsLastSyncedAt(new Date().toISOString());
       pushToast(`تم حفظ الفيدباك وموعد المتابعة للعميل ${lead.client_name}`, 'success');
       await fetchWorkspaceData(true);
     } catch (err) {
@@ -1366,11 +1534,15 @@ export default function App() {
     }
   };
 
-  const handleReassignLead = async (leadId: number, targetUser: DemoUserProfile) => {
+  const handleReassignLead = async (
+    leadId: number,
+    targetUser: { id?: string; email: string; display_name: string; team_id?: TeamId }
+  ) => {
     if (!effectiveUser) return;
     const lead = leads.find((l) => l.id === leadId);
     if (!lead) return;
     const nextTeam: TeamId = targetUser.team_id || 'independent';
+    const nextId = targetUser.id || targetUser.email.toLowerCase().replace(/[^a-z0-9]/g, '_');
 
     if (!firebaseUser || lead.doc_id.startsWith('sheet_')) {
       setLeads((prev) =>
@@ -1378,7 +1550,7 @@ export default function App() {
           l.id === leadId
             ? {
                 ...l,
-                assigned_sales_id: targetUser.id,
+                assigned_sales_id: nextId,
                 assigned_sales_email: targetUser.email,
                 assigned_sales_name: targetUser.display_name,
                 team_id: nextTeam,
@@ -1387,6 +1559,7 @@ export default function App() {
             : l
         )
       );
+      setReportsLastSyncedAt(new Date().toISOString());
       pushToast(
         `تم إسناد العميل ${lead.client_name} إلى ${targetUser.display_name}`,
         'success'
@@ -1401,6 +1574,7 @@ export default function App() {
         team_id: nextTeam,
         assigned_by_name: effectiveUser.display_name,
       });
+      setReportsLastSyncedAt(new Date().toISOString());
       pushToast(
         `تم إسناد العميل ${lead.client_name} إلى ${targetUser.display_name}`,
         'success'
@@ -1409,6 +1583,101 @@ export default function App() {
     } catch (err) {
       pushToast(err instanceof Error ? err.message : 'تعذر إسناد العميل', 'error');
     }
+  };
+
+  const handleCreateSalesInspection = async (payload: CreateSalesInspectionPayload) => {
+    if (!effectiveUser) return;
+    if (!firebaseUser) {
+      const nowIso = new Date().toISOString();
+      const created: SalesInspectionEntry = {
+        id: `sinsp_preview_${Date.now()}`,
+        sales_email: payload.sales_email.trim().toLowerCase(),
+        sales_name: payload.sales_name,
+        team_id: payload.team_id,
+        client_phone: payload.client_phone.trim(),
+        unit_code_or_details: payload.unit_code_or_details.trim(),
+        transport_mode: payload.transport_mode,
+        paid_amount_egp: payload.paid_amount_egp,
+        date_key: payload.date_key,
+        notes: payload.notes.trim(),
+        status: 'CONFIRMED',
+        created_by_email: effectiveUser.email.trim().toLowerCase(),
+        created_by_name: effectiveUser.display_name,
+        created_at: nowIso,
+        updated_at: nowIso,
+      };
+      setSalesInspections((prev) => [created, ...prev]);
+      setReportsLastSyncedAt(nowIso);
+      pushToast(`تم تسجيل المعاينة في تقرير ${created.sales_name} (وضع المعاينة)`, 'success');
+      return;
+    }
+    try {
+      const created = await createSalesInspectionInFirestore(payload, effectiveUser);
+      setSalesInspections((prev) => [created, ...prev.filter((i) => i.id !== created.id)]);
+      setReportsLastSyncedAt(new Date().toISOString());
+      pushToast(`تم حفظ المعاينة ومزامنتها في تقرير ${created.sales_name} والمتابعة`, 'success');
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'تعذر تسجيل المعاينة', 'error');
+      throw err;
+    }
+  };
+
+  const handleUpdateSalesInspectionStatus = async (
+    inspectionId: string,
+    status: SalesInspectionStatus
+  ) => {
+    const prevSnapshot = salesInspections;
+    setSalesInspections((prev) =>
+      prev.map((item) =>
+        item.id === inspectionId
+          ? { ...item, status, updated_at: new Date().toISOString() }
+          : item
+      )
+    );
+    setReportsLastSyncedAt(new Date().toISOString());
+    if (!firebaseUser || inspectionId.startsWith('seed_') || inspectionId.startsWith('sinsp_preview_')) {
+      pushToast('تم تحديث حالة المعاينة', 'success');
+      return;
+    }
+    try {
+      await updateSalesInspectionStatusInFirestore(inspectionId, status);
+      pushToast('تم تحديث حالة المعاينة ومزامنتها لحظياً', 'success');
+    } catch (err) {
+      setSalesInspections(prevSnapshot);
+      pushToast(err instanceof Error ? err.message : 'تعذر تحديث حالة المعاينة', 'error');
+    }
+  };
+
+  const handleSaveFixedReportConfig = async (config: SalesReportFixedConfig) => {
+    const normalized: SalesReportFixedConfig = {
+      ...config,
+      is_fixed: true,
+      updated_at: new Date().toISOString(),
+    };
+    setSalesReportConfigs((prev) =>
+      prev.map((c) => (c.rep_key === normalized.rep_key ? normalized : c))
+    );
+    setReportsLastSyncedAt(normalized.updated_at);
+    if (firebaseUser) {
+      try {
+        await saveSalesReportConfigInFirestore(normalized);
+      } catch (err) {
+        pushToast(err instanceof Error ? err.message : 'تعذر حفظ روابط التقرير الثابت', 'error');
+        throw err;
+      }
+    }
+    if (normalized.sales_email.toLowerCase() === 'farah@topdeal.investments' && normalized.report_sheet_url) {
+      await handleSaveTeamSheetUrls({
+        farahSheetUrl: normalized.report_sheet_url,
+        abdoSheetUrl: appMeta.abdo_sheet_url || localTeamSheetUrls.abdo,
+      });
+    } else if (normalized.sales_email.toLowerCase() === 'abdo@topdeal.investments' && normalized.report_sheet_url) {
+      await handleSaveTeamSheetUrls({
+        farahSheetUrl: appMeta.farah_sheet_url || localTeamSheetUrls.farah,
+        abdoSheetUrl: normalized.report_sheet_url,
+      });
+    }
+    pushToast(`تم تثبيت وحفظ روابط تقرير ${normalized.sales_name} للجميع`, 'success');
   };
 
   const handleSaveTeamSheetUrls = async (urls: {
@@ -1473,42 +1742,196 @@ export default function App() {
     }
   };
 
-  const handleSyncDualTeamSheets = async (urls: {
-    farahSheetUrl: string;
-    abdoSheetUrl: string;
-  }) => {
-    setSyncingTeamSheets(true);
+  const handleToggleAutoSync = useCallback((enabled: boolean) => {
+    setAutoSyncEnabled(enabled);
     try {
-      let token = getCachedGoogleAccessToken();
-      if (!token) {
-        const authRes = await signInWithGoogleSheets();
-        token = authRes.accessToken;
+      window.localStorage.setItem('topdeal_auto_sync_v1', enabled ? 'true' : 'false');
+    } catch {
+      // Ignore storage error
+    }
+    pushToast(
+      enabled
+        ? 'تم تفعيل المزامنة الدائمة التلقائية للشيتات وصور Drive'
+        : 'تم إيقاف المزامنة التلقائية مؤقتاً',
+      'info'
+    );
+  }, [pushToast]);
+
+  const handleSyncDualTeamSheets = async (
+    urls: {
+      farahSheetUrl: string;
+      abdoSheetUrl: string;
+    },
+    silent = false
+  ) => {
+    if (!silent) setSyncingTeamSheets(true);
+    try {
+      const token = getCachedGoogleAccessToken();
+
+      const [dualRes, salesRes, webhookRes] = await Promise.all([
+        syncDualTeamSheets({
+          farahSheetUrl: urls.farahSheetUrl,
+          abdoSheetUrl: urls.abdoSheetUrl,
+          accessToken: token,
+          teamUsers,
+        }),
+        syncAllSalesReportSheets({
+          reportConfigs: salesReportConfigs,
+          accessToken: token,
+          teamUsers,
+        }),
+        fetchSheetsWebhookUpdates(0).catch(() => null),
+      ]);
+
+      let combinedLeads = [...dualRes.leads, ...salesRes.leads];
+      let combinedInspections = [...dualRes.inspections, ...salesRes.inspections];
+      let combinedRepRows = [...dualRes.sheetRepRows, ...salesRes.sheetRepRows];
+
+      if (webhookRes) {
+        appWebhookSeqRef.current = Math.max(appWebhookSeqRef.current, webhookRes.seq);
+        const whWorkbooks = extractTeamContentFromWebhookWorkbooks({
+          farah: webhookRes.workbooks.farah,
+          abdo: webhookRes.workbooks.abdo,
+          salesReps: webhookRes.workbooks.salesReps,
+          teamUsers,
+        });
+        const whEvents = parseWebhookEventsToLeadsAndInspections(webhookRes.events, teamUsers);
+        combinedLeads = [...combinedLeads, ...whWorkbooks.leads, ...whEvents.leads];
+        combinedInspections = [
+          ...combinedInspections,
+          ...whWorkbooks.inspections,
+          ...whEvents.inspections,
+        ];
+        combinedRepRows = [...combinedRepRows, ...whWorkbooks.sheetRepRows];
       }
-      const res = await syncDualTeamSheets({
-        farahSheetUrl: urls.farahSheetUrl,
-        abdoSheetUrl: urls.abdoSheetUrl,
-        accessToken: token,
-        teamUsers,
-      });
-      mergeSyncedTeamLeadsAndInspections(res.leads, res.inspections);
-      if (res.sheetRepRows.length > 0) {
-        setSheetRepRows(res.sheetRepRows);
+
+      if (combinedLeads.length > 0 || combinedInspections.length > 0) {
+        mergeSyncedTeamLeadsAndInspections(combinedLeads, combinedInspections);
       }
-      setTeamSheetsLastSyncedAt(res.syncedAt);
-      setTeamSheetsWarnings(res.warnings);
-      pushToast(
-        `تمت مزامنة ${res.leads.length} عميل و ${res.inspections.length} معاينة من شيتات الفريق`,
-        'success'
-      );
+      if (combinedRepRows.length > 0) {
+        setSheetRepRows(combinedRepRows);
+      }
+      const nowIso = new Date().toISOString();
+      if (
+        combinedLeads.length > 0 ||
+        combinedInspections.length > 0 ||
+        combinedRepRows.length > 0
+      ) {
+        setTeamSheetsLastSyncedAt(nowIso);
+        setReportsLastSyncedAt(nowIso);
+      }
+      setTeamSheetsWarnings([...dualRes.warnings, ...salesRes.warnings]);
+      if (!silent) {
+        const sheetsLoaded =
+          (dualRes.farahTitle ? 1 : 0) +
+          (dualRes.abdoTitle ? 1 : 0) +
+          salesRes.syncedSheetCount;
+        if (sheetsLoaded > 0 || combinedLeads.length > 0) {
+          pushToast(
+            `تمت مزامنة ${sheetsLoaded} شيت (${combinedLeads.length} عميل و ${combinedInspections.length} معاينة) تلقائياً`,
+            'success'
+          );
+        } else {
+          pushToast(
+            'لم تُفتح الشيتات بعد للمزامنة التلقائية — اجعل المشاركة "Anyone with the link" أو أضف كود Apps Script في الشيت.',
+            'info'
+          );
+        }
+      }
     } catch (err) {
-      pushToast(
-        err instanceof Error ? err.message : 'تعذر مزامنة شيت فرح وعبده من Google Sheets',
-        'error'
-      );
+      if (!silent) {
+        pushToast(
+          err instanceof Error ? err.message : 'تعذر مزامنة شيتات الفريق والسيلز من Google Sheets',
+          'error'
+        );
+      }
     } finally {
-      setSyncingTeamSheets(false);
+      if (!silent) setSyncingTeamSheets(false);
     }
   };
+
+  // Always-On Background Multi-Sheet & Webhook Auto-Sync (Team Sheets + 13 Sales Sheets + Apps Script Webhook)
+  useEffect(() => {
+    if (!autoSyncEnabled || !effectiveUser || effectiveUser.role === 'VIEWER') return;
+    let active = true;
+
+    const runTeamAutoSync = async () => {
+      if (!active) return;
+      const now = Date.now();
+      if (now - lastTeamAutoSyncTsRef.current < 25_000) return;
+      lastTeamAutoSyncTsRef.current = now;
+      await handleSyncDualTeamSheets(
+        {
+          farahSheetUrl: appMeta.farah_sheet_url || localTeamSheetUrls.farah,
+          abdoSheetUrl: appMeta.abdo_sheet_url || localTeamSheetUrls.abdo,
+        },
+        true
+      );
+    };
+
+    const runWebhookPoll = async () => {
+      if (!active) return;
+      try {
+        const wh = await fetchSheetsWebhookUpdates(appWebhookSeqRef.current);
+        if (!active || wh.seq <= appWebhookSeqRef.current) return;
+        appWebhookSeqRef.current = wh.seq;
+
+        const wbData = extractTeamContentFromWebhookWorkbooks({
+          farah: wh.workbooks.farah,
+          abdo: wh.workbooks.abdo,
+          salesReps: wh.workbooks.salesReps,
+          teamUsers,
+        });
+        const evData = parseWebhookEventsToLeadsAndInspections(wh.events, teamUsers);
+        const mergedLeads = [...wbData.leads, ...evData.leads];
+        const mergedInsps = [...wbData.inspections, ...evData.inspections];
+
+        if (mergedLeads.length > 0 || mergedInsps.length > 0) {
+          mergeSyncedTeamLeadsAndInspections(mergedLeads, mergedInsps);
+        }
+        if (wbData.sheetRepRows.length > 0) {
+          setSheetRepRows(wbData.sheetRepRows);
+        }
+        const nowIso = new Date().toISOString();
+        setTeamSheetsLastSyncedAt(nowIso);
+        setReportsLastSyncedAt(nowIso);
+      } catch {
+        // Ignore silent polling error
+      }
+    };
+
+    void runTeamAutoSync();
+    const teamTimer = setInterval(() => {
+      void runTeamAutoSync();
+    }, 60_000);
+    const whTimer = setInterval(() => {
+      void runWebhookPoll();
+    }, 20_000);
+
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void runTeamAutoSync();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+
+    return () => {
+      active = false;
+      clearInterval(teamTimer);
+      clearInterval(whTimer);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    autoSyncEnabled,
+    effectiveUser?.id,
+    effectiveUser?.role,
+    appMeta.farah_sheet_url,
+    appMeta.abdo_sheet_url,
+    localTeamSheetUrls.farah,
+    localTeamSheetUrls.abdo,
+    salesReportConfigs.length,
+  ]);
 
   const handleImportTeamSheetCsvFallback = (params: {
     team: 'farah' | 'abdo';
@@ -1912,7 +2335,9 @@ export default function App() {
         interest_district: payload.interest_district,
         budget_egp: payload.budget_egp,
         status: 'جديد',
-        assigned_sales_id: effectiveUser.id,
+        assigned_sales_id: (payload.assigned_sales_email || effectiveUser.email)
+          .toLowerCase()
+          .replace(/[^a-z0-9]/g, '_'),
         assigned_sales_email: payload.assigned_sales_email || effectiveUser.email,
         assigned_sales_name: payload.assigned_sales_name || effectiveUser.display_name,
         team_id: payload.team_id || effectiveUser.team_id || 'independent',
@@ -1927,14 +2352,18 @@ export default function App() {
         created_at: new Date().toISOString(),
       };
       setLeads((prev) => [created, ...prev]);
+      setReportsLastSyncedAt(new Date().toISOString());
       pushToast(`تم تسجيل وإسناد العميل ${created.client_name} (وضع المعاينة)`, 'success');
       return;
     }
     try {
       const created = await createLeadInFirestore(payload, effectiveUser);
+      setReportsLastSyncedAt(new Date().toISOString());
       pushToast(`تم تسجيل طلب العميل ${created.client_name} (${created.ref_code})`, 'success');
       await fetchWorkspaceData(true);
-      if (effectiveUser.allowed_pages.includes('leads')) setActiveTab('leads');
+      if (activeTab !== 'sales_reports' && effectiveUser.allowed_pages.includes('leads')) {
+        setActiveTab('leads');
+      }
     } catch (err) {
       pushToast(err instanceof Error ? err.message : 'تعذر حفظ الطلب', 'error');
       throw err;
@@ -2070,6 +2499,8 @@ export default function App() {
       is_active?: boolean;
       team_id?: TeamId;
       org_role?: OrgRole;
+      can_add_sales_leads?: boolean;
+      allowed_report_emails?: string[];
     }
   ) => {
     const target = teamUsers.find((u) => u.id === userId);
@@ -2077,11 +2508,16 @@ export default function App() {
       setTeamUsers((prev) =>
         prev.map((u) => (u.id === userId ? { ...u, ...payload } : u))
       );
+      if (realUser?.id === userId) {
+        setRealUser((prev) => (prev ? { ...prev, ...payload } : prev));
+      }
+      setReportsLastSyncedAt(new Date().toISOString());
       pushToast(`تم تحديث صلاحيات ${target?.display_name || userId} (وضع المعاينة)`, 'success');
       return;
     }
     try {
       await updateTeamMemberInFirestore(userId, payload);
+      setReportsLastSyncedAt(new Date().toISOString());
       pushToast(`تم تحديث صلاحيات ${target?.display_name || userId} بنجاح`, 'success');
       await fetchWorkspaceData(true);
     } catch (err) {
@@ -2308,14 +2744,80 @@ export default function App() {
   const showMobileRegisterSlot = effectiveUser.role !== 'VIEWER';
   const mobileSlotLimit = showMobileRegisterSlot ? 3 : 3;
 
+  // Combine teamInspections + in-app salesInspections so TeamFollowUpTab and SalesReportsTab stay synced
+  const syncedTeamInspections: TeamInspectionRecord[] = [
+    ...salesInspections.map((s) => ({
+      id: s.id,
+      date_key: s.date_key,
+      sales_name: s.sales_name,
+      team_id: s.team_id,
+      client_name: s.unit_code_or_details,
+      client_phone: s.client_phone,
+      district: `${s.transport_mode}${s.paid_amount_egp > 0 ? ` (${s.paid_amount_egp} ج)` : ''}`,
+      notes: s.notes,
+      status:
+        s.status === 'CONFIRMED'
+          ? 'معاينة مؤكدة'
+          : s.status === 'PENDING_REVIEW'
+            ? 'قيد المراجعة'
+            : 'مكتملة',
+      source: 'crm' as const,
+    })),
+    ...teamInspections.filter((ti) => !salesInspections.some((si) => si.id === ti.id)),
+  ];
+
+  // Live merged rep performance baseline for Main Report & Analysis in SalesReportsTab
+  const syncedRepPerformanceRows: TeamPerformanceRepRow[] = createSeedTeamRepPerformance().map(
+    (row) => {
+      const rowEmail = (row.email || '').toLowerCase();
+      const rowNameLower = row.sales_name.trim().toLowerCase();
+      const matchCfg = salesReportConfigs.find(
+        (c) =>
+          c.sales_name.toLowerCase() === rowNameLower ||
+          (rowEmail !== '' && c.sales_email.toLowerCase() === rowEmail)
+      );
+      const emailKey = (matchCfg?.sales_email || rowEmail).toLowerCase();
+      const sheetAgg = sheetRepRows.find((sr) => {
+        const sLower = sr.sales_name.trim().toLowerCase();
+        return sLower === rowNameLower || sLower.includes(rowNameLower) || rowNameLower.includes(sLower);
+      });
+      const extraInsp = salesInspections.filter(
+        (i) =>
+          emailKey !== '' &&
+          i.sales_email.toLowerCase() === emailKey &&
+          (i.status === 'CONFIRMED' || i.status === 'COMPLETED')
+      ).length;
+      const sheetTeamInsps = teamInspections.filter((i) => {
+        const iName = i.sales_name.trim().toLowerCase();
+        return i.source !== 'crm' && (iName === rowNameLower || iName.includes(rowNameLower));
+      }).length;
+      const repLeads = leads.filter(
+        (l) => emailKey !== '' && (l.assigned_sales_email || '').toLowerCase() === emailKey
+      );
+      const hotLeads = repLeads.filter((l) => l.is_hot).length;
+      return {
+        ...row,
+        email: emailKey || row.email,
+        ads: sheetAgg ? sheetAgg.ads : row.ads,
+        data: sheetAgg ? sheetAgg.data : row.data,
+        clients: sheetAgg ? Math.max(sheetAgg.clients, repLeads.length) : Math.max(row.clients, repLeads.length),
+        open_leads_count: sheetAgg ? Math.max(sheetAgg.clients, repLeads.length) : Math.max(row.open_leads_count, repLeads.length),
+        hot_count: sheetAgg ? hotLeads : Math.max(row.hot_count, hotLeads),
+        visits: sheetAgg
+          ? Math.max(sheetAgg.visits, extraInsp + sheetTeamInsps)
+          : Math.max(row.visits, extraInsp + sheetTeamInsps),
+      };
+    }
+  );
+
   // Pick up to 3 priority tabs (leaving room for center + Register and More) for the mobile bottom bar
   const mobileBottomNavItems = (() => {
     const preferredOrder: PageKey[] =
       effectiveUser.role === 'VIEWER'
         ? ['featured', 'finished', 'half_finished']
         : effectiveUser.role === 'SALES' && effectiveUser.org_role !== 'SALES_MANAGER'
-          ? ['leads', 'presentation_booking', 'featured']
-          : ['dashboard', 'team_follow_up', 'presentation_booking'];
+          ? ['sales_reports', 'leads', 'presentation_booking']
+          : ['dashboard', 'team_follow_up', 'sales_reports'];
     const selected: typeof navItems = [];
     for (const key of preferredOrder) {
       const found = navItems.find((i) => i.id === key);
@@ -2447,6 +2949,8 @@ export default function App() {
           </div>
         </header>
 
+        <MobileInstallBanner />
+
         {/* Preview Banner when CEO is testing another user's permissions */}
         {isPreviewing && (
           <div className="border-b border-[#D4AF37]/30 bg-[#D4AF37]/10">
@@ -2519,10 +3023,17 @@ export default function App() {
               onUpdateSqcRow={handleUpdateDashboardSqc}
               onNavigateTab={(tab) => {
                 const key = tab as PageKey;
-                if (effectiveUser.allowed_pages.includes(key)) setActiveTab(key);
+                if (
+                  (key === 'ai_matcher' && effectiveUser.role !== 'VIEWER') ||
+                  effectiveUser.allowed_pages.includes(key)
+                ) {
+                  setActiveTab(key);
+                }
               }}
               onToast={pushToast}
               savedSheetUrl={appMeta.master_dashboard_sheet_url}
+              autoSyncEnabled={autoSyncEnabled}
+              onToggleAutoSync={handleToggleAutoSync}
               onSaveSheetUrl={
                 isRealAdminOrCeo
                   ? async (url) => {
@@ -2544,12 +3055,12 @@ export default function App() {
                 tasks={salesTasks}
                 evaluations={salesEvaluations}
                 repBaseline={createSeedTeamRepPerformance()}
-                inspections={teamInspections}
+                inspections={syncedTeamInspections}
                 sheetRepRows={sheetRepRows}
                 farahSheetUrl={appMeta.farah_sheet_url || localTeamSheetUrls.farah}
                 abdoSheetUrl={appMeta.abdo_sheet_url || localTeamSheetUrls.abdo}
                 syncingSheets={syncingTeamSheets}
-                lastSyncedAt={teamSheetsLastSyncedAt}
+                lastSyncedAt={teamSheetsLastSyncedAt || reportsLastSyncedAt}
                 syncWarnings={teamSheetsWarnings}
                 loading={loading}
                 onSaveSheetUrls={handleSaveTeamSheetUrls}
@@ -2564,6 +3075,30 @@ export default function App() {
                   effectiveUser.allowed_pages.includes('leads')
                     ? () => setActiveTab('leads')
                     : undefined
+                }
+                onToast={pushToast}
+              />
+            )}
+
+          {activeTab === 'sales_reports' &&
+            effectiveUser.role !== 'VIEWER' &&
+            effectiveUser.allowed_pages.includes('sales_reports') && (
+              <SalesReportsTab
+                currentUser={effectiveUser}
+                teamUsers={teamUsers}
+                reportConfigs={salesReportConfigs}
+                inspections={salesInspections}
+                leads={leads}
+                units={catalogUnits}
+                repPerformanceRows={syncedRepPerformanceRows}
+                lastSyncedAt={reportsLastSyncedAt}
+                onCreateInspection={handleCreateSalesInspection}
+                onUpdateInspectionStatus={handleUpdateSalesInspectionStatus}
+                onAddLeadForSales={handleCreateBuyerRequest}
+                onUpdateLeadStatus={handleUpdateLeadStatus}
+                onReassignLead={handleReassignLead}
+                onSaveFixedReportConfig={
+                  isRealAdminOrCeo ? handleSaveFixedReportConfig : undefined
                 }
                 onToast={pushToast}
               />
@@ -2661,6 +3196,7 @@ export default function App() {
               onSyncGoogleDrive={handleSyncGoogleDriveCatalog}
               onSelectUnit={(u) => setSelectedUnitId(u.id)}
               onOpenSellerModal={() => setSellerModalOpen(true)}
+              onOpenAiMatch={() => setActiveTab('ai_matcher')}
               onToast={pushToast}
             />
           )}
@@ -2683,6 +3219,7 @@ export default function App() {
               onSyncGoogleDrive={handleSyncGoogleDriveCatalog}
               onSelectUnit={(u) => setSelectedUnitId(u.id)}
               onOpenSellerModal={() => setSellerModalOpen(true)}
+              onOpenAiMatch={() => setActiveTab('ai_matcher')}
               onToast={pushToast}
             />
           )}
@@ -2706,6 +3243,7 @@ export default function App() {
                 onSyncGoogleDrive={handleSyncGoogleDriveCatalog}
                 onSelectUnit={(u) => setSelectedUnitId(u.id)}
                 onOpenSellerModal={() => setSellerModalOpen(true)}
+                onOpenAiMatch={() => setActiveTab('ai_matcher')}
                 onToast={pushToast}
               />
             )}
@@ -2721,6 +3259,14 @@ export default function App() {
               onReassignLead={handleReassignLead}
               onRequestLeadPhone={handleRequestLeadPhone}
               onOpenBuyerModal={() => setBuyerModalOpen(true)}
+              onToast={pushToast}
+            />
+          )}
+
+          {activeTab === 'ai_matcher' && effectiveUser.role !== 'VIEWER' && (
+            <WhatsAppMatchingBotTab
+              units={catalogUnits}
+              onSelectUnit={(u) => setSelectedUnitId(u.id)}
               onToast={pushToast}
             />
           )}
@@ -2902,7 +3448,8 @@ export default function App() {
           effectiveUser.role === 'CEO' ||
           effectiveUser.role === 'ADMIN' ||
           effectiveUser.org_role === 'SALES_MANAGER' ||
-          effectiveUser.org_role === 'TEAM_LEADER'
+          effectiveUser.org_role === 'TEAM_LEADER' ||
+          Boolean(effectiveUser.can_add_sales_leads)
         }
         currentUser={effectiveUser}
       />
@@ -2929,6 +3476,10 @@ export default function App() {
         defaultResponderFormUrl={masterDb?.default_responder_form_url}
         onOpenInternalUnit={() => setSellerModalOpen(true)}
         onOpenInternalLead={() => setBuyerModalOpen(true)}
+        onOpenAiMatch={() => {
+          setActiveTab('ai_matcher');
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+        }}
         onOpenAddForm={
           effectiveUser.role === 'CEO' || effectiveUser.role === 'ADMIN'
             ? () => setAddFormModalOpen(true)

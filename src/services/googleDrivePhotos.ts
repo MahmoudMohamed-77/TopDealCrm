@@ -120,7 +120,12 @@ function hydrateFolderMediaCacheFromSession() {
     }
     if (parsed.entries && typeof parsed.entries === 'object') {
       for (const [fid, payload] of Object.entries(parsed.entries)) {
-        if (fid && payload && Array.isArray(payload.photos)) {
+        if (
+          fid &&
+          payload &&
+          Array.isArray(payload.photos) &&
+          (payload.photos.length > 0 || (Array.isArray(payload.videos) && payload.videos.length > 0))
+        ) {
           folderMediaCache.set(fid, payload);
         }
       }
@@ -163,6 +168,9 @@ export function getCachedFolderMedia(folderId: string): FolderMediaPayload | und
 
 function setCachedFolderMedia(folderId: string, payload: FolderMediaPayload) {
   hydrateFolderMediaCacheFromSession();
+  if (payload.photos.length === 0 && payload.videos.length === 0) {
+    return;
+  }
   folderMediaCache.set(folderId, payload);
   schedulePersistFolderMediaCache();
 }

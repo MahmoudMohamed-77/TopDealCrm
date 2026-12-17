@@ -4,11 +4,15 @@ import {
   BarChart3,
   Calendar,
   Check,
+  Code2,
+  Copy,
+  ExternalLink,
   FileSpreadsheet,
   Filter,
   KeyRound,
   LogOut,
   Pencil,
+  Radio,
   RefreshCw,
   Search,
   SlidersHorizontal,
@@ -28,6 +32,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
+import firebaseConfig from '../../firebase-applet-config.json';
 import { auth } from '../services/firebaseClient';
 import {
   signInWithGoogleSheets,
@@ -35,10 +40,13 @@ import {
 } from '../services/googleAuth';
 import {
   autoDetectSheetTabs,
+  buildGoogleAppsScriptAutoSyncCode,
   computeMasterDashboardFromWorkbook,
   DEFAULT_MASTER_DASHBOARD_SHEET_URL,
   extractSpreadsheetId,
   fetchMasterWorkbookFromGoogleSheets,
+  fetchPublicGoogleWorkbookFromServer,
+  fetchSheetsWebhookUpdates,
   type LoadedMasterWorkbook,
   type SheetTabMapping,
 } from '../services/googleSheetsMaster';
@@ -84,6 +92,8 @@ interface DashboardTabProps {
   onToast?: (message: string, tone?: 'success' | 'info' | 'error') => void;
   savedSheetUrl?: string;
   onSaveSheetUrl?: (url: string) => Promise<void>;
+  autoSyncEnabled?: boolean;
+  onToggleAutoSync?: (enabled: boolean) => void;
 }
 
 type LeadsChartMetric = 'distributor_holding_now' | 'mother_base_clients' | 'previews_visits';
@@ -163,6 +173,8 @@ export function DashboardTab({
   onToast,
   savedSheetUrl = '',
   onSaveSheetUrl,
+  autoSyncEnabled = true,
+  onToggleAutoSync,
 }: DashboardTabProps) {
   const [leadsChartMetric, setLeadsChartMetric] =
     useState<LeadsChartMetric>('distributor_holding_now');
@@ -185,6 +197,7 @@ export function DashboardTab({
   );
   const [syncingSheet, setSyncingSheet] = useState(false);
   const [sheetError, setSheetError] = useState<string | null>(null);
+  const [copiedDomain, setCopiedDomain] = useState(false);
   const [workbook, setWorkbook] = useState<LoadedMasterWorkbook | null>(null);
   const [tabMapping, setTabMapping] = useState<SheetTabMapping>({
     dashboardTab: '',
@@ -196,6 +209,12 @@ export function DashboardTab({
   });
   const [showTabMapper, setShowTabMapper] = useState(false);
   const [showDataSources, setShowDataSources] = useState(false);
+  const [showAppsScriptPanel, setShowAppsScriptPanel] = useState(false);
+  const [scriptSourceType, setScriptSourceType] = useState<'master' | 'farah' | 'abdo' | 'sales_rep'>('master');
+  const [copiedAppsScript, setCopiedAppsScript] = useState(false);
+  const [lastAutoSyncTime, setLastAutoSyncTime] = useState<string | null>(null);
+  const lastWebhookSeqRef = useRef<number>(0);
+  const lastAutoPollTsRef = useRef<number>(0);
 
   // Toggleable series visibility on the SQC grouped bar chart
   const [visibleSeries, setVisibleSeries] = useState({
@@ -219,6 +238,72 @@ export function DashboardTab({
     return () => unsub();
   }, []);
 
+  const applyLoadedWorkbook = (
+    loaded: LoadedMasterWorkbook,
+    cleanUrl: string,
+    silent = false
+  ) => {
+    setWorkbook(loaded);
+    const detected = autoDetectSheetTabs(loaded);
+    setTabMapping(detected);
+    if (onSaveSheetUrl && cleanUrl) {
+      onSaveSheetUrl(cleanUrl).catch(() => {});
+    }
+
+    if (activeRole === 'CEO' || activeRole === 'ADMIN') {
+      const metaFallback = {
+        pending_phone_requests: summary?.pending_phone_requests ?? 0,
+        total_units: summary?.total_units ?? units.length,
+        available_units: summary?.available_units ?? units.filter((u) => u.status === 'متاح').length,
+        featured_units: summary?.featured_units ?? units.filter((u) => u.is_featured).length,
+        total_leads: leads.length,
+      };
+      const monthsToSave: Array<{
+        month: number;
+        year: number;
+        leads_per_sales: LeadsPerSalesRow[];
+        sqc_report: SqcReportRow[];
+      }> = [];
+      const persistYear = selectedYear >= 2020 ? selectedYear : 2026;
+      for (let m = 1; m <= 12; m++) {
+        const computed = computeMasterDashboardFromWorkbook(
+          loaded,
+          detected,
+          m,
+          persistYear,
+          metaFallback
+        );
+        const s = computed.summary;
+        const hasAnyData =
+          s.distributor_leads > 0 ||
+          s.mother_base_clients > 0 ||
+          s.previews > 0 ||
+          s.sqc_ads > 0 ||
+          s.sqc_data > 0 ||
+          s.sqc_clients > 0 ||
+          s.sqc_visits > 0;
+        if (hasAnyData) {
+          monthsToSave.push({
+            month: m,
+            year: persistYear,
+            leads_per_sales: s.leads_per_sales,
+            sqc_report: s.sqc_report,
+          });
+        }
+      }
+      if (monthsToSave.length > 0) {
+        saveSyncedMonthlyDashboardsToFirestore(monthsToSave).catch(() => {});
+      }
+    }
+
+    if (!silent) {
+      onToast?.(
+        `تمت المزامنة الحية مع "${loaded.spreadsheetTitle}" (${loaded.tabs.length} تبويب). بدّل أي شهر لعرض أرقامه الفعلية مباشرة.`,
+        'success'
+      );
+    }
+  };
+
   const syncWorkbookWithToken = async (
     accessToken: string,
     targetUrl: string,
@@ -235,66 +320,7 @@ export function DashboardTab({
     setSheetError(null);
     try {
       const loaded = await fetchMasterWorkbookFromGoogleSheets(spreadsheetId, accessToken);
-      setWorkbook(loaded);
-      const detected = autoDetectSheetTabs(loaded);
-      setTabMapping(detected);
-      if (onSaveSheetUrl && cleanUrl) {
-        onSaveSheetUrl(cleanUrl).catch(() => {});
-      }
-
-      // Persist all non-empty months of the active year into Firestore so team members & reloads immediately see real Master Data Center numbers
-      if (activeRole === 'CEO' || activeRole === 'ADMIN') {
-        const metaFallback = {
-          pending_phone_requests: summary?.pending_phone_requests ?? 0,
-          total_units: summary?.total_units ?? units.length,
-          available_units: summary?.available_units ?? units.filter((u) => u.status === 'متاح').length,
-          featured_units: summary?.featured_units ?? units.filter((u) => u.is_featured).length,
-          total_leads: leads.length,
-        };
-        const monthsToSave: Array<{
-          month: number;
-          year: number;
-          leads_per_sales: LeadsPerSalesRow[];
-          sqc_report: SqcReportRow[];
-        }> = [];
-        const persistYear = selectedYear >= 2020 ? selectedYear : 2026;
-        for (let m = 1; m <= 12; m++) {
-          const computed = computeMasterDashboardFromWorkbook(
-            loaded,
-            detected,
-            m,
-            persistYear,
-            metaFallback
-          );
-          const s = computed.summary;
-          const hasAnyData =
-            s.distributor_leads > 0 ||
-            s.mother_base_clients > 0 ||
-            s.previews > 0 ||
-            s.sqc_ads > 0 ||
-            s.sqc_data > 0 ||
-            s.sqc_clients > 0 ||
-            s.sqc_visits > 0;
-          if (hasAnyData) {
-            monthsToSave.push({
-              month: m,
-              year: persistYear,
-              leads_per_sales: s.leads_per_sales,
-              sqc_report: s.sqc_report,
-            });
-          }
-        }
-        if (monthsToSave.length > 0) {
-          saveSyncedMonthlyDashboardsToFirestore(monthsToSave).catch(() => {});
-        }
-      }
-
-      if (!silent) {
-        onToast?.(
-          `تمت المزامنة الحية مع "${loaded.spreadsheetTitle}" (${loaded.tabs.length} تبويب). بدّل أي شهر لعرض أرقامه الفعلية مباشرة.`,
-          'success'
-        );
-      }
+      applyLoadedWorkbook(loaded, cleanUrl, silent);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'تعذر قراءة جدول البيانات من Google Sheets.';
       setSheetError(msg);
@@ -306,39 +332,183 @@ export function DashboardTab({
     }
   };
 
-  // Auto-sync Master Data Center immediately if the user already granted Google Sheets/Drive access in this session
+  const syncPublicSharedWorkbook = async (targetUrl: string, silent = false) => {
+    const cleanUrl = targetUrl.trim() || DEFAULT_MASTER_DASHBOARD_SHEET_URL;
+    const spreadsheetId = extractSpreadsheetId(cleanUrl);
+    if (!spreadsheetId) {
+      if (!silent) {
+        setSheetError('يرجى لصق رابط Google Sheet صحيح (أو معرف الجدول Spreadsheet ID).');
+      }
+      return false;
+    }
+
+    if (!silent) setSyncingSheet(true);
+    if (!silent) setSheetError(null);
+    try {
+      const loaded = await fetchPublicGoogleWorkbookFromServer(cleanUrl);
+      applyLoadedWorkbook(loaded, cleanUrl, silent);
+      setSheetError(null);
+      setLastAutoSyncTime(new Date().toISOString());
+      return true;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'تعذر قراءة الشيت المشترك من Google Sheets.';
+      if (!silent) {
+        setSheetError(msg);
+        onToast?.(msg, 'error');
+      }
+      return false;
+    } finally {
+      if (!silent) setSyncingSheet(false);
+    }
+  };
+
+  // Auto-sync Master Data Center immediately if Google OAuth token becomes available
   useEffect(() => {
     if (googleToken && !workbook && !autoSyncedRef.current) {
       autoSyncedRef.current = true;
-      syncWorkbookWithToken(googleToken, sheetUrlInput || DEFAULT_MASTER_DASHBOARD_SHEET_URL, true);
+      void syncWorkbookWithToken(googleToken, sheetUrlInput || DEFAULT_MASTER_DASHBOARD_SHEET_URL, true);
     }
   }, [googleToken, workbook]);
 
-  const handleQuickSyncMasterSheet = async () => {
-    setSheetError(null);
-    let tokenToUse = googleToken;
-    if (!tokenToUse) {
-      setSigningInGoogle(true);
+  // Always-On Background Auto-Sync:
+  // 1) Polls webhook push snapshots every 20s (instant Apps Script pushes)
+  // 2) Polls shared/OAuth Master Sheet every 60s + on browser tab focus/visibilitychange
+  useEffect(() => {
+    if (!autoSyncEnabled) return;
+    let active = true;
+
+    const runMasterAutoSync = async () => {
+      if (!active) return;
+      const targetUrl = sheetUrlInput || DEFAULT_MASTER_DASHBOARD_SHEET_URL;
+      const now = Date.now();
+      if (now - lastAutoPollTsRef.current < 12_000) return;
+      lastAutoPollTsRef.current = now;
+
       try {
-        const res = await signInWithGoogleSheets();
-        setGoogleEmail(res.user.email || res.user.displayName || 'Google User');
-        setGoogleToken(res.accessToken);
-        tokenToUse = res.accessToken;
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : 'تعذر تفعيل تصريح Google Sheets.';
-        setSheetError(msg);
-        onToast?.(msg, 'error');
-        setSigningInGoogle(false);
-        return;
-      } finally {
-        setSigningInGoogle(false);
+        const wh = await fetchSheetsWebhookUpdates(lastWebhookSeqRef.current);
+        if (!active) return;
+        if (wh.seq > lastWebhookSeqRef.current) {
+          lastWebhookSeqRef.current = wh.seq;
+          if (wh.workbooks.master && wh.workbooks.master.tabs?.length > 0) {
+            applyLoadedWorkbook(wh.workbooks.master, targetUrl, true);
+            setSheetError(null);
+            setLastAutoSyncTime(wh.workbooks.master.fetchedAt || new Date().toISOString());
+            return;
+          }
+        }
+      } catch {
+        // Ignore transient webhook polling errors
       }
+
+      if (googleToken) {
+        await syncWorkbookWithToken(googleToken, targetUrl, true);
+        if (active) setLastAutoSyncTime(new Date().toISOString());
+      } else {
+        await syncPublicSharedWorkbook(targetUrl, true);
+      }
+    };
+
+    const runWebhookQuickCheck = async () => {
+      if (!active) return;
+      try {
+        const wh = await fetchSheetsWebhookUpdates(lastWebhookSeqRef.current);
+        if (!active) return;
+        if (wh.seq > lastWebhookSeqRef.current) {
+          lastWebhookSeqRef.current = wh.seq;
+          if (wh.workbooks.master && wh.workbooks.master.tabs?.length > 0) {
+            applyLoadedWorkbook(
+              wh.workbooks.master,
+              sheetUrlInput || DEFAULT_MASTER_DASHBOARD_SHEET_URL,
+              true
+            );
+            setSheetError(null);
+            setLastAutoSyncTime(wh.workbooks.master.fetchedAt || new Date().toISOString());
+          }
+        }
+      } catch {
+        // Ignore transient errors
+      }
+    };
+
+    void runMasterAutoSync();
+
+    const sheetTimer = setInterval(() => {
+      void runMasterAutoSync();
+    }, 60_000);
+
+    const webhookTimer = setInterval(() => {
+      void runWebhookQuickCheck();
+    }, 20_000);
+
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void runMasterAutoSync();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('focus', onVisibility);
+
+    return () => {
+      active = false;
+      clearInterval(sheetTimer);
+      clearInterval(webhookTimer);
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('focus', onVisibility);
+    };
+  }, [autoSyncEnabled, googleToken, sheetUrlInput]);
+
+  // 1-click Master Sync without forcing blocked OAuth popups first!
+  const handleQuickSyncMasterSheet = async () => {
+    const targetUrl = sheetUrlInput || DEFAULT_MASTER_DASHBOARD_SHEET_URL;
+    setSheetError(null);
+
+    if (googleToken) {
+      await syncWorkbookWithToken(googleToken, targetUrl, false);
+      setLastAutoSyncTime(new Date().toISOString());
+      return;
     }
-    await syncWorkbookWithToken(tokenToUse, sheetUrlInput || DEFAULT_MASTER_DASHBOARD_SHEET_URL, false);
+
+    // Step 1: Check if Google Apps Script already pushed a live snapshot to the webhook
+    try {
+      const wh = await fetchSheetsWebhookUpdates(0);
+      if (wh.workbooks.master && wh.workbooks.master.tabs?.length > 0) {
+        lastWebhookSeqRef.current = wh.seq;
+        applyLoadedWorkbook(wh.workbooks.master, targetUrl, false);
+        setLastAutoSyncTime(wh.workbooks.master.fetchedAt || new Date().toISOString());
+        return;
+      }
+    } catch {
+      // Fall through to shared-link fetch
+    }
+
+    // Step 2: Try zero-login shared Google Sheet proxy
+    const ok = await syncPublicSharedWorkbook(targetUrl, false);
+    if (!ok) {
+      setShowDataSources(true);
+      setShowAppsScriptPanel(true);
+    }
   };
 
   const handleGoogleConnect = async () => {
-    await handleQuickSyncMasterSheet();
+    setSheetError(null);
+    setSigningInGoogle(true);
+    try {
+      const res = await signInWithGoogleSheets();
+      setGoogleEmail(res.user.email || res.user.displayName || 'Google User');
+      setGoogleToken(res.accessToken);
+      await syncWorkbookWithToken(
+        res.accessToken,
+        sheetUrlInput || DEFAULT_MASTER_DASHBOARD_SHEET_URL,
+        false
+      );
+      setLastAutoSyncTime(new Date().toISOString());
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'تعذر تفعيل تصريح Google Sheets.';
+      setSheetError(msg);
+      onToast?.(msg, 'error');
+    } finally {
+      setSigningInGoogle(false);
+    }
   };
 
   const handleCloseSheet = () => {
@@ -349,11 +519,11 @@ export function DashboardTab({
 
   const handleSyncMasterSheet = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
-    if (!googleToken) {
-      await handleQuickSyncMasterSheet();
+    if (googleToken) {
+      await syncWorkbookWithToken(googleToken, sheetUrlInput, false);
       return;
     }
-    await syncWorkbookWithToken(googleToken, sheetUrlInput, false);
+    await handleQuickSyncMasterSheet();
   };
 
   useEffect(() => {
@@ -846,7 +1016,25 @@ export function DashboardTab({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {/* Direct 1-Click Master Data Center Live Sync Button */}
+          {/* Always-On Auto-Sync Toggle */}
+          <button
+            type="button"
+            onClick={() => onToggleAutoSync?.(!autoSyncEnabled)}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-bold transition-colors cursor-pointer whitespace-nowrap ${
+              autoSyncEnabled
+                ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] text-slate-600 dark:text-slate-300'
+            }`}
+          >
+            <Radio className={`w-3.5 h-3.5 ${autoSyncEnabled ? 'text-emerald-500 animate-pulse' : 'text-slate-400'}`} />
+            <span>
+              {autoSyncEnabled
+                ? `مزامنة دائمة: مفعّلة${lastAutoSyncTime ? ` · ${lastAutoSyncTime.slice(11, 16)}` : ''}`
+                : 'المزامنة الدائمة: متوقفة'}
+            </span>
+          </button>
+
+          {/* Direct 1-Click Master Data Center Live Sync Button (no forced OAuth popup) */}
           <button
             type="button"
             disabled={signingInGoogle || syncingSheet}
@@ -1069,32 +1257,185 @@ export function DashboardTab({
             )}
           </div>
 
-          {googleToken && (
-            <form onSubmit={handleSyncMasterSheet} className="flex flex-col sm:flex-row gap-2">
-              <input
-                type="text"
-                dir="ltr"
-                value={sheetUrlInput}
-                onChange={(e) => setSheetUrlInput(e.target.value)}
-                placeholder="https://docs.google.com/spreadsheets/d/YOUR_MASTER_SHEET_ID/edit"
-                className="flex-1 px-3 py-2 text-xs font-mono-tabular rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0B1120] text-slate-900 dark:text-white focus:outline-none focus:border-[#D4AF37]"
-              />
-              <button
-                type="submit"
-                disabled={syncingSheet}
-                className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-[#D4AF37] hover:bg-[#c5a02e] text-[#0F172A] text-xs font-bold transition-colors cursor-pointer disabled:opacity-60 whitespace-nowrap"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${syncingSheet ? 'animate-spin' : ''}`} />
-                <span>{syncingSheet ? 'جاري المزامنة...' : workbook ? 'تحديث الشيت' : 'قراءة الشيت'}</span>
-              </button>
-            </form>
-          )}
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (googleToken) {
+                void handleSyncMasterSheet();
+              } else {
+                void syncPublicSharedWorkbook(sheetUrlInput);
+              }
+            }}
+            className="flex flex-col sm:flex-row gap-2"
+          >
+            <input
+              type="text"
+              dir="ltr"
+              value={sheetUrlInput}
+              onChange={(e) => setSheetUrlInput(e.target.value)}
+              placeholder="https://docs.google.com/spreadsheets/d/YOUR_MASTER_SHEET_ID/edit"
+              className="flex-1 px-3 py-2 text-xs font-mono-tabular rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0B1120] text-slate-900 dark:text-white focus:outline-none focus:border-[#D4AF37]"
+            />
+            <button
+              type="submit"
+              disabled={syncingSheet}
+              className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-[#D4AF37] hover:bg-[#c5a02e] text-[#0F172A] text-xs font-bold transition-colors cursor-pointer disabled:opacity-60 whitespace-nowrap"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${syncingSheet ? 'animate-spin' : ''}`} />
+              <span>
+                {syncingSheet
+                  ? 'جاري المزامنة...'
+                  : googleToken
+                    ? workbook
+                      ? 'تحديث الشيت'
+                      : 'قراءة الشيت'
+                    : 'مزامنة رابط مشترك (بدون دخول)'}
+              </span>
+            </button>
+          </form>
 
           {sheetError && (
-            <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs font-medium text-rose-600 dark:text-rose-300">
-              {sheetError}
+            <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-3 text-xs font-medium text-rose-700 dark:text-rose-300 space-y-2.5">
+              <div>{sheetError}</div>
+              <div className="rounded-lg border border-rose-500/20 bg-white/80 dark:bg-[#0F172A]/80 p-3 space-y-2 text-slate-700 dark:text-slate-200">
+                <div className="font-bold text-slate-900 dark:text-white">
+                  طريقتان لتشغيل المزامنة الدائمة بدون تسجيل دخول Google في كل مرة:
+                </div>
+                <div className="text-[11px] leading-relaxed">
+                  <strong>1) الأسهل (ثانية واحدة):</strong> في Google Sheets اضغط{' '}
+                  <span className="font-bold">Share → General access → Anyone with the link (Viewer)</span>{' '}
+                  وسيقرأ التطبيق كل التبويبات والأرقام تلقائياً كل 60 ثانية بدون دخول.
+                </div>
+                <div className="text-[11px] leading-relaxed">
+                  <strong>2) لإبقاء الشيت خاص 100%:</strong> افتح{' '}
+                  <span className="font-bold">Extensions → Apps Script</span> داخل الشيت والصق كود المزامنة الدائمة بالأسفل مرة واحدة ليُرسل التحديثات تلقائياً للتطبيق.
+                </div>
+                {(sheetError.includes('Authorized Domains') || sheetError.includes('unauthorized-domain')) && (
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    <code
+                      dir="ltr"
+                      className="px-2 py-1 rounded bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[11px] font-mono-tabular break-all"
+                    >
+                      {typeof window !== 'undefined' ? window.location.hostname : ''}
+                    </code>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const host = typeof window !== 'undefined' ? window.location.hostname : '';
+                        try {
+                          await navigator.clipboard.writeText(host);
+                          setCopiedDomain(true);
+                          onToast?.('تم نسخ النطاق! الصقه في Firebase Authorized domains', 'success');
+                          setTimeout(() => setCopiedDomain(false), 2200);
+                        } catch {
+                          onToast?.('تعذر النسخ التلقائي', 'error');
+                        }
+                      }}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-900 dark:bg-slate-700 text-white text-[11px] font-bold cursor-pointer"
+                    >
+                      {copiedDomain ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+                      <span>{copiedDomain ? 'تم النسخ' : 'نسخ النطاق'}</span>
+                    </button>
+                    <a
+                      href={`https://console.firebase.google.com/project/${firebaseConfig.projectId}/authentication/settings`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#D4AF37] text-[#0F172A] text-[11px] font-extrabold"
+                    >
+                      <ExternalLink className="w-3 h-3" />
+                      <span>فتح Authorized domains في Firebase</span>
+                    </a>
+                  </div>
+                )}
+              </div>
             </div>
           )}
+
+          {/* Always-On Google Apps Script Push Helper (Works for Private Sheets & Google Forms without OAuth verification) */}
+          <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => setShowAppsScriptPanel((v) => !v)}
+                className="inline-flex items-center gap-1.5 text-xs font-extrabold text-[#9c7d1d] dark:text-[#D4AF37] hover:underline cursor-pointer"
+              >
+                <Code2 className="w-4 h-4" />
+                <span>
+                  {showAppsScriptPanel
+                    ? 'إخفاء كود المزامنة الدائمة (Google Apps Script)'
+                    : 'كود المزامنة الدائمة للشيتات الخاصة (Apps Script · بدون دخول Google)'}
+                </span>
+              </button>
+              <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                يُركّب مرة واحدة داخل الشيت ويدفع أي تعديل تلقائياً للتطبيق
+              </span>
+            </div>
+
+            {showAppsScriptPanel && (
+              <div className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0B1120] p-3.5 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <label className="text-xs font-bold text-slate-700 dark:text-slate-200">
+                      نوع الشيت:
+                    </label>
+                    <select
+                      value={scriptSourceType}
+                      onChange={(e) =>
+                        setScriptSourceType(
+                          e.target.value as 'master' | 'farah' | 'abdo' | 'sales_rep'
+                        )
+                      }
+                      className="px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#111827] text-xs font-bold text-slate-900 dark:text-white"
+                    >
+                      <option value="master">Master Data Center</option>
+                      <option value="farah">شيت فريق فرح (Farah_lead_report)</option>
+                      <option value="abdo">شيت فريق عبده (abdo-lead-report)</option>
+                      <option value="sales_rep">شيت سيلز / تقرير معاينات</option>
+                    </select>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const webhookEndpoint =
+                        typeof window !== 'undefined'
+                          ? `${window.location.origin}/api/sheets/webhook`
+                          : '/api/sheets/webhook';
+                      const code = buildGoogleAppsScriptAutoSyncCode(
+                        webhookEndpoint,
+                        scriptSourceType
+                      );
+                      try {
+                        await navigator.clipboard.writeText(code);
+                        setCopiedAppsScript(true);
+                        onToast?.(
+                          'تم نسخ كود Apps Script! الصقه في Extensions ← Apps Script داخل الشيت.',
+                          'success'
+                        );
+                        setTimeout(() => setCopiedAppsScript(false), 2400);
+                      } catch {
+                        onToast?.('تعذر النسخ التلقائي', 'error');
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#D4AF37] hover:bg-[#c5a02e] text-[#0F172A] text-xs font-extrabold cursor-pointer"
+                  >
+                    {copiedAppsScript ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                    <span>{copiedAppsScript ? 'تم نسخ الكود' : 'نسخ كود Apps Script'}</span>
+                  </button>
+                </div>
+                <pre
+                  dir="ltr"
+                  className="max-h-48 overflow-auto rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-950 text-emerald-300 p-3 text-[11px] font-mono-tabular leading-relaxed"
+                >
+                  {buildGoogleAppsScriptAutoSyncCode(
+                    typeof window !== 'undefined'
+                      ? `${window.location.origin}/api/sheets/webhook`
+                      : 'https://YOUR_APP_URL/api/sheets/webhook',
+                    scriptSourceType
+                  )}
+                </pre>
+              </div>
+            )}
+          </div>
 
           {workbook && showTabMapper && (
             <div className="pt-3 border-t border-slate-100 dark:border-slate-800 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2.5">

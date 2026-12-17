@@ -27,6 +27,7 @@ export const ORG_ROLE_LABELS_AR: Record<OrgRole, string> = {
 export type PageKey =
   | 'dashboard'
   | 'team_follow_up'
+  | 'sales_reports'
   | 'presentation_booking'
   | 'admin_sheet'
   | 'admin_audit'
@@ -35,6 +36,7 @@ export type PageKey =
   | 'finished'
   | 'half_finished'
   | 'leads'
+  | 'ai_matcher'
   | 'phone_requests'
   | 'master_db'
   | 'permissions';
@@ -55,6 +57,11 @@ export const ALL_PAGE_DEFINITIONS: PageDefinition[] = [
     key: 'team_follow_up',
     label_ar: 'متابعة القادة والفريق',
     description_ar: 'مخصصة للأدمن، مدير المبيعات (م. سيف الدين)، والمدير التنفيذي (م. عماد الهواري)',
+  },
+  {
+    key: 'sales_reports',
+    label_ar: 'تقارير ومعاينات السيلز',
+    description_ar: 'تقرير ومعاينات ثابتة لكل سيلز (معايناتك مقوية جيبك، Main Report، Sales Lead، دليل السيلز) بمزامنة لحظية',
   },
   {
     key: 'presentation_booking',
@@ -97,6 +104,11 @@ export const ALL_PAGE_DEFINITIONS: PageDefinition[] = [
     description_ar: 'متابعة عملاء السيلز، الفيدباك، المواعيد وتوزيع التيم ليدر',
   },
   {
+    key: 'ai_matcher',
+    label_ar: 'بوت مطابقة الطلبات (واتساب)',
+    description_ar: 'بوت واتساب تاني لمطابقة الطلبات من قاعدة البيانات حسب أوزان السعر والموقع وعدد الغرف',
+  },
+  {
     key: 'phone_requests',
     label_ar: 'طلبات إظهار الأرقام',
     description_ar: 'الموافقة على كشف أرقام الملاك والعملاء أو متابعة الطلبات',
@@ -117,6 +129,7 @@ export const ROLE_DEFAULT_PAGES: Record<UserRole, PageKey[]> = {
   CEO: [
     'dashboard',
     'team_follow_up',
+    'sales_reports',
     'presentation_booking',
     'admin_sheet',
     'admin_audit',
@@ -125,6 +138,7 @@ export const ROLE_DEFAULT_PAGES: Record<UserRole, PageKey[]> = {
     'finished',
     'half_finished',
     'leads',
+    'ai_matcher',
     'phone_requests',
     'master_db',
     'permissions',
@@ -132,6 +146,7 @@ export const ROLE_DEFAULT_PAGES: Record<UserRole, PageKey[]> = {
   ADMIN: [
     'dashboard',
     'team_follow_up',
+    'sales_reports',
     'presentation_booking',
     'admin_sheet',
     'admin_audit',
@@ -140,12 +155,15 @@ export const ROLE_DEFAULT_PAGES: Record<UserRole, PageKey[]> = {
     'finished',
     'half_finished',
     'leads',
+    'ai_matcher',
     'phone_requests',
     'master_db',
     'permissions',
   ],
   SALES: [
+    'sales_reports',
     'leads',
+    'ai_matcher',
     'presentation_booking',
     'featured',
     'finished',
@@ -178,6 +196,8 @@ export interface DemoUserProfile {
   range_start?: number;
   range_end?: number;
   responder_form_url?: string;
+  can_add_sales_leads?: boolean;
+  allowed_report_emails?: string[];
 }
 
 export interface AuthBootstrapStatus {
@@ -209,6 +229,8 @@ export interface CreateTeamUserPayload {
   range_start?: number;
   range_end?: number;
   responder_form_url?: string;
+  can_add_sales_leads?: boolean;
+  allowed_report_emails?: string[];
 }
 
 export type SalesFormMode = 'GOOGLE_FORM' | 'INTERNAL_UNIT' | 'INTERNAL_LEAD';
@@ -435,6 +457,100 @@ export interface CreatePresentationBookingPayload {
   notes: string;
 }
 
+export type TransportMode = 'العميل' | 'اوبر' | 'مره مع العميل ومره مع الاوبر';
+export type SalesInspectionStatus = 'CONFIRMED' | 'PENDING_REVIEW' | 'COMPLETED';
+
+export interface SalesInspectionEntry {
+  id: string;
+  sales_email: string;
+  sales_name: string;
+  team_id: TeamId;
+  client_phone: string;
+  unit_code_or_details: string;
+  transport_mode: TransportMode;
+  paid_amount_egp: number;
+  date_key: string; // YYYY-MM-DD
+  notes: string;
+  status: SalesInspectionStatus;
+  created_by_email: string;
+  created_by_name: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CreateSalesInspectionPayload {
+  sales_email: string;
+  sales_name: string;
+  team_id: TeamId;
+  client_phone: string;
+  unit_code_or_details: string;
+  transport_mode: TransportMode;
+  paid_amount_egp: number;
+  date_key: string;
+  notes: string;
+}
+
+export interface SalesReportFixedConfig {
+  rep_key: string;
+  sales_email: string;
+  sales_name: string;
+  display_name_ar: string;
+  team_id: TeamId;
+  range_start: number;
+  range_end: number;
+  inspection_form_url: string;
+  report_sheet_url: string;
+  is_fixed: true;
+  updated_at?: string;
+}
+
+export function canViewSalesReport(
+  user: Pick<DemoUserProfile, 'role' | 'org_role' | 'email' | 'team_id' | 'allowed_report_emails'> | null | undefined,
+  targetEmail: string,
+  targetTeamId: TeamId
+): boolean {
+  if (!user) return false;
+  if (user.role === 'VIEWER') return false;
+  if (user.role === 'CEO' || user.role === 'ADMIN' || user.org_role === 'SALES_MANAGER') {
+    return true;
+  }
+  const normalizedTarget = targetEmail.trim().toLowerCase();
+  const normalizedSelf = user.email.trim().toLowerCase();
+  if (normalizedTarget === normalizedSelf) return true;
+  if (user.allowed_report_emails?.includes('ALL')) return true;
+  if (
+    user.allowed_report_emails?.some(
+      (em) => em.trim().toLowerCase() === normalizedTarget
+    )
+  ) {
+    return true;
+  }
+  if (user.org_role === 'TEAM_LEADER' && user.team_id && user.team_id === targetTeamId) {
+    return true;
+  }
+  return false;
+}
+
+export function canAddSalesLeadsToReport(
+  user: Pick<
+    DemoUserProfile,
+    'role' | 'org_role' | 'email' | 'team_id' | 'can_add_sales_leads' | 'allowed_report_emails'
+  > | null | undefined,
+  targetEmail: string,
+  targetTeamId: TeamId
+): boolean {
+  if (!user) return false;
+  if (user.role === 'VIEWER') return false;
+  if (user.role === 'CEO' || user.role === 'ADMIN' || user.org_role === 'SALES_MANAGER') {
+    return true;
+  }
+  if (!canViewSalesReport(user, targetEmail, targetTeamId)) return false;
+  if (user.can_add_sales_leads === true) return true;
+  if (user.org_role === 'TEAM_LEADER' && user.team_id === targetTeamId) return true;
+  return false;
+}
+
+
 export interface PhoneAccessRequest {
   id: number;
   request_code: string;
@@ -603,3 +719,105 @@ export const EL_SHOROUK_DISTRICTS = [
   'المنطقة الرابعة',
   'المنطقة الخامسة',
 ] as const;
+
+export interface AiMatchCandidateUnit {
+  id: number;
+  code: string;
+  title: string;
+  unit_type: string;
+  location_category: string;
+  district: string;
+  finishing: string;
+  status: string;
+  area_sqm: number;
+  floor: string;
+  rooms: number;
+  bathrooms: number;
+  price_egp: number;
+  down_payment_egp: number;
+  installment_years: number;
+  is_featured: boolean;
+  public_notes: string;
+}
+
+export interface AiMatchRequestPayload {
+  request_text: string;
+  client_name?: string;
+  interest_district?: string;
+  budget_egp?: number;
+  finishing?: string;
+  unit_type?: string;
+  min_area_sqm?: number;
+  rooms?: number;
+  units: AiMatchCandidateUnit[];
+}
+
+export interface AiMatchedUnitResult {
+  unit_id: number;
+  unit_code: string;
+  match_score: number;
+  match_tier: 'تطابق مثالي' | 'تطابق قوي' | 'بديل مقترح';
+  why_match: string;
+  tradeoff_note: string;
+}
+
+export interface AiMatchRequestResponse {
+  summary_ar: string;
+  extracted_criteria_ar: string;
+  matches: AiMatchedUnitResult[];
+  candidate_count: number;
+  model: string;
+}
+
+export interface MatchPriorityWeights {
+  price: number;
+  location: number;
+  rooms: number;
+}
+
+export interface WeightedMatchedUnitResult {
+  unit_id: number;
+  unit_code: string;
+  total_score: number;
+  price_score: number;
+  location_score: number;
+  rooms_score: number;
+  match_tier: 'تطابق مثالي' | 'تطابق قوي' | 'بديل قريب';
+  why_match: string;
+  tradeoff_note: string;
+}
+
+export interface WhatsAppMatchBotRequest {
+  message: string;
+  budget_egp?: number;
+  district?: string;
+  rooms?: number;
+  finishing?: string;
+  unit_type?: string;
+  weights: MatchPriorityWeights;
+  units?: AiMatchCandidateUnit[];
+  use_ai?: boolean;
+}
+
+export interface WhatsAppMatchBotResponse {
+  summary_ar: string;
+  parsed_criteria: {
+    budget_egp: number | null;
+    district: string | null;
+    rooms: number | null;
+    finishing: string | null;
+    unit_type: string | null;
+  };
+  normalized_weights: {
+    price_pct: number;
+    location_pct: number;
+    rooms_pct: number;
+  };
+  matches: WeightedMatchedUnitResult[];
+  whatsapp_reply_text: string;
+  total_scanned: number;
+  engine_mode: 'GEMINI_PLUS_WEIGHTED_DB' | 'WEIGHTED_DB_ONLY';
+  ai_notice?: string;
+}
+
+

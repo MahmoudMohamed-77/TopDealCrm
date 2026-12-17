@@ -6,6 +6,7 @@ import type {
   DemoUserProfile,
   LeadFeedbackEntry,
   LeadStatus,
+  SalesReportFixedConfig,
   TeamId,
   TeamInspectionRecord,
   TeamPerformanceRepRow,
@@ -14,8 +15,11 @@ import type { LeadWithDocId } from './firestoreData';
 import {
   extractSpreadsheetId,
   fetchMasterWorkbookFromGoogleSheets,
+  fetchPublicGoogleWorkbookFromServer,
   type LoadedMasterWorkbook,
   type LoadedSheetTab,
+  type WebhookSheetEvent,
+  type WebhookWorkbookSnapshot,
 } from './googleSheetsMaster';
 
 export interface SheetRepAggregate {
@@ -488,10 +492,107 @@ function extractWorkbookContent(
   };
 }
 
+async function loadWorkbookAuto(
+  urlOrId: string,
+  accessToken?: string | null
+): Promise<LoadedMasterWorkbook> {
+  const spreadsheetId = extractSpreadsheetId(urlOrId);
+  if (!spreadsheetId) {
+    throw new Error('رابط Google Sheet غير صالح.');
+  }
+  if (accessToken) {
+    return fetchMasterWorkbookFromGoogleSheets(spreadsheetId, accessToken);
+  }
+  return fetchPublicGoogleWorkbookFromServer(urlOrId);
+}
+
+export function extractTeamContentFromWebhookWorkbooks(params: {
+  farah?: WebhookWorkbookSnapshot | null;
+  abdo?: WebhookWorkbookSnapshot | null;
+  salesReps?: WebhookWorkbookSnapshot[];
+  teamUsers: DemoUserProfile[];
+}): {
+  leads: LeadWithDocId[];
+  inspections: TeamInspectionRecord[];
+  sheetRepRows: SheetRepAggregate[];
+} {
+  let allLeads: LeadWithDocId[] = [];
+  let allInspections: TeamInspectionRecord[] = [];
+  let allSheetReps: SheetRepAggregate[] = [];
+  let seq = 2000;
+
+  if (params.farah && params.farah.tabs.length > 0) {
+    const resF = extractWorkbookContent(params.farah, 'farah', params.teamUsers, seq);
+    seq = resF.nextId;
+    allLeads = [...allLeads, ...resF.leads];
+    allInspections = [...allInspections, ...resF.inspections];
+    allSheetReps = [...allSheetReps, ...resF.sheetRepRows];
+  }
+
+  if (params.abdo && params.abdo.tabs.length > 0) {
+    const resA = extractWorkbookContent(params.abdo, 'abdo', params.teamUsers, seq);
+    seq = resA.nextId;
+    allLeads = [...allLeads, ...resA.leads];
+    allInspections = [...allInspections, ...resA.inspections];
+    allSheetReps = [...allSheetReps, ...resA.sheetRepRows];
+  }
+
+  for (const repSnap of params.salesReps || []) {
+    if (!repSnap.tabs || repSnap.tabs.length === 0) continue;
+    const teamFallback: 'farah' | 'abdo' =
+      resolveSalesTeamByName(repSnap.salesName || '') === 'farah' ? 'farah' : 'abdo';
+    const resR = extractWorkbookContent(repSnap, teamFallback, params.teamUsers, seq);
+    seq = resR.nextId;
+    allLeads = [...allLeads, ...resR.leads];
+    allInspections = [...allInspections, ...resR.inspections];
+    allSheetReps = [...allSheetReps, ...resR.sheetRepRows];
+  }
+
+  return {
+    leads: allLeads,
+    inspections: allInspections,
+    sheetRepRows: allSheetReps,
+  };
+}
+
+export function parseWebhookEventsToLeadsAndInspections(
+  events: WebhookSheetEvent[],
+  teamUsers: DemoUserProfile[]
+): { leads: LeadWithDocId[]; inspections: TeamInspectionRecord[] } {
+  const leads: LeadWithDocId[] = [];
+  const inspections: TeamInspectionRecord[] = [];
+  let seq = 5000;
+
+  for (const ev of events) {
+    if (!ev.rows || ev.rows.length === 0) continue;
+    const headers = Array.from(new Set(ev.rows.flatMap((r) => Object.keys(r))));
+    if (headers.length === 0) continue;
+    const gridRows: string[][] = [
+      headers,
+      ...ev.rows.map((obj) => headers.map((h) => String(obj[h] ?? ''))),
+    ];
+    const sourceSheet: 'farah' | 'abdo' = ev.source_type === 'farah' ? 'farah' : 'abdo';
+    const parsed = parseLeadsAndInspectionsFromTab({
+      tab: {
+        title: ev.tab_title || (ev.event_type === 'form_submit' ? 'معاينات' : 'Interested'),
+        rows: gridRows,
+      },
+      sourceSheet,
+      teamUsers,
+      startId: seq,
+    });
+    seq += parsed.leads.length + 1;
+    leads.push(...parsed.leads);
+    inspections.push(...parsed.inspections);
+  }
+
+  return { leads, inspections };
+}
+
 export async function syncDualTeamSheets(params: {
   farahSheetUrl?: string;
   abdoSheetUrl?: string;
-  accessToken: string;
+  accessToken?: string | null;
   teamUsers: DemoUserProfile[];
 }): Promise<DualTeamSyncResult> {
   const farahUrl = (params.farahSheetUrl || DEFAULT_FARAH_SHEET_URL).trim();
@@ -505,41 +606,47 @@ export async function syncDualTeamSheets(params: {
   let allSheetReps: SheetRepAggregate[] = [];
   let farahTitle: string | null = null;
   let abdoTitle: string | null = null;
-  let seq = 100;
 
-  if (farahId) {
-    try {
-      const wbFarah = await fetchMasterWorkbookFromGoogleSheets(farahId, params.accessToken);
-      farahTitle = wbFarah.spreadsheetTitle;
-      const resF = extractWorkbookContent(wbFarah, 'farah', params.teamUsers, seq);
-      seq = resF.nextId;
-      allLeads = [...allLeads, ...resF.leads];
-      allInspections = [...allInspections, ...resF.inspections];
-      allSheetReps = [...allSheetReps, ...resF.sheetRepRows];
-    } catch (err) {
-      warnings.push(
-        `تعذر قراءة شيت فرح (Farah_lead_report): ${err instanceof Error ? err.message : 'خطأ غير معروف'}`
-      );
-    }
+  const [farahRes, abdoRes] = await Promise.all([
+    farahId
+      ? loadWorkbookAuto(farahUrl, params.accessToken)
+          .then((wb) => ({ ok: true as const, wb }))
+          .catch((err) => ({ ok: false as const, err }))
+      : Promise.resolve({ ok: false as const, err: new Error('رابط شيت فرح غير مضبوط.') }),
+    abdoId
+      ? loadWorkbookAuto(abdoUrl, params.accessToken)
+          .then((wb) => ({ ok: true as const, wb }))
+          .catch((err) => ({ ok: false as const, err }))
+      : Promise.resolve({
+          ok: false as const,
+          err: new Error('لم يتم إدخال رابط شيت عبده (abdo-lead-report) بعد.'),
+        }),
+  ]);
+
+  let seq = 100;
+  if (farahRes.ok) {
+    farahTitle = farahRes.wb.spreadsheetTitle;
+    const resF = extractWorkbookContent(farahRes.wb, 'farah', params.teamUsers, seq);
+    seq = resF.nextId;
+    allLeads = [...allLeads, ...resF.leads];
+    allInspections = [...allInspections, ...resF.inspections];
+    allSheetReps = [...allSheetReps, ...resF.sheetRepRows];
   } else {
-    warnings.push('رابط شيت فرح غير مضبوط.');
+    warnings.push(
+      `شيت فرح (Farah_lead_report): ${farahRes.err instanceof Error ? farahRes.err.message : 'تعذر القراءة'}`
+    );
   }
 
-  if (abdoId) {
-    try {
-      const wbAbdo = await fetchMasterWorkbookFromGoogleSheets(abdoId, params.accessToken);
-      abdoTitle = wbAbdo.spreadsheetTitle;
-      const resA = extractWorkbookContent(wbAbdo, 'abdo', params.teamUsers, seq);
-      allLeads = [...allLeads, ...resA.leads];
-      allInspections = [...allInspections, ...resA.inspections];
-      allSheetReps = [...allSheetReps, ...resA.sheetRepRows];
-    } catch (err) {
-      warnings.push(
-        `تعذر قراءة شيت عبده (abdo-lead-report): ${err instanceof Error ? err.message : 'خطأ غير معروف'}`
-      );
-    }
+  if (abdoRes.ok) {
+    abdoTitle = abdoRes.wb.spreadsheetTitle;
+    const resA = extractWorkbookContent(abdoRes.wb, 'abdo', params.teamUsers, seq);
+    allLeads = [...allLeads, ...resA.leads];
+    allInspections = [...allInspections, ...resA.inspections];
+    allSheetReps = [...allSheetReps, ...resA.sheetRepRows];
   } else {
-    warnings.push('لم يتم إدخال رابط شيت عبده (abdo-lead-report) بعد — يمكنك لصق الرابط أو استيراد CSV مباشرة.');
+    warnings.push(
+      `شيت عبده (abdo-lead-report): ${abdoRes.err instanceof Error ? abdoRes.err.message : 'تعذر القراءة'}`
+    );
   }
 
   return {
@@ -549,6 +656,93 @@ export async function syncDualTeamSheets(params: {
     leads: allLeads,
     inspections: allInspections,
     sheetRepRows: allSheetReps,
+    warnings,
+  };
+}
+
+export interface MultiSalesSheetsSyncResult {
+  syncedAt: string;
+  syncedSheetCount: number;
+  totalConfiguredSheets: number;
+  leads: LeadWithDocId[];
+  inspections: TeamInspectionRecord[];
+  sheetRepRows: SheetRepAggregate[];
+  warnings: string[];
+}
+
+export async function syncAllSalesReportSheets(params: {
+  reportConfigs: SalesReportFixedConfig[];
+  accessToken?: string | null;
+  teamUsers: DemoUserProfile[];
+}): Promise<MultiSalesSheetsSyncResult> {
+  // Deduplicate spreadsheets by ID so we never fetch the same URL twice
+  const uniqueById = new Map<
+    string,
+    { spreadsheetId: string; url: string; cfg: SalesReportFixedConfig }
+  >();
+  for (const cfg of params.reportConfigs) {
+    const url = (cfg.report_sheet_url || '').trim();
+    const id = extractSpreadsheetId(url);
+    if (!id || uniqueById.has(id)) continue;
+    uniqueById.set(id, { spreadsheetId: id, url, cfg });
+  }
+
+  const targets = Array.from(uniqueById.values());
+  const results = await Promise.allSettled(
+    targets.map(async (t) => {
+      const wb = await loadWorkbookAuto(t.url, params.accessToken);
+      return { target: t, wb };
+    })
+  );
+
+  let leads: LeadWithDocId[] = [];
+  let inspections: TeamInspectionRecord[] = [];
+  let sheetRepRows: SheetRepAggregate[] = [];
+  const warnings: string[] = [];
+  let syncedSheetCount = 0;
+  let seq = 1000;
+
+  for (let i = 0; i < results.length; i++) {
+    const res = results[i];
+    const t = targets[i];
+    if (res.status === 'fulfilled') {
+      syncedSheetCount += 1;
+      const sourceTeam: 'farah' | 'abdo' =
+        t.cfg.team_id === 'farah' ? 'farah' : 'abdo';
+      const parsed = extractWorkbookContent(
+        res.value.wb,
+        sourceTeam,
+        params.teamUsers,
+        seq
+      );
+      seq = parsed.nextId;
+      leads = [...leads, ...parsed.leads];
+      inspections = [...inspections, ...parsed.inspections];
+      sheetRepRows = [...sheetRepRows, ...parsed.sheetRepRows];
+    } else {
+      const msg =
+        res.reason instanceof Error ? res.reason.message : 'تعذر القراءة';
+      warnings.push(`${t.cfg.sales_name}: ${msg}`);
+    }
+  }
+
+  // Deduplicate aggregated leads across all sheets by phone + normalized name
+  const seen = new Map<string, LeadWithDocId>();
+  for (const l of leads) {
+    const key = `${l.client_phone || ''}_${norm(l.client_name)}`;
+    const prev = seen.get(key);
+    if (!prev || (l.is_hot && !prev.is_hot) || l.status === 'تم البيع' || l.status === 'معاينة') {
+      seen.set(key, l);
+    }
+  }
+
+  return {
+    syncedAt: new Date().toISOString(),
+    syncedSheetCount,
+    totalConfiguredSheets: targets.length,
+    leads: Array.from(seen.values()),
+    inspections,
+    sheetRepRows,
     warnings,
   };
 }

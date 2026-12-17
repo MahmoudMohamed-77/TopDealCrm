@@ -177,10 +177,17 @@ export function createInitialAccounts(): StoredAccount[] {
 
 export const VALID_PAGE_KEYS = new Set<PageKey>([
   'dashboard',
+  'team_follow_up',
+  'sales_reports',
+  'presentation_booking',
+  'admin_sheet',
+  'admin_audit',
+  'admin_analysis',
   'featured',
   'finished',
   'half_finished',
   'leads',
+  'ai_matcher',
   'phone_requests',
   'master_db',
   'permissions',
