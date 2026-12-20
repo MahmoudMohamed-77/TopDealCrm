@@ -4,6 +4,8 @@ import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 
 export const BOOTSTRAPPED_CEO_EMAIL = 'topdealrealestate1@gmail.com';
+/** Company admin account — gets its ADMIN profile created automatically on first sign-in. */
+export const BOOTSTRAPPED_ADMIN_EMAIL = 'm.abdelgelilalitopdeal@gmail.com';
 
 export const firebaseApp =
   getApps().length > 0 ? getApps()[0] : initializeApp(firebaseConfig);

@@ -607,12 +607,29 @@ function convertMotherRecordToRow(
   };
 }
 
+const SHEET_LABEL_TO_FIELD: Array<[RegExp, keyof AdminSheetRow]> = [
+  [/سعر المتر/, 'pricePerSqm'],
+  [/السعر/, 'priceEgp'],
+  [/المساحه|المساحة/, 'areaSqm'],
+  [/الدور|الادوار/, 'floor'],
+  [/رقم/, 'ownerPhone'],
+  [/المالك/, 'ownerName'],
+  [/code|كود/i, 'code'],
+  [/المكان|العنوان/, 'location'],
+  [/غرف/, 'rooms'],
+  [/حمام/, 'baths'],
+  [/السيلز/, 'salesName'],
+];
+
 function convertUnitToRow(
   u: PropertyUnit,
   sourceKind: 'SYSTEM_UNIT' | 'DRIVE_UNIT',
   index: number
 ): AdminSheetRow {
-  const tabId = classifyIntoAdminSheetTab({
+  // Live Mother DB rows carry their real sheet tab — use it instead of guessing.
+  const tabId = u.source_tab
+    ? (findSheetTabIdForMatrixLabel(u.source_tab) as Exclude<AdminSheetTabId, 'all_sheets'>)
+    : classifyIntoAdminSheetTab({
     code: u.code,
     location: u.district,
     categoryPath: u.drive_category_path,
@@ -639,7 +656,17 @@ function convertUnitToRow(
     sourceKind,
   };
 
-  const computedErr = computeRowErrors(base);
+  // The Mother DB marks its own errors in red — when we have those marks, they ARE the errors.
+  const computedErr = u.sheet_flags
+    ? {
+        errors: u.sheet_flags.error_cols.map((label) => `خانة "${label}" معلّمة بالأحمر في الشيت الأم`),
+        errorFields: u.sheet_flags.error_cols
+          .map((label) => SHEET_LABEL_TO_FIELD.find(([rx]) => rx.test(label))?.[1])
+          .filter((f): f is keyof AdminSheetRow => Boolean(f)),
+      }
+    : computeRowErrors(base);
+  // Exact values of the sheet row when known (live Mother DB import).
+  const sf = (rx: RegExp) => u.source_fields?.find((f) => rx.test(f.label))?.value || '';
 
   return {
     rowKey: `${sourceKind.toLowerCase()}_${u.id}_${u.code}_${index}`,
@@ -667,12 +694,12 @@ function convertUnitToRow(
     areaSqm: u.area_sqm || 0,
     priceEgp: u.price_egp || 0,
     pricePerSqm,
-    powerOfAttorney: '—',
+    powerOfAttorney: sf(/توكيل/) || '—',
     ownerName: base.ownerName,
     ownerPhone: base.ownerPhone,
     status: u.status || 'متاح',
     salesName: u.assigned_sales_name || 'إدارة توب ديل',
-    lastUpdate: u.created_at ? u.created_at.slice(0, 10) : '—',
+    lastUpdate: sf(/last update|تحديث/i) || (u.created_at ? u.created_at.slice(0, 10) : '—'),
     photosUrl: u.drive_folder_url || '',
     photoCount: u.drive_photo_ids?.length || u.gallery_urls?.length || 0,
     videoCount: u.drive_video_ids?.length || 0,
@@ -680,7 +707,7 @@ function convertUnitToRow(
     action: '',
     reason: '',
     comment: u.private_admin_notes || '',
-    alert: '',
+    alert: sf(/^alert$/i),
     errors: computedErr.errors,
     errorFields: computedErr.errorFields,
     sourceUnit: u,
@@ -1000,9 +1027,30 @@ export function buildAdminSheetDataset(params: {
   const allRows: AdminSheetRow[] = [];
   const coveredDriveCodes = new Set<string>();
 
+  // LIVE mode: units read from the Admin Master Mother Database itself (they carry `source_tab`).
+  // The sheet is the truth: one row per sheet row, in its real tab — no bundled CSV records,
+  // no hard-coded audit rows, no Drive-only folders (deleted units would linger).
+  const liveMotherUnits = units.filter((u) => Boolean(u.source_tab));
+  const liveMode = liveMotherUnits.length > 0;
+  if (liveMode) {
+    liveMotherUnits.forEach((u, idx) => {
+      const driveMatch = driveByCode.get(normalizeUnitCodeKey(u.code));
+      const enriched: PropertyUnit = driveMatch
+        ? {
+            ...u,
+            drive_folder_url: u.drive_folder_url || driveMatch.drive_folder_url,
+            drive_folder_id: u.drive_folder_id || driveMatch.drive_folder_id,
+            drive_photo_ids: u.drive_photo_ids?.length ? u.drive_photo_ids : driveMatch.drive_photo_ids,
+            drive_video_ids: u.drive_video_ids?.length ? u.drive_video_ids : driveMatch.drive_video_ids,
+          }
+        : u;
+      allRows.push(convertUnitToRow(enriched, 'SYSTEM_UNIT', idx));
+    });
+  }
+
   // 1. Add all real Admin Master Mother CSV flagged/shared records first
   //    (includes F100351 ⇄ F100058 & F100357 ⇄ F100059 in مناطق- متشطب - امامي = 2 pairs / 4 pink rows)
-  if (motherSnapshot?.sharedAndFlaggedRecords?.length) {
+  if (!liveMode && motherSnapshot?.sharedAndFlaggedRecords?.length) {
     motherSnapshot.sharedAndFlaggedRecords.forEach((rec, idx) => {
       const codeKey = normalizeUnitCodeKey(rec.code);
       const matchedUnit = driveByCode.get(codeKey) || sysByCode.get(codeKey);
@@ -1014,7 +1062,7 @@ export function buildAdminSheetDataset(params: {
   // 2. Hydrate exact Drive-folder-backed tab rows for the other 2 pink duplicate tabs
   //    (مناطق- نصف تشطيب - امامي = 1.5 [3 rows], دوبلكس مناطق - نصف تشطيب - امامي = 1 [2 rows])
   //    and the 3 red error tabs (مناطق- متشطب - امامي = 1, كمبوند - نصف تشطيب = 1, فيلا نصف تشطيب = 2)
-  const tabAuditRows = buildTabAuditRecords(driveByCode);
+  const tabAuditRows = liveMode ? [] : buildTabAuditRecords(driveByCode);
   for (const auditRow of tabAuditRows) {
     const codeKey = normalizeUnitCodeKey(auditRow.code);
     if (codeKey) coveredDriveCodes.add(codeKey);
@@ -1022,7 +1070,7 @@ export function buildAdminSheetDataset(params: {
   }
 
   // 3. Add system/Firestore units (skipping codes already covered above)
-  units.forEach((u, idx) => {
+  (liveMode ? [] : units).forEach((u, idx) => {
     const codeKey = normalizeUnitCodeKey(u.code);
     const alreadyCovered = allRows.some(
       (r) =>
@@ -1046,7 +1094,7 @@ export function buildAdminSheetDataset(params: {
   });
 
   // 4. Append all remaining live Google Drive unit folders (all 1,144 real folders, including خلفي for Admin Master Sheet!)
-  (driveSyncedUnits ?? []).forEach((du, idx) => {
+  (liveMode ? [] : driveSyncedUnits ?? []).forEach((du, idx) => {
     const codeKey = normalizeUnitCodeKey(du.code);
     if (codeKey && coveredDriveCodes.has(codeKey)) return;
     allRows.push(convertUnitToRow(du, 'DRIVE_UNIT', idx));
@@ -1118,7 +1166,36 @@ export function buildAdminSheetDataset(params: {
     }
   };
 
-  for (const [pKey, list] of phoneMap.entries()) {
+  // LIVE with the sheet's colour marks: duplicates are exactly the pink phone cells, paired by
+  // phone inside each tab (that is what the sheet's DUPLICATE() counts, ½ per row).
+  const sheetMarked = liveMode && liveMotherUnits.some((u) => u.sheet_flags !== undefined);
+  if (sheetMarked) {
+    const byTabPhone = new Map<string, AdminSheetRow[]>();
+    for (const row of allRows) {
+      if (!row.sourceUnit?.sheet_flags?.duplicate) continue;
+      const pKey = normalizeSheetPhone(row.ownerPhone) || `row_${row.rowKey}`;
+      const key = `${row.sourceUnit.source_tab}|${pKey}`;
+      byTabPhone.set(key, [...(byTabPhone.get(key) || []), row]);
+    }
+    for (const [key, rows] of byTabPhone.entries()) {
+      const pKey = key.split('|').slice(1).join('|');
+      const group: DuplicatePairGroup = {
+        id: `dup_sheet_${key}`,
+        matchType: 'PHONE_DIFF_SALES',
+        matchLabel: 'معلّم كدوبلكيت في الشيت الأم (نفس رقم المالك)',
+        matchedValue: pKey,
+        salesAgents: Array.from(new Set(rows.map((r) => (r.salesName || '').trim()).filter(Boolean))),
+        sheetTabIds: Array.from(new Set(rows.map((r) => r.sheetTabId))),
+        sheetTabLabels: Array.from(new Set(rows.map((r) => r.sheetTabLabel))),
+        rows,
+        diffFieldKeys: computeDiffFields(rows),
+      };
+      duplicateGroups.push(group);
+      for (const r of rows) duplicateGroupByRowKey.set(r.rowKey, group);
+    }
+  }
+
+  for (const [pKey, list] of sheetMarked ? [] : phoneMap.entries()) {
     if (list.length < 2) continue;
 
     // If a phone has >= 4 rows across multiple distinct units/floors (e.g. F100351⇄F100058 [ارضي] and F100357⇄F100059 [الثالث]),

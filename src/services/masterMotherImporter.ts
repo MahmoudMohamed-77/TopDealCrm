@@ -16,6 +16,7 @@ import type {
 import {
   extractSpreadsheetId,
   fetchMasterWorkbookFromGoogleSheets,
+  fetchPublicGoogleWorkbookFromServer,
   type LoadedSheetTab,
 } from './googleSheetsMaster';
 import {
@@ -187,7 +188,9 @@ function parseUnitsFromTab(
   tab: LoadedSheetTab,
   startNumericId: number,
   allocations: SalesRangeAllocation[],
-  driveIndex?: DrivePhotoIndex
+  driveIndex?: DrivePhotoIndex,
+  /** the sheet's own colour marks for this tab (undefined = not available) */
+  tabFlags?: Array<{ row: number; col: number; kind: 'dup' | 'err' }>
 ): SeedUnitItem[] {
   const rows = tab.rows;
   if (rows.length < 2) return [];
@@ -214,11 +217,11 @@ function parseUnitsFromTab(
 
   const colType = findCol(['نوع الوحدة', 'type', 'نوع العقار']);
   const colLocation = findCol(['الموقع', 'location']);
-  const colDistrict = findCol(['الشقة في منطقة', 'المنطقة', 'الحي', 'الكمبوند', 'district', 'منطقة']);
+  const colDistrict = findCol(['المكان', 'العنوان', 'الشقة في منطقة', 'المنطقة', 'الحي', 'الكمبوند', 'district', 'منطقة']);
   const colOrientation = findCol(['الاتجاه', 'الواجهة', 'orientation']);
   const colFinishing = findCol(['التشطيب', 'نوع الشقة', 'finishing']);
-  const colWater = findCol(['مياه', 'water']);
-  const colElec = findCol(['كهرباء', 'electric']);
+  const colWater = findCol(['ميا', 'water']);
+  const colElec = findCol(['كهرب', 'electric']);
   const colGas = findCol(['غاز', 'gas']);
   const colElevator = findCol(['اسانسير', 'أسانسير', 'مصعد', 'elevator']);
   const colGarage = findCol(['جراج', 'garage']);
@@ -226,13 +229,20 @@ function parseUnitsFromTab(
   const colRooms = findCol(['غرفة', 'غرف', 'rooms']);
   const colBaths = findCol(['حمام', 'bath']);
   const colArea = findCol(['المساحة', 'مساحة', 'area']);
-  const colPrice = findCol(['السعر', 'سعر', 'price']);
+  const colPrice = findCol(['السعر النهائي', 'السعر', 'سعر', 'price']);
   const colOwnerName = findCol(['اسم المالك', 'المالك', 'owner name', 'owner']);
-  const colOwnerPhone = findCol(['رقم المالك', 'التليفون', 'الموبايل', 'الهاتف', 'phone', 'رقم']);
+  const colOwnerPhone = findCol(['رقم التواصل', 'رقم تواصل', 'رقم المالك', 'التليفون', 'الموبايل', 'الهاتف', 'phone', 'رقم']);
   const colNotes = findCol(['ملاحظات', 'تفاصيل', 'notes', 'وصف']);
   const colStatus = findCol(['الحالة', 'status']);
   const colPhotos = findCol(['صور', 'الصور', 'photos', 'photo', 'drive', 'رابط الصور']);
-  const colSales = findCol(['اسم السيلز', 'السيلز', 'sales']);
+  // Exact "اسم السيلز" first — "المعلومات الخاصة بالسيلز" also contains "السيلز" but is a notes column.
+  const colSales = (() => {
+    for (const p of ['اسم السيلز', 'sales name', 'السيلز', 'sales']) {
+      const i = header.findIndex((h) => h.includes(p) && !h.includes('المعلومات'));
+      if (i !== -1) return i;
+    }
+    return -1;
+  })();
   const colFeaturedOrRating = findCol(['تقييم', 'مميز', 'لقطة', 'featured', 'rating']);
 
   const units: SeedUnitItem[] = [];
@@ -259,17 +269,30 @@ function parseUnitsFromTab(
 
     const district =
       (colDistrict !== -1 ? norm(r[colDistrict]) : '') || rowLocation || 'مدينة الشروق';
-    const area = (colArea !== -1 ? toNumber(r[colArea]) : null) || 150;
+    // No invented values: a missing field stays 0 / empty and is shown as "—".
+    const area = (colArea !== -1 ? toNumber(r[colArea]) : null) || 0;
     const rawPrice = (colPrice !== -1 ? toNumber(r[colPrice]) : null) || 0;
     const priceEgp = rawPrice > 0 && rawPrice < 500 ? Math.round(rawPrice * 1_000_000) : rawPrice;
-    const rooms = (colRooms !== -1 ? toNumber(r[colRooms]) : null) || 3;
-    const baths = (colBaths !== -1 ? toNumber(r[colBaths]) : null) || 2;
-    const floor = (colFloor !== -1 ? norm(r[colFloor]) : '') || 'الأول';
+    const rooms = (colRooms !== -1 ? toNumber(r[colRooms]) : null) || 0;
+    const baths = (colBaths !== -1 ? toNumber(r[colBaths]) : null) || 0;
+    const floor = (colFloor !== -1 ? norm(r[colFloor]) : '') || '—';
     const ownerName = (colOwnerName !== -1 ? norm(r[colOwnerName]) : '') || 'مالك مسجل من الماستر شيت';
     const ownerPhone = (colOwnerPhone !== -1 ? norm(r[colOwnerPhone]) : '') || 'غير مسجل بالشيت';
-    const publicNotes =
-      (colNotes !== -1 ? norm(r[colNotes]) : '') ||
-      `وحدة مستوردة من تبويب "${tab.title}" في Admin Master Mother Database.`;
+    const publicNotes = colNotes !== -1 ? norm(r[colNotes]) : '';
+
+    // Every filled column of the row, with its real header — except owner PII and links.
+    const privateCols = new Set([colOwnerName, colOwnerPhone].filter((c) => c !== -1));
+    const sourceFields: Array<{ label: string; value: string }> = [];
+    rows[headerIdx].forEach((rawHeader, ci) => {
+      const label = norm(rawHeader);
+      const value = norm(r[ci]);
+      if (!label || !value || privateCols.has(ci)) return;
+      const lh = label.toLowerCase();
+      if (value.includes('http') || /رقم|تواصل|مالك|تليفون|موبايل|هاتف|phone|mobile|whats|واتس/.test(lh)) return;
+      if (/^•+$/.test(value)) return; // redacted on the server for non-admins
+      sourceFields.push({ label, value });
+    });
+    const utilitiesKnown = [colWater, colElec, colGas, colElevator, colGarage].some((c) => c !== -1);
 
     const statusRaw = colStatus !== -1 ? normLower(r[colStatus]) : '';
     const status: UnitStatus = statusRaw.includes('مباع')
@@ -348,7 +371,7 @@ function parseUnitsFromTab(
       is_featured: isFeatured,
       status,
       price_rating: priceRating,
-      area_sqm: Math.max(10, Math.min(50000, area)),
+      area_sqm: Math.max(0, Math.min(50000, area)),
       floor,
       rooms: Math.max(0, Math.min(50, rooms)),
       bathrooms: Math.max(0, Math.min(30, baths)),
@@ -356,15 +379,33 @@ function parseUnitsFromTab(
       down_payment_egp: Math.max(0, Math.min(1_000_000_000, priceEgp)),
       installment_years: 0,
       utilities: {
-        water: colWater !== -1 ? parseBoolYes(r[colWater]) : true,
+        water: colWater !== -1 ? parseBoolYes(r[colWater]) : false,
         water_meter_type:
-          colWater !== -1 && norm(r[colWater]).includes('خاص') ? 'عداد خاص' : 'عداد عمومي',
-        electricity: colElec !== -1 ? parseBoolYes(r[colElec]) : true,
+          colWater !== -1
+            ? norm(r[colWater]).includes('خاص')
+              ? 'عداد خاص'
+              : norm(r[colWater]).includes('عموم')
+                ? 'عداد عمومي'
+                : undefined
+            : undefined,
+        electricity: colElec !== -1 ? parseBoolYes(r[colElec]) : false,
         gas: colGas !== -1 ? parseBoolYes(r[colGas]) : false,
         elevator: colElevator !== -1 ? parseBoolYes(r[colElevator]) : false,
         garage: colGarage !== -1 ? parseBoolYes(r[colGarage]) : false,
       },
       public_notes: publicNotes,
+      source_fields: sourceFields,
+      source_tab: tab.title,
+      sheet_row: i,
+      sheet_flags: tabFlags
+        ? {
+            duplicate: tabFlags.some((f) => f.row === i && f.kind === 'dup'),
+            error_cols: tabFlags
+              .filter((f) => f.row === i && f.kind === 'err')
+              .map((f) => norm(rows[headerIdx][f.col]) || `عمود ${f.col + 1}`),
+          }
+        : undefined,
+      utilities_known: utilitiesKnown,
       private_admin_notes: `مستورد من تبويب ${tab.title} — رقم المالك معزول للأدمن فقط.`,
       owner_name: ownerName,
       owner_phone: ownerPhone,
@@ -393,7 +434,7 @@ export interface ParsedMasterMotherWorkbook {
 
 export async function readMasterMotherDatabaseSheet(
   sheetUrlOrId: string,
-  accessToken: string,
+  accessToken?: string | null,
   driveIndex?: DrivePhotoIndex
 ): Promise<ParsedMasterMotherWorkbook> {
   const spreadsheetId = extractSpreadsheetId(sheetUrlOrId);
@@ -401,8 +442,28 @@ export async function readMasterMotherDatabaseSheet(
     throw new Error('يرجى لصق رابط شيت Admin Master Mother Database الصحيح.');
   }
 
-  const workbook = await fetchMasterWorkbookFromGoogleSheets(spreadsheetId, accessToken);
+  let workbook;
+  if (accessToken) {
+    try {
+      workbook = await fetchMasterWorkbookFromGoogleSheets(spreadsheetId, accessToken);
+    } catch {
+      workbook = await fetchPublicGoogleWorkbookFromServer(sheetUrlOrId);
+    }
+  } else {
+    workbook = await fetchPublicGoogleWorkbookFromServer(sheetUrlOrId);
+  }
+  return parseMasterMotherWorkbook(workbook, driveIndex);
+}
 
+/** Pure parser of an already-read mother workbook (also used by tests). */
+export function parseMasterMotherWorkbook(
+  workbook: {
+    spreadsheetTitle: string;
+    tabs: Array<{ title: string; rows: string[][] }>;
+    cellFlags?: Array<{ title: string; cells: Array<{ row: number; col: number; kind: 'dup' | 'err' }> }>;
+  },
+  driveIndex?: DrivePhotoIndex
+): ParsedMasterMotherWorkbook {
   // 1. Parse sales range allocations (prefer Index tab first)
   let allocations: Array<SalesRangeAllocation & { assigned_email?: string }> = [];
   const orderedTabs = [...workbook.tabs].sort((a, b) => {
@@ -428,7 +489,10 @@ export async function readMasterMotherDatabaseSheet(
     if (lower.includes('index') || lower.includes('analysis') || lower.includes('dashboard')) {
       continue;
     }
-    const parsed = parseUnitsFromTab(tab, nextId, allocations, driveIndex);
+    const tabFlags = workbook.cellFlags
+      ? workbook.cellFlags.find((f) => f.title === tab.title)?.cells ?? []
+      : undefined;
+    const parsed = parseUnitsFromTab(tab, nextId, allocations, driveIndex, tabFlags);
     for (const u of parsed) {
       if (units.length >= 3000) break;
       const key = u.code.toUpperCase();

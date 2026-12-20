@@ -64,3 +64,37 @@
 ::-webkit-scrollbar-thumb:hover {
   background: rgba(212, 175, 55, 0.45);
 }
+
+/* Dual-thumb range slider used by the unit filters panel */
+.tdh-range input[type='range'] {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 28px;
+  margin: 0;
+  background: none;
+  pointer-events: none;
+  -webkit-appearance: none;
+  appearance: none;
+}
+.tdh-range input[type='range']::-webkit-slider-runnable-track { background: none; }
+.tdh-range input[type='range']::-webkit-slider-thumb {
+  pointer-events: auto;
+  -webkit-appearance: none;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: #fff;
+  border: 3px solid #d4af37;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.25);
+  cursor: grab;
+}
+.tdh-range input[type='range']::-moz-range-thumb {
+  pointer-events: auto;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #fff;
+  border: 3px solid #d4af37;
+  cursor: grab;
+}

@@ -23,10 +23,12 @@ import {
   TEAM_LABELS_AR,
   type DemoUserProfile,
   type Lead,
+  type LeadOrigin,
   type LeadStatus,
   type TeamId,
 } from '../types';
 import { formatEgp } from '../utils/format';
+import { getLeadOrigin } from '../utils/leadOrigin';
 import { matchesAnyField } from '../utils/searchNormalize';
 
 export interface LeadFeedbackSubmitPayload {
@@ -142,6 +144,8 @@ export function LeadsTab({
   const [filterMode, setFilterMode] = useState<'ALL' | 'HOT' | 'SCHEDULED' | LeadStatus>('ALL');
   const [teamFilter, setTeamFilter] = useState<'ALL' | TeamId>('ALL');
   const [salesFilter, setSalesFilter] = useState<string>('ALL');
+  const [originFilter, setOriginFilter] = useState<'ALL' | LeadOrigin>('ALL');
+  const [channelFilter, setChannelFilter] = useState<string>('ALL');
   const [expandedHistoryIds, setExpandedHistoryIds] = useState<Record<number, boolean>>({});
   const [copiedId, setCopiedId] = useState<number | null>(null);
 
@@ -190,17 +194,53 @@ export function LeadsTab({
     );
   }, [leads, isManagerOrExec, isTeamLeader, currentUser]);
 
+  // Only the sales manager (or admin / CEO) distributes leads — straight to the reps.
+  // Team leaders follow up with their team; they don't redistribute.
   const assignableReps = useMemo(() => {
-    const active = teamUsers.filter((u) => u.is_active && u.role !== 'VIEWER');
-    if (isManagerOrExec) return active;
-    if (isTeamLeader && currentUser.team_id) {
-      return active.filter((u) => u.team_id === currentUser.team_id || u.id === currentUser.id);
+    if (!isManagerOrExec) return [];
+    return teamUsers.filter((u) => u.is_active && u.role !== 'VIEWER');
+  }, [teamUsers, isManagerOrExec]);
+
+  // Lead origin: brought by the rep himself vs distributed by the sales manager.
+  const originCounts = useMemo(() => {
+    let own = 0;
+    let dist = 0;
+    for (const l of scopedLeads) {
+      if (getLeadOrigin(l) === 'OWN') own += 1;
+      else dist += 1;
     }
-    return [];
-  }, [teamUsers, isManagerOrExec, isTeamLeader, currentUser]);
+    return { ALL: scopedLeads.length, OWN: own, DISTRIBUTED: dist };
+  }, [scopedLeads]);
+
+  /** Sub-filter: who distributed it, or which channel an own lead came from. */
+  const channelOf = (l: Lead) =>
+    getLeadOrigin(l) === 'DISTRIBUTED'
+      ? l.assigned_by_name || 'السيلز مانجر'
+      : l.origin_channel || 'غير محدد';
+
+  const channelOptions = useMemo(() => {
+    if (originFilter === 'ALL') return [];
+    const map = new Map<string, number>();
+    for (const l of scopedLeads) {
+      if (getLeadOrigin(l) !== originFilter) continue;
+      const c = channelOf(l);
+      map.set(c, (map.get(c) || 0) + 1);
+    }
+    return Array.from(map.entries()).sort((a, b) => b[1] - a[1]);
+  }, [scopedLeads, originFilter]);
+
+  const originScoped = useMemo(
+    () =>
+      scopedLeads.filter((l) => {
+        if (originFilter !== 'ALL' && getLeadOrigin(l) !== originFilter) return false;
+        if (originFilter !== 'ALL' && channelFilter !== 'ALL' && channelOf(l) !== channelFilter) return false;
+        return true;
+      }),
+    [scopedLeads, originFilter, channelFilter]
+  );
 
   const filtered = useMemo(() => {
-    return scopedLeads.filter((l) => {
+    return originScoped.filter((l) => {
       if (filterMode === 'HOT' && !l.is_hot) return false;
       else if (filterMode === 'SCHEDULED' && !l.next_followup_at) return false;
       else if (
@@ -229,7 +269,7 @@ export function LeadsTab({
         search
       );
     });
-  }, [scopedLeads, filterMode, teamFilter, salesFilter, search]);
+  }, [originScoped, filterMode, teamFilter, salesFilter, search]);
 
   const openCount = useMemo(
     () =>
@@ -239,9 +279,9 @@ export function LeadsTab({
 
   const counts = useMemo(() => {
     const map = {
-      ALL: scopedLeads.length,
-      HOT: scopedLeads.filter((l) => l.is_hot).length,
-      SCHEDULED: scopedLeads.filter((l) => Boolean(l.next_followup_at)).length,
+      ALL: originScoped.length,
+      HOT: originScoped.filter((l) => l.is_hot).length,
+      SCHEDULED: originScoped.filter((l) => Boolean(l.next_followup_at)).length,
     };
     const byStatus: Record<LeadStatus, number> = {
       جديد: 0,
@@ -252,11 +292,44 @@ export function LeadsTab({
       'غير مهتم': 0,
       'ميزانية قليلة': 0,
     };
-    for (const l of scopedLeads) {
+    for (const l of originScoped) {
       if (l.status in byStatus) byStatus[l.status] += 1;
     }
     return { ...map, ...byStatus };
-  }, [scopedLeads]);
+  }, [originScoped]);
+
+  const isRep = !canManageTeam;
+  const originCards: Array<{
+    key: 'ALL' | LeadOrigin;
+    label: string;
+    hint: string;
+    mark: string;
+    iconCls: string;
+  }> = [
+    {
+      key: 'ALL',
+      label: 'كل الليدز',
+      hint: isRep ? 'كل اللي في الريبورت بتاعك' : 'في كل الفرق',
+      mark: '∑',
+      iconCls: 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-200',
+    },
+    {
+      key: 'DISTRIBUTED',
+      label: isRep ? 'موزّعة عليّ' : 'موزّعة',
+      hint: isRep ? 'وزّعها السيلز مانجر عليك' : 'وزّعها السيلز مانجر على السيلز',
+      mark: '↓',
+      iconCls: 'bg-blue-100 text-blue-800 dark:bg-blue-500/20 dark:text-blue-200',
+    },
+    {
+      key: 'OWN',
+      label: isRep ? 'ليدز بتاعتي' : 'ليدز شخصية للسيلز',
+      hint: isRep
+        ? 'فيسبوك، واتساب، أو اتواصلوا معاك وسجّلتهم'
+        : 'جابها السيلز بنفسه — مش بتتوزع',
+      mark: '+',
+      iconCls: 'bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:text-amber-200',
+    },
+  ];
 
   const openFeedbackModal = (lead: Lead) => {
     setFeedbackTarget(lead);
@@ -459,6 +532,70 @@ export function LeadsTab({
           )}
         </div>
 
+        {/* Lead origin: distributed by the sales manager vs brought by the rep */}
+        <div className="space-y-2">
+          <span className="text-xs font-bold text-slate-500 dark:text-slate-400">مصدر الليد</span>
+          <div role="group" aria-label="مصدر الليد" className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+            {originCards.map((c) => {
+              const on = originFilter === c.key;
+              return (
+                <button
+                  key={c.key}
+                  type="button"
+                  aria-pressed={on}
+                  onClick={() => {
+                    setOriginFilter(c.key);
+                    setChannelFilter('ALL');
+                  }}
+                  className={`flex items-center gap-3 text-right min-h-[64px] px-3 py-2.5 rounded-2xl border transition-colors cursor-pointer ${
+                    on
+                      ? 'border-slate-900 bg-slate-50 ring-1 ring-slate-900 dark:border-[#D4AF37] dark:ring-[#D4AF37] dark:bg-[#0F172A]'
+                      : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0F172A] hover:border-[#D4AF37]'
+                  }`}
+                >
+                  <span
+                    aria-hidden="true"
+                    className={`w-10 h-10 shrink-0 rounded-xl flex items-center justify-center text-base font-extrabold ${c.iconCls}`}
+                  >
+                    {c.mark}
+                  </span>
+                  <span className="flex-1 min-w-0">
+                    <span className="block text-sm font-extrabold text-slate-900 dark:text-white">{c.label}</span>
+                    <span className="block text-[11px] text-slate-500 dark:text-slate-400 truncate">{c.hint}</span>
+                  </span>
+                  <span className="text-lg font-extrabold font-mono-tabular text-slate-900 dark:text-white">
+                    {originCounts[c.key]}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+          {channelOptions.length > 1 && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400">
+                {originFilter === 'DISTRIBUTED' ? 'وزّعها:' : 'جات منين:'}
+              </span>
+              {[['ALL', originCounts[originFilter as LeadOrigin]] as [string, number], ...channelOptions].map(
+                ([name, n]) => (
+                  <button
+                    key={name}
+                    type="button"
+                    aria-pressed={channelFilter === name}
+                    onClick={() => setChannelFilter(name)}
+                    className={`px-3 min-h-[34px] rounded-xl text-xs font-bold whitespace-nowrap cursor-pointer ${
+                      channelFilter === name
+                        ? 'bg-slate-900 text-white dark:bg-[#D4AF37] dark:text-[#0F172A]'
+                        : 'bg-slate-100 dark:bg-[#0F172A] text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    {name === 'ALL' ? 'الكل' : name} ({n})
+                  </button>
+                )
+              )}
+            </div>
+          )}
+        </div>
+
         {/* Horizontal Filter Tabs */}
         <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
           <button
@@ -539,6 +676,8 @@ export function LeadsTab({
               setFilterMode('ALL');
               setTeamFilter('ALL');
               setSalesFilter('ALL');
+              setOriginFilter('ALL');
+              setChannelFilter('ALL');
             }}
             className="px-4 min-h-[44px] rounded-xl bg-[#D4AF37] hover:bg-[#c5a02e] text-[#0F172A] text-xs font-extrabold cursor-pointer"
           >
@@ -554,12 +693,46 @@ export function LeadsTab({
             const latestFb = history[0];
             const isExpanded = Boolean(expandedHistoryIds[lead.id]);
             const teamLabel = TEAM_LABELS_AR[lead.team_id || 'independent'];
+            const origin = getLeadOrigin(lead);
+            const isOwnLead = origin === 'OWN';
+            const bandTitle = isOwnLead
+              ? canManageTeam
+                ? `ليد شخصي لـ ${lead.assigned_sales_name}`
+                : 'ليد بتاعك'
+              : canManageTeam
+                ? `موزّع على ${lead.assigned_sales_name}`
+                : 'موزّع عليك';
+            const bandMeta = [
+              isOwnLead ? lead.origin_channel : `من ${lead.assigned_by_name || 'السيلز مانجر'}`,
+              lead.lead_date,
+              isOwnLead && canManageTeam ? 'مش بيتوزع' : '',
+            ]
+              .filter(Boolean)
+              .join(' · ');
 
             return (
               <article
                 key={lead.id}
-                className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#1E293B] p-4 sm:p-5 space-y-3 shadow-xs"
+                className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#1E293B] p-4 sm:p-5 space-y-3 shadow-xs overflow-hidden"
               >
+                <div
+                  className={`-mx-4 sm:-mx-5 -mt-4 sm:-mt-5 px-4 sm:px-5 py-2 flex items-center gap-2 text-xs ${
+                    isOwnLead
+                      ? 'bg-amber-50 text-amber-900 dark:bg-amber-500/10 dark:text-amber-200'
+                      : 'bg-blue-50 text-blue-900 dark:bg-blue-500/10 dark:text-blue-200'
+                  }`}
+                >
+                  <span
+                    aria-hidden="true"
+                    className={`w-6 h-6 shrink-0 rounded-lg flex items-center justify-center text-white text-xs font-extrabold ${
+                      isOwnLead ? 'bg-amber-700' : 'bg-blue-800'
+                    }`}
+                  >
+                    {isOwnLead ? '+' : '↓'}
+                  </span>
+                  <span className="font-extrabold">{bandTitle}</span>
+                  {bandMeta && <span className="opacity-80 truncate">{bandMeta}</span>}
+                </div>
                 {/* Top Row: #Ref + Client Name + Status Badges */}
                 <div className="flex items-start justify-between gap-2.5">
                   <div className="min-w-0">
@@ -681,8 +854,10 @@ export function LeadsTab({
                 </div>
 
                 {/* Leader / Manager Assignment Bar */}
-                {canManageTeam && assignableReps.length > 0 && (
+                {canManageTeam && (
                   <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                    {assignableReps.length > 0 && !isOwnLead && (
+                    <>
                     <label className="inline-flex items-center gap-1 text-[11px] font-bold text-slate-500 dark:text-slate-400 shrink-0">
                       <UserCheck className="w-3.5 h-3.5 text-[#D4AF37]" />
                       <span>إسناد للسيلز:</span>
@@ -705,6 +880,8 @@ export function LeadsTab({
                         </option>
                       ))}
                     </select>
+                    </>
+                    )}
 
                     <select
                       aria-label={`تغيير سريع لحالة ${lead.client_name}`}

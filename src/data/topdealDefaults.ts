@@ -1,3 +1,4 @@
+import { REP_REPORT_SHEETS, repReportSheetUrl } from './repReportSheets';
 import type {
   CodeMatrixEntry,
   DemoUserProfile,
@@ -25,8 +26,25 @@ export const DEFAULT_RESPONDER_FORM_URL =
 
 export const DEFAULT_FARAH_SHEET_ID = '1kswmTcnTylsk436UPzN-c1duklon9hANeslIIUfElog';
 export const DEFAULT_FARAH_SHEET_URL =
-  'https://docs.google.com/spreadsheets/d/1kswmTcnTylsk436UPzN-c1duklon9hANeslIIUfElog/edit?gid=1449671586#gid=1449671586';
-export const DEFAULT_ABDO_SHEET_URL = '';
+  'https://docs.google.com/spreadsheets/d/1kswmTcnTyIsk436UPzN-c1dukIon9hANEslIIUfEIog/edit';
+export const DEFAULT_ABDO_SHEET_URL =
+  'https://docs.google.com/spreadsheets/d/1z0jlPU3xwJNQcl12imP226TDVWJFhvEpmBfRa3g19mc/edit';
+
+/**
+ * Old sheet IDs that were saved with typos (l ↔ I). Any saved link that still holds one
+ * (localStorage / Firestore app_meta / sales_report_configs) is silently repaired.
+ */
+const BROKEN_SHEET_ID_FIXES: Record<string, string> = {
+  '1kswmTcnTylsk436UPzN-c1duklon9hANeslIIUfElog': '1kswmTcnTyIsk436UPzN-c1dukIon9hANEslIIUfEIog',
+};
+
+export function repairKnownSheetUrl(url: string | undefined | null): string {
+  let out = String(url || '').trim();
+  for (const [bad, good] of Object.entries(BROKEN_SHEET_ID_FIXES)) {
+    if (out.includes(bad)) out = out.split(bad).join(good);
+  }
+  return out;
+}
 
 export const IMG_LIVING = '/src/assets/images/shorouk_luxury_living_1796560041409.jpg';
 export const IMG_FACADE = '/src/assets/images/shorouk_compound_facade_1796560042065.jpg';
@@ -235,10 +253,11 @@ export function createSeedTeamMembers(): Omit<DemoUserProfile, 'id' | 'username'
     },
     {
       email: 'saif@topdeal.investments',
-      display_name: 'م. سيف الدين (saif)',
+      display_name: 'م. سيف الدين',
       role: 'SALES',
-      sales_alias: 'saif',
-      title_ar: 'مدير المبيعات (يتابع فريق عبده + فريق فرح + بدون فريق)',
+      // NB: the sheets' "saif" is Seif Ahmed (sales rep), not the sales manager.
+      sales_alias: 'Seif Eldin',
+      title_ar: 'مدير المبيعات (يوزّع الليدز ويتابع فريق عبده + فريق فرح + بدون فريق)',
       team_id: 'independent',
       org_role: 'SALES_MANAGER',
       allowed_pages: [
@@ -255,6 +274,19 @@ export function createSeedTeamMembers(): Omit<DemoUserProfile, 'id' | 'username'
       ],
       can_add_sales_leads: true,
       allowed_report_emails: ['ALL'],
+      is_active: true,
+      responder_form_url: DEFAULT_RESPONDER_FORM_URL,
+    },
+    {
+      email: 'seif.ahmed@topdeal.investments',
+      display_name: 'سيف أحمد',
+      role: 'SALES',
+      sales_alias: 'saif',
+      title_ar: 'استشاري مبيعات — بدون فريق (نطاق 201–250)',
+      team_id: 'independent',
+      org_role: 'SALES_REP',
+      allowed_pages: ['sales_reports', 'leads', 'ai_matcher', 'presentation_booking', 'featured', 'finished', 'phone_requests', 'master_db'],
+      can_add_sales_leads: false,
       is_active: true,
       range_start: 201,
       range_end: 250,
@@ -466,7 +498,7 @@ export function createSeedSalesAllocations(): Array<SalesRangeAllocation & { ass
     ['Abdo Taha', 'Abdo Taha', 51, 100, 'Connected', 19],
     ['M.Ayman', 'M.Ayman', 101, 150, 'Connected', 31, 'ayman@topdeal.investments'],
     ['Badawy', 'Badawy', 151, 200, 'Connected', 22],
-    ['saif', 'saif', 201, 250, 'Connected', 38, 'saif@topdeal.investments'],
+    ['saif', 'saif', 201, 250, 'Connected', 38, 'seif.ahmed@topdeal.investments'],
     ['CO.', 'CO.', 251, 300, 'Connected', 14],
     ['Farah Hammam', 'Farah Hammam', 301, 350, 'Connected', 27],
     ['Hossam', 'Hossam', 351, 400, 'Connected', 18],
@@ -577,7 +609,7 @@ export function createSeedUnits(): SeedUnitItem[] {
       owner_phone: '01018874320',
       assigned_sales_id: 'saif_topdeal_investments',
       assigned_sales_email: 'saif@topdeal.investments',
-      assigned_sales_name: 'م. سيف الدين (saif)',
+      assigned_sales_name: 'م. سيف الدين',
       cover_image_url: IMG_FACADE,
       gallery_urls: [IMG_FACADE, IMG_LIVING, IMG_MASTER, IMG_KITCHEN],
       created_at: '2026-11-29T09:00:00Z',
@@ -737,7 +769,7 @@ export function createSeedUnits(): SeedUnitItem[] {
       owner_phone: '01007654128',
       assigned_sales_id: 'saif_topdeal_investments',
       assigned_sales_email: 'saif@topdeal.investments',
-      assigned_sales_name: 'م. سيف الدين (saif)',
+      assigned_sales_name: 'م. سيف الدين',
       cover_image_url: IMG_HALF,
       gallery_urls: [IMG_HALF, IMG_FACADE, IMG_VILLA],
       created_at: '2026-12-04T11:20:00Z',
@@ -798,7 +830,7 @@ export function createSeedLeads(): SeedLeadItem[] {
       assigned_sales_email: 'farah@topdeal.investments',
       assigned_sales_name: 'Farah Hammam',
       team_id: 'farah',
-      assigned_by_name: 'م. سيف الدين (saif)',
+      assigned_by_name: 'م. سيف الدين',
       is_hot: true,
       is_near: true,
       next_followup_at: '2026-12-18T23:35',
@@ -845,7 +877,7 @@ export function createSeedLeads(): SeedLeadItem[] {
       assigned_sales_email: 'farah@topdeal.investments',
       assigned_sales_name: 'Farah Hammam',
       team_id: 'farah',
-      assigned_by_name: 'م. سيف الدين (saif)',
+      assigned_by_name: 'م. سيف الدين',
       is_hot: false,
       is_near: false,
       next_followup_at: null,
@@ -1010,7 +1042,7 @@ export function createSeedLeads(): SeedLeadItem[] {
       assigned_sales_email: 'kamel@topdeal.investments',
       assigned_sales_name: 'كامل علاء',
       team_id: 'independent',
-      assigned_by_name: 'م. سيف الدين (saif)',
+      assigned_by_name: 'م. سيف الدين',
       is_hot: false,
       is_near: false,
       next_followup_at: '2026-12-19T17:00',
@@ -1043,7 +1075,7 @@ export function createSeedLeads(): SeedLeadItem[] {
       assigned_sales_email: 'maher@topdeal.investments',
       assigned_sales_name: 'محمود ماهر',
       team_id: 'independent',
-      assigned_by_name: 'م. سيف الدين (saif)',
+      assigned_by_name: 'م. سيف الدين',
       is_hot: false,
       is_near: true,
       next_followup_at: '2026-12-17T18:30',
@@ -1076,7 +1108,7 @@ export function createSeedLeads(): SeedLeadItem[] {
       assigned_sales_email: 'ismail@topdeal.investments',
       assigned_sales_name: 'محمد إسماعيل',
       team_id: 'independent',
-      assigned_by_name: 'م. سيف الدين (saif)',
+      assigned_by_name: 'م. سيف الدين',
       is_hot: false,
       is_near: false,
       next_followup_at: null,
@@ -1157,7 +1189,7 @@ export function createSeedSalesTasks(): SalesTaskItem[] {
       assigned_to_name: 'محمود ماهر',
       team_id: 'independent',
       assigned_by_email: 'saif@topdeal.investments',
-      assigned_by_name: 'م. سيف الدين (saif)',
+      assigned_by_name: 'م. سيف الدين',
       due_date: '2026-12-17',
       priority: 'MEDIUM',
       status: 'PENDING',
@@ -1176,7 +1208,7 @@ export function createSeedSalesEvaluations(): SalesEvaluationItem[] {
       target_name: 'Abdo Taha',
       team_id: 'abdo',
       evaluator_email: 'saif@topdeal.investments',
-      evaluator_name: 'م. سيف الدين (saif)',
+      evaluator_name: 'م. سيف الدين',
       evaluator_role_label: 'مدير المبيعات',
       rating: 5,
       note: 'أداء ممتاز من فريق عبده في تحويل العملاء إلى معاينات (18 معاينة حتى الآن، خاصة محمد أيمن 10 معاينات). مطلوب التركيز مع أحمد دسوقي لرفع المعاينات.',
@@ -1190,7 +1222,7 @@ export function createSeedSalesEvaluations(): SalesEvaluationItem[] {
       target_name: 'Farah Hammam',
       team_id: 'farah',
       evaluator_email: 'saif@topdeal.investments',
-      evaluator_name: 'م. سيف الدين (saif)',
+      evaluator_name: 'م. سيف الدين',
       evaluator_role_label: 'مدير المبيعات',
       rating: 4,
       note: 'متابعة قوية من فرح لشيت Farah_lead_report وتغطية إعلانات عالية (175 إعلان). التركيز هذا الأسبوع على تحويل عملاء محمود توفيق (46 عميل) إلى معاينات فعلية.',
@@ -1537,6 +1569,10 @@ export const PRESENTATION_EMPLOYEES_DIRECTORY: Record<
   'mahmoudtawfi22@gmail.com': { name: 'Mahmoud Tawfi', role: 'employee', team_id: 'farah', org_role: 'SALES_REP' },
   'muhraehabtopdeal9078@gmail.com': { name: 'Muhra Ehab', role: 'employee', team_id: 'farah', org_role: 'SALES_REP' },
   'farahsayed801@gmail.com': { name: 'Farah Sayed', role: 'employee', team_id: 'farah', org_role: 'TEAM_LEADER' },
+  'mohamedismailtopdeal@gmail.com': { name: 'M.Ismail', role: 'employee', team_id: 'independent', org_role: 'SALES_REP' },
+  'mahmoudmaherfouad@gmail.com': { name: 'Mahmoud Maher', role: 'employee', team_id: 'independent', org_role: 'SALES_REP' },
+  'mohamedaymantopdeal@gmail.com': { name: 'M.Ayman', role: 'employee', team_id: 'abdo', org_role: 'SALES_REP' },
+  'a7med7azem30@gmail.com': { name: 'Ahmed desoky', role: 'employee', team_id: 'abdo', org_role: 'SALES_REP' },
 };
 
 export function createSeedPresentationBookings(): PresentationBooking[] {
@@ -1612,7 +1648,7 @@ export function toGoogleFormEditUrl(url: string): string {
   return trimmed;
 }
 
-export const SALES_REPORT_FIXED_CONFIGS: SalesReportFixedConfig[] = [
+const RAW_SALES_REPORT_CONFIGS: SalesReportFixedConfig[] = [
   {
     rep_key: 'abdo_taha',
     sales_email: 'abdo@topdeal.investments',
@@ -1758,10 +1794,10 @@ export const SALES_REPORT_FIXED_CONFIGS: SalesReportFixedConfig[] = [
     is_fixed: true,
   },
   {
-    rep_key: 'saif_eldin',
-    sales_email: 'saif@topdeal.investments',
+    rep_key: 'seif_ahmed',
+    sales_email: 'seif.ahmed@topdeal.investments',
     sales_name: 'saif',
-    display_name_ar: 'م. سيف الدين (Saif)',
+    display_name_ar: 'سيف أحمد (Saif)',
     team_id: 'independent',
     range_start: 201,
     range_end: 250,
@@ -1770,6 +1806,17 @@ export const SALES_REPORT_FIXED_CONFIGS: SalesReportFixedConfig[] = [
     is_fixed: true,
   },
 ];
+
+/** Fixed per-rep configs, with each rep's own report sheet + inspections form attached. */
+export const SALES_REPORT_FIXED_CONFIGS: SalesReportFixedConfig[] = RAW_SALES_REPORT_CONFIGS.map((c) => {
+  const rep = REP_REPORT_SHEETS.find((r) => r.rep_key === c.rep_key);
+  if (!rep) return c;
+  return {
+    ...c,
+    report_sheet_url: repReportSheetUrl(rep),
+    inspection_form_url: rep.inspection_form_url || c.inspection_form_url,
+  };
+});
 
 export function createSeedSalesInspections(): SalesInspectionEntry[] {
   return [

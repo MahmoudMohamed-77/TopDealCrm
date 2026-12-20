@@ -215,6 +215,7 @@ export function DashboardTab({
   const [lastAutoSyncTime, setLastAutoSyncTime] = useState<string | null>(null);
   const lastWebhookSeqRef = useRef<number>(0);
   const lastAutoPollTsRef = useRef<number>(0);
+  const masterSyncInFlightRef = useRef<boolean>(false);
 
   // Toggleable series visibility on the SQC grouped bar chart
   const [visibleSeries, setVisibleSeries] = useState({
@@ -312,23 +313,28 @@ export function DashboardTab({
     const cleanUrl = targetUrl.trim() || DEFAULT_MASTER_DASHBOARD_SHEET_URL;
     const spreadsheetId = extractSpreadsheetId(cleanUrl);
     if (!spreadsheetId) {
-      setSheetError('يرجى لصق رابط Google Sheet صحيح (أو معرف الجدول Spreadsheet ID).');
+      if (!silent) {
+        setSheetError('يرجى لصق رابط Google Sheet صحيح (أو معرف الجدول Spreadsheet ID).');
+      }
       return;
     }
 
-    setSyncingSheet(true);
-    setSheetError(null);
+    if (!silent) setSyncingSheet(true);
+    if (!silent) setSheetError(null);
     try {
       const loaded = await fetchMasterWorkbookFromGoogleSheets(spreadsheetId, accessToken);
       applyLoadedWorkbook(loaded, cleanUrl, silent);
+      setSheetError(null);
+      setLastAutoSyncTime(new Date().toISOString());
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'تعذر قراءة جدول البيانات من Google Sheets.';
-      setSheetError(msg);
-      if (!silent) {
+      const publicOk = await syncPublicSharedWorkbook(cleanUrl, silent);
+      if (!publicOk && !silent) {
+        const msg = err instanceof Error ? err.message : 'تعذر قراءة جدول البيانات من Google Sheets.';
+        setSheetError(msg);
         onToast?.(msg, 'error');
       }
     } finally {
-      setSyncingSheet(false);
+      if (!silent) setSyncingSheet(false);
     }
   };
 
@@ -378,33 +384,36 @@ export function DashboardTab({
     let active = true;
 
     const runMasterAutoSync = async () => {
-      if (!active) return;
+      if (!active || masterSyncInFlightRef.current) return;
       const targetUrl = sheetUrlInput || DEFAULT_MASTER_DASHBOARD_SHEET_URL;
       const now = Date.now();
       if (now - lastAutoPollTsRef.current < 12_000) return;
       lastAutoPollTsRef.current = now;
-
+      masterSyncInFlightRef.current = true;
       try {
-        const wh = await fetchSheetsWebhookUpdates(lastWebhookSeqRef.current);
-        if (!active) return;
-        if (wh.seq > lastWebhookSeqRef.current) {
-          lastWebhookSeqRef.current = wh.seq;
-          if (wh.workbooks.master && wh.workbooks.master.tabs?.length > 0) {
-            applyLoadedWorkbook(wh.workbooks.master, targetUrl, true);
-            setSheetError(null);
-            setLastAutoSyncTime(wh.workbooks.master.fetchedAt || new Date().toISOString());
-            return;
+        try {
+          const wh = await fetchSheetsWebhookUpdates(lastWebhookSeqRef.current);
+          if (!active) return;
+          if (wh.seq > lastWebhookSeqRef.current) {
+            lastWebhookSeqRef.current = wh.seq;
+            if (wh.workbooks.master && wh.workbooks.master.tabs?.length > 0) {
+              applyLoadedWorkbook(wh.workbooks.master, targetUrl, true);
+              setSheetError(null);
+              setLastAutoSyncTime(wh.workbooks.master.fetchedAt || new Date().toISOString());
+              return;
+            }
           }
+        } catch {
+          // Ignore transient webhook polling errors
         }
-      } catch {
-        // Ignore transient webhook polling errors
-      }
 
-      if (googleToken) {
-        await syncWorkbookWithToken(googleToken, targetUrl, true);
-        if (active) setLastAutoSyncTime(new Date().toISOString());
-      } else {
-        await syncPublicSharedWorkbook(targetUrl, true);
+        if (googleToken) {
+          await syncWorkbookWithToken(googleToken, targetUrl, true);
+        } else {
+          await syncPublicSharedWorkbook(targetUrl, true);
+        }
+      } finally {
+        masterSyncInFlightRef.current = false;
       }
     };
 

@@ -1,4 +1,7 @@
 import crypto from 'crypto';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
 import type { IncomingHttpHeaders } from 'http';
 
 export type WebhookSourceType = 'master' | 'farah' | 'abdo' | 'sales_rep' | 'form';
@@ -38,11 +41,66 @@ const MAX_EVENTS = 300;
 const MAX_TABS_PER_WORKBOOK = 35;
 const MAX_ROWS_PER_TAB = 6000;
 const MAX_COLS_PER_ROW = 50;
+const PERSIST_STATE_PATH = path.join(os.tmpdir(), 'topdeal_sheets_webhook_state.json');
 
+let stateLoaded = false;
 let eventSeq = 0;
 let lastUpdatedAt: string | null = null;
 const workbookSnapshots = new Map<string, WebhookWorkbookSnapshot>();
 const recentEvents: WebhookSheetEvent[] = [];
+
+function ensureStateLoaded() {
+  if (stateLoaded) return;
+  stateLoaded = true;
+  try {
+    if (!fs.existsSync(PERSIST_STATE_PATH)) return;
+    const raw = fs.readFileSync(PERSIST_STATE_PATH, 'utf8');
+    if (!raw) return;
+    const parsed = JSON.parse(raw) as {
+      eventSeq?: number;
+      lastUpdatedAt?: string | null;
+      workbooks?: Array<[string, WebhookWorkbookSnapshot]>;
+      events?: WebhookSheetEvent[];
+    };
+    if (typeof parsed.eventSeq === 'number' && Number.isFinite(parsed.eventSeq)) {
+      eventSeq = parsed.eventSeq;
+    }
+    if (typeof parsed.lastUpdatedAt === 'string' || parsed.lastUpdatedAt === null) {
+      lastUpdatedAt = parsed.lastUpdatedAt;
+    }
+    if (Array.isArray(parsed.workbooks)) {
+      for (const entry of parsed.workbooks) {
+        if (Array.isArray(entry) && typeof entry[0] === 'string' && entry[1]) {
+          workbookSnapshots.set(entry[0], entry[1]);
+        }
+      }
+    }
+    if (Array.isArray(parsed.events)) {
+      recentEvents.push(...parsed.events.slice(-MAX_EVENTS));
+    }
+  } catch {
+    // Ignore corrupted or inaccessible tmp state
+  }
+}
+
+function persistState() {
+  try {
+    const tmpWritePath = `${PERSIST_STATE_PATH}.${process.pid}.tmp`;
+    fs.writeFileSync(
+      tmpWritePath,
+      JSON.stringify({
+        eventSeq,
+        lastUpdatedAt,
+        workbooks: Array.from(workbookSnapshots.entries()),
+        events: recentEvents.slice(-MAX_EVENTS),
+      }),
+      'utf8'
+    );
+    fs.renameSync(tmpWritePath, PERSIST_STATE_PATH);
+  } catch {
+    // Ignore non-writable tmp environments
+  }
+}
 
 function clampText(val: unknown, maxLen = 500): string {
   const s = String(val ?? '').trim();
@@ -136,6 +194,7 @@ export function ingestSheetsWebhookPayload(body: unknown): {
   tabsCount: number;
   eventsAdded: number;
 } {
+  ensureStateLoaded();
   const payload =
     body && typeof body === 'object' && !Array.isArray(body)
       ? (body as Record<string, unknown>)
@@ -227,6 +286,7 @@ export function ingestSheetsWebhookPayload(body: unknown): {
     recentEvents.splice(0, recentEvents.length - MAX_EVENTS);
   }
   eventsAdded = 1;
+  persistState();
 
   return {
     seq: eventSeq,
@@ -238,6 +298,7 @@ export function ingestSheetsWebhookPayload(body: unknown): {
 }
 
 export function getSheetsWebhookSnapshot(sinceSeqRaw?: string) {
+  ensureStateLoaded();
   const sinceSeq = Number(sinceSeqRaw);
   const validSince = Number.isFinite(sinceSeq) && sinceSeq > 0 ? sinceSeq : 0;
 

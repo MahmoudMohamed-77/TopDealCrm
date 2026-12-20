@@ -1,4 +1,9 @@
 import 'dotenv/config';
+import { bearerFromHeader } from './server/firebaseTokenVerify.ts';
+import { getServiceAccountEmail, isServiceAccountConfigured } from './server/googleServiceAccount.ts';
+import { appendRepSheetEntry, type RepSheetAppendBody } from './server/repSheetWriter.ts';
+import { lookupUnitOwnerPhone } from './server/unitPhoneLookup.ts';
+import { readWorkbookForRequest } from './server/workbookAccess.ts';
 import express from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -54,7 +59,7 @@ import {
   sanitizeDriveFolderId,
 } from './server/drivePublicProxy.ts';
 import { AiMatcherHttpError, matchRequestWithGemini } from './server/aiMatcher.ts';
-import { fetchPublicGoogleWorkbook, PublicSheetHttpError } from './server/publicSheetsProxy.ts';
+import { PublicSheetHttpError } from './server/publicSheetsProxy.ts';
 import {
   getSheetsWebhookSnapshot,
   ingestSheetsWebhookPayload,
@@ -1407,7 +1412,8 @@ async function startServer() {
   app.get('/api/sheets/public-workbook', async (req, res) => {
     try {
       const urlOrId = String(req.query.url || req.query.spreadsheetId || '').trim();
-      const workbook = await fetchPublicGoogleWorkbook(urlOrId);
+      const workbook = await readWorkbookForRequest(bearerFromHeader(req.headers.authorization), urlOrId);
+      res.setHeader('Cache-Control', 'no-store');
       res.json(workbook);
     } catch (err) {
       if (err instanceof PublicSheetHttpError) {
@@ -1421,6 +1427,28 @@ async function startServer() {
             : 'تعذر قراءة جدول البيانات من Google Sheets.',
       });
     }
+  });
+
+  // --- Service account status (which email to share the sheets with) ---
+  app.get('/api/sheets/service-account', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ configured: isServiceAccountConfigured(), email: getServiceAccountEmail() });
+  });
+
+  // --- Instant (auto-approved) owner phone reveal from the Admin Master Mother Database ---
+  app.post('/api/units/owner-phone', express.json({ limit: '16kb' }), async (req, res) => {
+    const out = await lookupUnitOwnerPhone(bearerFromHeader(req.headers.authorization), req.body || {});
+    res.setHeader('Cache-Control', 'no-store');
+    res.status(out.status).json(out.json);
+  });
+
+  // --- CRM entry → append a row into the rep's own report Google Sheet ---
+  app.post('/api/sheets/rep-append', express.json({ limit: '64kb' }), async (req, res) => {
+    const out = await appendRepSheetEntry(
+      bearerFromHeader(req.headers.authorization),
+      (req.body || {}) as RepSheetAppendBody
+    );
+    res.status(out.status).json(out.json);
   });
 
   // --- Always-On Google Sheets / Forms Push Webhook (Google Apps Script) ---

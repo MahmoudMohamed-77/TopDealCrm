@@ -1,3 +1,5 @@
+import { isLoginEmailForSalesEmail } from './data/repReportSheets';
+
 export type UserRole = 'CEO' | 'ADMIN' | 'SALES' | 'VIEWER';
 
 export const VIEWER_ALLOWED_PAGES: PageKey[] = ['featured', 'finished', 'half_finished'];
@@ -328,6 +330,16 @@ export interface PropertyUnit {
   drive_photo_ids?: string[];
   drive_video_ids?: string[];
   drive_media?: DriveMediaItem[];
+  /** Every filled column of the unit's row in the Admin Master Mother Database (no owner PII). */
+  source_fields?: Array<{ label: string; value: string }>;
+  /** 0-based row of this unit in its Mother DB tab */
+  sheet_row?: number;
+  /** The Mother DB's own marks: pink phone cell = duplicate, red cells = data errors (header labels) */
+  sheet_flags?: { duplicate: boolean; error_cols: string[] };
+  /** Tab of the mother database the unit came from. */
+  source_tab?: string;
+  /** False when the sheet has no utilities columns (then the utilities block is hidden, not guessed). */
+  utilities_known?: boolean;
   created_at: string;
 }
 
@@ -363,7 +375,18 @@ export interface Lead {
   assigned_by_name?: string;
   lead_date?: string;
   source_sheet?: 'farah' | 'abdo' | 'crm';
+  /** True once a CRM-created lead was also written into the rep's Google Sheet. */
+  sheet_synced?: boolean;
+  /**
+   * OWN = the rep brought it himself (Facebook page, WhatsApp, someone contacted him…) and logged it
+   * in his report. DISTRIBUTED = handed out by the sales manager. Missing → see getLeadOrigin().
+   */
+  lead_origin?: LeadOrigin;
+  /** How it came in, e.g. "فيسبوك" / "واتساب" / "Main Leads" (shown as a sub-filter). */
+  origin_channel?: string;
 }
+
+export type LeadOrigin = 'OWN' | 'DISTRIBUTED';
 
 export type TaskPriority = 'HIGH' | 'MEDIUM' | 'LOW';
 export type TaskStatus = 'PENDING' | 'IN_PROGRESS' | 'DONE';
@@ -414,6 +437,8 @@ export interface TeamInspectionRecord {
   notes: string;
   status: string;
   source: 'farah_sheet' | 'abdo_sheet' | 'crm';
+  /** Resolved rep email (from sheet name → team user / alias hints). Used for exact matching. */
+  sales_email?: string;
 }
 
 export interface TeamPerformanceRepRow {
@@ -428,6 +453,11 @@ export interface TeamPerformanceRepRow {
   visits: number;
   hot_count: number;
   open_leads_count: number;
+  /** Where the numbers came from: the rep's live Google Sheet dashboard, counted CRM records, or demo seed. */
+  data_source?: 'sheet' | 'records' | 'seed';
+  /** Month/year the sheet Dashboard was set to when these numbers were read. */
+  sheet_month?: number;
+  sheet_year?: number;
 }
 
 export type PresentationBookingStatus = 'CONFIRMED' | 'COMPLETED' | 'CANCELLED';
@@ -476,6 +506,8 @@ export interface SalesInspectionEntry {
   created_by_name: string;
   created_at: string;
   updated_at: string;
+  /** True once the entry was also written into the rep's Google Sheet. */
+  sheet_synced?: boolean;
 }
 
 export interface CreateSalesInspectionPayload {
@@ -515,8 +547,8 @@ export function canViewSalesReport(
     return true;
   }
   const normalizedTarget = targetEmail.trim().toLowerCase();
-  const normalizedSelf = user.email.trim().toLowerCase();
-  if (normalizedTarget === normalizedSelf) return true;
+  // Own report: same email, or the rep's Gmail login mapped to their @topdeal alias
+  if (isLoginEmailForSalesEmail(user.email, normalizedTarget)) return true;
   if (user.allowed_report_emails?.includes('ALL')) return true;
   if (
     user.allowed_report_emails?.some(
@@ -545,6 +577,8 @@ export function canAddSalesLeadsToReport(
     return true;
   }
   if (!canViewSalesReport(user, targetEmail, targetTeamId)) return false;
+  // A rep can always add to their OWN report (the CRM replaces their sheet for data entry).
+  if (isLoginEmailForSalesEmail(user.email, targetEmail)) return true;
   if (user.can_add_sales_leads === true) return true;
   if (user.org_role === 'TEAM_LEADER' && user.team_id === targetTeamId) return true;
   return false;

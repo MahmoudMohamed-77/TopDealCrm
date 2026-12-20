@@ -46,6 +46,11 @@ service cloud.firestore {
       return isVerifiedUser() && myEmail() == 'topdealrealestate1@gmail.com';
     }
 
+    // Company admin account: may create ONLY its own ADMIN profile on first sign-in.
+    function isBootstrappedAdmin() {
+      return isVerifiedUser() && myEmail() == 'm.abdelgelilalitopdeal@gmail.com';
+    }
+
     function hasMemberDoc() {
       return exists(/databases/$(database)/documents/team_members/$(myEmailKey()));
     }
@@ -118,7 +123,7 @@ service cloud.firestore {
         && data.allowed_pages.size() <= 15
         && data.allowed_pages.hasOnly([
           'dashboard', 'team_follow_up', 'sales_reports', 'presentation_booking', 'admin_sheet', 'admin_audit', 'admin_analysis',
-          'featured', 'finished', 'half_finished', 'leads', 'phone_requests', 'master_db', 'permissions'
+          'featured', 'finished', 'half_finished', 'leads', 'ai_matcher', 'phone_requests', 'master_db', 'permissions'
         ])
         && (data.role in ['CEO', 'ADMIN'] || (!('admin_sheet' in data.allowed_pages) && !('admin_analysis' in data.allowed_pages) && !('admin_audit' in data.allowed_pages)))
         && (data.role in ['CEO', 'ADMIN'] || (('org_role' in data) && data.org_role == 'SALES_MANAGER') || !('team_follow_up' in data.allowed_pages))
@@ -423,7 +428,11 @@ service cloud.firestore {
       allow get: if isVerifiedUser() && isValidId(memberId) && (memberId == myEmailKey() || isTeamLeaderOrAbove());
       allow list: if isTeamLeaderOrAbove() && resource.data.role in ['CEO', 'ADMIN', 'SALES', 'VIEWER'];
 
-      allow create: if isAdminOrCeo()
+      allow create: if (
+          isAdminOrCeo()
+          || (isBootstrappedAdmin() && memberId == myEmailKey()
+              && incoming().role == 'ADMIN' && incoming().is_active == true)
+        )
         && isValidId(memberId)
         && isValidTeamMember(incoming())
         && incoming().created_at == request.time
@@ -548,6 +557,83 @@ service cloud.firestore {
         );
 
       allow delete: if isValidId(requestId) && isAdminOrCeo();
+    }
+
+    // -------------------------------------------------------------------------
+    // 3b. Featured-unit nominations (/featured_nominations/{nomId})
+    //     Any sales rep nominates a unit; the sales manager (Seif El-Din) or any
+    //     team leader (Abdo / Farah) reviews it. No one reviews their own
+    //     nomination. Approved ones are readable by every member.
+    //     Doc id = <unit_code>__<email_key>.
+    // -------------------------------------------------------------------------
+    function myTeamId() {
+      return myMemberData().get('team_id', 'independent');
+    }
+
+    function isValidFeaturedNomination(data) {
+      return data.keys().hasAll([
+          'unit_code', 'unit_id', 'unit_title', 'unit_facts', 'nominated_by_uid',
+          'nominated_by_email', 'nominated_by_email_key', 'nominated_by_name', 'team_id',
+          'reasons', 'note', 'status', 'reviewed_by_name', 'reviewed_by_email', 'review_note',
+          'created_at', 'reviewed_at'
+        ])
+        && data.keys().hasOnly([
+          'unit_code', 'unit_id', 'unit_title', 'unit_facts', 'nominated_by_uid',
+          'nominated_by_email', 'nominated_by_email_key', 'nominated_by_name', 'team_id',
+          'reasons', 'note', 'status', 'reviewed_by_name', 'reviewed_by_email', 'review_note',
+          'created_at', 'reviewed_at'
+        ])
+        && data.unit_code is string && data.unit_code.matches('^[A-Za-z0-9_\\-]{2,40}$')
+        && data.unit_id is string && data.unit_id.size() <= 128
+        && data.unit_title is string && data.unit_title.size() <= 200
+        && data.unit_facts is string && data.unit_facts.size() <= 200
+        && data.nominated_by_name is string && data.nominated_by_name.size() <= 120
+        && data.team_id in ['abdo', 'farah', 'independent']
+        && data.reasons is list && data.reasons.size() >= 1 && data.reasons.size() <= 6
+        && data.note is string && data.note.size() <= 600
+        && data.status in ['PENDING', 'APPROVED', 'REJECTED']
+        && data.review_note is string && data.review_note.size() <= 600;
+    }
+
+    function canReviewNominationOf(data) {
+      return data.nominated_by_email != myEmail() && isTeamLeaderOrAbove();
+    }
+
+    match /featured_nominations/{nomId} {
+      allow get, list: if isActiveTeamMember() && (
+        resource.data.status == 'APPROVED'
+        || resource.data.nominated_by_email == myEmail()
+        || isTeamLeaderOrAbove()
+      );
+
+      allow create: if isValidId(nomId)
+        && isSalesOrAbove()
+        && isValidFeaturedNomination(incoming())
+        && nomId == incoming().unit_code + '__' + myEmailKey()
+        && incoming().status == 'PENDING'
+        && incoming().created_at == request.time
+        && incoming().reviewed_at == null
+        && incoming().review_note == ''
+        && incoming().nominated_by_uid == request.auth.uid
+        && incoming().nominated_by_email == myEmail()
+        && incoming().nominated_by_email_key == myEmailKey()
+        && (isBootstrappedCeo() || incoming().team_id == myTeamId());
+
+      // Review: PENDING → APPROVED / REJECTED (a rejection must carry a comment).
+      allow update: if isValidId(nomId)
+        && isValidFeaturedNomination(incoming())
+        && existing().status == 'PENDING'
+        && incoming().status in ['APPROVED', 'REJECTED']
+        && (incoming().status == 'APPROVED' || incoming().review_note.size() >= 2)
+        && incoming().reviewed_by_email == myEmail()
+        && incoming().reviewed_at == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reviewed_by_name', 'reviewed_by_email', 'review_note', 'reviewed_at'])
+        && canReviewNominationOf(existing());
+
+      // The rep withdraws (or clears a rejection to nominate again); the manager / admin can remove any.
+      allow delete: if isValidId(nomId) && isActiveTeamMember() && (
+        existing().nominated_by_email == myEmail() || isSalesManagerOrAdmin()
+      );
     }
 
     // -------------------------------------------------------------------------

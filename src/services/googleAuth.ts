@@ -29,7 +29,7 @@ for (const scope of SCOPES) {
   sheetsProvider.addScope(scope);
 }
 sheetsProvider.setCustomParameters({
-  prompt: 'consent select_account',
+  prompt: 'select_account',
   include_granted_scopes: 'true',
 });
 
@@ -274,6 +274,10 @@ export async function signInWithGoogleSheets(): Promise<{
 
 export function getCachedGoogleAccessToken(): string | null {
   return cachedAccessToken;
+}
+
+export function clearCachedGoogleAccessToken(): void {
+  setCachedAccessToken(null);
 }
 
 export async function signOutCompanyGoogle(): Promise<void> {

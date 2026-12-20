@@ -1,10 +1,12 @@
 import {
   DEFAULT_FARAH_SHEET_URL,
+  repairKnownSheetUrl,
   resolveSalesTeamByName,
 } from '../data/topdealDefaults';
 import type {
   DemoUserProfile,
   LeadFeedbackEntry,
+  LeadOrigin,
   LeadStatus,
   SalesReportFixedConfig,
   TeamId,
@@ -12,6 +14,7 @@ import type {
   TeamPerformanceRepRow,
 } from '../types';
 import type { LeadWithDocId } from './firestoreData';
+import { classifySourceCell } from '../utils/leadOrigin';
 import {
   extractSpreadsheetId,
   fetchMasterWorkbookFromGoogleSheets,
@@ -29,6 +32,26 @@ export interface SheetRepAggregate {
   data: number;
   clients: number;
   visits: number;
+  hot_count?: number;
+  /** Resolved rep email, so the UI can match by email instead of fuzzy names. */
+  sales_email?: string;
+  /** Month / year chosen in the sheet's Dashboard dropdowns ("الشهر" / "اختار السنة"). */
+  sheet_month?: number;
+  sheet_year?: number;
+}
+
+/**
+ * One row of a lead tab (Interested / Hot Case / Focus / Low Budget / Not Interested / Done Deal)
+ * with its date and rep — counted exactly like the sheet's "عملاء جدد" so any day/month can be
+ * filtered without the lead de-duplication changing the numbers.
+ */
+export interface SheetClientRow {
+  id: string;
+  date_key: string;
+  sales_name: string;
+  sales_email?: string;
+  team_id: TeamId;
+  tab_title: string;
 }
 
 export interface DualTeamSyncResult {
@@ -37,8 +60,11 @@ export interface DualTeamSyncResult {
   abdoTitle: string | null;
   leads: LeadWithDocId[];
   inspections: TeamInspectionRecord[];
+  clientRows: SheetClientRow[];
   sheetRepRows: SheetRepAggregate[];
   warnings: string[];
+  /** Spreadsheet IDs that were read live from Google (so webhook copies of them are skipped). */
+  fetchedSpreadsheetIds: string[];
 }
 
 function norm(value: unknown): string {
@@ -151,6 +177,14 @@ function findCol(headers: string[], patterns: RegExp[]): number {
   return -1;
 }
 
+function findColWhere(headers: string[], patterns: RegExp[], accept: (h: string) => boolean): number {
+  for (const rx of patterns) {
+    const idx = headers.findIndex((h) => rx.test(h) && accept(h));
+    if (idx !== -1) return idx;
+  }
+  return -1;
+}
+
 function mapTabTitleToLeadDefaults(
   title: string,
   rowStatusText: string
@@ -158,7 +192,14 @@ function mapTabTitleToLeadDefaults(
   const t = norm(title);
   const s = norm(rowStatusText);
 
-  if (t.includes('معاين') || t.includes('visit') || t.includes('preview')) {
+  // "ترتيب معاينات" is a schedule of upcoming visits, not completed inspections.
+  if (
+    (t.includes('معاين') || t.includes('visit') || t.includes('preview')) &&
+    !t.includes('ترتيب') &&
+    !t.includes('schedule') &&
+    !t.includes('نسخه') &&
+    !t.includes('archive')
+  ) {
     return { status: 'معاينة', isHot: s.includes('hot'), isInspectionTab: true };
   }
   if (t.includes('done') || t.includes('deal') || t.includes('بيع')) {
@@ -200,73 +241,248 @@ function mapTabTitleToLeadDefaults(
   return { status: 'جديد', isHot: false, isInspectionTab: false };
 }
 
+const ARABIC_TO_EMAIL_HINTS: Array<{ patterns: string[]; email: string }> = [
+  { patterns: ['شيماء', 'shimaa', 'shaimaa'], email: 'shimaa@topdeal.investments' },
+  { patterns: ['محمد ايمن', 'ايمن', 'ayman', 'm.ayman'], email: 'ayman@topdeal.investments' },
+  { patterns: ['محمد محمود', 'mohamed m', 'mohamed.m'], email: 'mohamed.m@topdeal.investments' },
+  { patterns: ['جني', 'جنا', 'jana'], email: 'jana@topdeal.investments' },
+  { patterns: ['دسوقي', 'desoky', 'desouky'], email: 'desoky@topdeal.investments' },
+  { patterns: ['عبده', 'abdo'], email: 'abdo@topdeal.investments' },
+  { patterns: ['فرح', 'farah'], email: 'farah@topdeal.investments' },
+  { patterns: ['محمود توفيق', 'توفيق', 'mahmoud tawfik'], email: 'mahmoud@topdeal.investments' },
+  { patterns: ['ادم', 'ادهم', 'adam'], email: 'adam@topdeal.investments' },
+  { patterns: ['مهره', 'muhra'], email: 'muhra@topdeal.investments' },
+  { patterns: ['محمود ماهر', 'ماهر', 'maher'], email: 'maher@topdeal.investments' },
+  { patterns: ['محمد اسماعيل', 'اسماعيل', 'ismail'], email: 'ismail@topdeal.investments' },
+  // Two Seifs: Seif El-Din = sales manager; Seif Ahmed = sales rep ("saif" / plain "سيف" in sheets).
+  { patterns: ['سيف الدين', 'seif eldin', 'saif eldin', 'seif el din', 'saif el din'], email: 'saif@topdeal.investments' },
+  { patterns: ['سيف احمد', 'seif ahmed', 'saif ahmed', 'سيف', 'saif', 'seif'], email: 'seif.ahmed@topdeal.investments' },
+];
+
 function matchUserForSalesName(
   salesName: string,
   teamUsers: DemoUserProfile[]
 ): DemoUserProfile | undefined {
   const n = norm(salesName);
   if (!n) return undefined;
-  return teamUsers.find((u) => {
-    const alias = norm(u.sales_alias);
-    const disp = norm(u.display_name);
-    if (alias && (n === alias || n.includes(alias) || alias.includes(n))) return true;
-    if (disp && (n === disp || n.includes(disp) || disp.includes(n))) return true;
-    return false;
-  });
+  const keys = (u: DemoUserProfile) =>
+    [norm(u.sales_alias), norm(u.display_name)].filter((k) => k.length >= 3);
+  // 1) exact name, 2) the cell contains a rep's full name — strongest first.
+  const exact = teamUsers.find((u) => keys(u).some((k) => k === n));
+  if (exact) return exact;
+  const contains = teamUsers.find((u) => keys(u).some((k) => n.includes(k)));
+  if (contains) return contains;
+
+  // 3) known nicknames (e.g. "سيف" alone = Seif Ahmed, not Seif El-Din).
+  for (const hint of ARABIC_TO_EMAIL_HINTS) {
+    if (hint.patterns.some((p) => n.includes(norm(p)))) {
+      const found = teamUsers.find((u) => u.email.toLowerCase() === hint.email);
+      if (found) return found;
+    }
+  }
+
+  // 4) a short name inside a rep's full name — only when exactly one rep fits.
+  const partial = teamUsers.filter((u) => keys(u).some((k) => k.includes(n)));
+  return partial.length === 1 ? partial[0] : undefined;
+}
+
+/** Resolve a sheet sales name to a rep email: team user first, then the alias hint table. */
+export function resolveSalesEmailForName(
+  salesName: string,
+  teamUsers: DemoUserProfile[]
+): string | undefined {
+  const user = matchUserForSalesName(salesName, teamUsers);
+  if (user?.email) return user.email.toLowerCase();
+  const n = norm(salesName);
+  if (!n) return undefined;
+  for (const hint of ARABIC_TO_EMAIL_HINTS) {
+    if (hint.patterns.some((p) => n.includes(norm(p)))) return hint.email;
+  }
+  return undefined;
+}
+
+/**
+ * Drop the SAME sheet row read twice (e.g. live read + webhook copy). Never merges two
+ * different rows — a client who visits two units on one day is two inspections, exactly
+ * as the sheet's Dashboard counts them.
+ */
+export function dedupeTeamInspections(items: TeamInspectionRecord[]): TeamInspectionRecord[] {
+  const seen = new Map<string, TeamInspectionRecord>();
+  for (const it of items) {
+    if (!seen.has(it.id)) seen.set(it.id, it);
+  }
+  return Array.from(seen.values());
+}
+
+/** One aggregate row per rep. Later rows win (per-rep sheets are passed after team sheets). */
+export function dedupeSheetRepRows(rows: SheetRepAggregate[]): SheetRepAggregate[] {
+  const byKey = new Map<string, SheetRepAggregate>();
+  for (const r of rows) {
+    const key = r.sales_email ? `e:${r.sales_email}` : `n:${r.team_id}:${norm(r.sales_name)}`;
+    byKey.set(key, r);
+  }
+  return Array.from(byKey.values());
 }
 
 function parseDashboardTabMetrics(
   tab: LoadedSheetTab,
-  defaultTeam: 'farah' | 'abdo'
+  defaultTeam: 'farah' | 'abdo',
+  teamUsers: DemoUserProfile[]
 ): SheetRepAggregate[] {
   const rows = tab.rows || [];
-  const results: SheetRepAggregate[] = [];
-  let headerIdx = -1;
+  const byRep = new Map<string, SheetRepAggregate>();
 
-  for (let r = 0; r < Math.min(rows.length, 40); r++) {
+  // 0) Read the month/year dropdowns at the top of the Dashboard (e.g. "الشهر ◂ | 11 | اختار السنة ◂ | 2026").
+  //    The per-rep table shows numbers for THAT selected month, not necessarily the current one.
+  let sheetMonth: number | undefined;
+  let sheetYear: number | undefined;
+  for (let r = 0; r < Math.min(rows.length, 12); r++) {
+    const row = rows[r] || [];
+    for (let c = 0; c < row.length; c++) {
+      const label = norm(row[c]);
+      if (!label || label.length > 30) continue;
+      const neighbours = [row[c + 1], row[c - 1]].map((v) => parseNum(v));
+      if (sheetYear === undefined && (label.includes('سنه') || label.includes('year'))) {
+        const y = neighbours.find((n) => n !== null && n >= 2020 && n <= 2100);
+        if (y != null) sheetYear = y;
+      } else if (sheetMonth === undefined && (label.includes('شهر') || label === 'month')) {
+        const m = neighbours.find((n) => n !== null && n >= 1 && n <= 12);
+        if (m != null) sheetMonth = m;
+      }
+    }
+  }
+
+  // 1) Find Table 1 header: السيلز | الإعلانات | الداتا | العملاء | المعاينات
+  let monthlyHeaderIdx = -1;
+  for (let r = 0; r < Math.min(rows.length, 45); r++) {
     const hdr = (rows[r] || []).map(norm);
-    if (
-      hdr.some((c) => c.includes('سيلز') || c === 'sales') &&
-      hdr.some((c) => c.includes('اعلان') || c.includes('ads') || c.includes('عملاء') || c.includes('معاين'))
-    ) {
-      headerIdx = r;
+    // Header cells are short and separate. A title like "الإعلانات والداتا لكل سيلز" holds
+    // both words in ONE cell and must not be taken as the header row.
+    const salesIdx = hdr.findIndex((c) => c.length <= 20 && (c.includes('سيلز') || c === 'sales'));
+    const adsIdx = hdr.findIndex((c) => c.length <= 20 && (c.includes('اعلان') || c.includes('ads')));
+    if (salesIdx !== -1 && adsIdx !== -1 && salesIdx !== adsIdx) {
+      monthlyHeaderIdx = r;
       break;
     }
   }
-  if (headerIdx === -1) return results;
 
-  const hdr = rows[headerIdx].map(norm);
-  const salesCol = Math.max(findCol(hdr, [/^السيلز$/, /سيلز/, /sales/]), 0);
-  const adsCol = findCol(hdr, [/اعلان/, /ads/]);
-  const dataCol = findCol(hdr, [/داتا/, /data/]);
-  const clientsCol = findCol(hdr, [/عملاء/, /client/]);
-  const visitsCol = findCol(hdr, [/معاين/, /visit/, /preview/]);
+  if (monthlyHeaderIdx !== -1) {
+    const hdr = rows[monthlyHeaderIdx].map(norm);
+    const salesCol = Math.max(findCol(hdr, [/^السيلز$/, /سيلز/, /sales/]), 0);
+    const adsCol = findCol(hdr, [/اعلان/, /ads/]);
+    const dataCol = findCol(hdr, [/داتا/, /data/]);
+    const clientsCol = findCol(hdr, [/عملاء/, /client/]);
+    const visitsCol = findCol(hdr, [/معاين/, /visit/, /preview/]);
 
-  for (let r = headerIdx + 1; r < rows.length; r++) {
-    const row = rows[r] || [];
-    const name = String(row[salesCol] || '').trim();
-    const nName = norm(name);
-    if (!name || nName.includes('اجمالي') || nName.includes('total')) continue;
+    for (let r = monthlyHeaderIdx + 1; r < rows.length; r++) {
+      const row = rows[r] || [];
+      const rowNorm = row.map(norm);
+      // Stop cleanly before Table 2 ("حالة العملاء لكل سيلز" / Hot Case / Focus / Interested)
+      if (
+        rowNorm.some(
+          (c) =>
+            c.includes('حاله العملاء') ||
+            c === 'hot case' ||
+            c === 'focus' ||
+            c === 'interested'
+        )
+      ) {
+        break;
+      }
+      const name = String(row[salesCol] || '').trim();
+      const nName = norm(name);
+      if (!name) continue;
+      if (nName === 'السيلز' || nName === 'sales') continue;
+      if (nName.includes('اجمالي') || nName.includes('total')) break;
 
-    const ads = adsCol !== -1 ? parseNum(tab.unformattedRows?.[r]?.[adsCol] ?? row[adsCol]) ?? 0 : 0;
-    const data = dataCol !== -1 ? parseNum(tab.unformattedRows?.[r]?.[dataCol] ?? row[dataCol]) ?? 0 : 0;
-    const clients = clientsCol !== -1 ? parseNum(tab.unformattedRows?.[r]?.[clientsCol] ?? row[clientsCol]) ?? 0 : 0;
-    const visits = visitsCol !== -1 ? parseNum(tab.unformattedRows?.[r]?.[visitsCol] ?? row[visitsCol]) ?? 0 : 0;
+      const ads =
+        adsCol !== -1 ? parseNum(tab.unformattedRows?.[r]?.[adsCol] ?? row[adsCol]) ?? 0 : 0;
+      const data =
+        dataCol !== -1 ? parseNum(tab.unformattedRows?.[r]?.[dataCol] ?? row[dataCol]) ?? 0 : 0;
+      const clients =
+        clientsCol !== -1
+          ? parseNum(tab.unformattedRows?.[r]?.[clientsCol] ?? row[clientsCol]) ?? 0
+          : 0;
+      const visits =
+        visitsCol !== -1
+          ? parseNum(tab.unformattedRows?.[r]?.[visitsCol] ?? row[visitsCol]) ?? 0
+          : 0;
 
-    if (ads === 0 && data === 0 && clients === 0 && visits === 0) continue;
-
-    const resolvedTeam = resolveSalesTeamByName(name);
-    results.push({
-      sales_name: name,
-      team_id: resolvedTeam === 'independent' ? defaultTeam : resolvedTeam,
-      ads,
-      data,
-      clients,
-      visits,
-    });
+      const resolvedTeam = resolveSalesTeamByName(name);
+      byRep.set(nName, {
+        sales_name: name,
+        team_id: resolvedTeam === 'independent' ? defaultTeam : resolvedTeam,
+        ads,
+        data,
+        clients,
+        visits,
+        sales_email: resolveSalesEmailForName(name, teamUsers),
+      });
+    }
   }
 
-  return results;
+  // 2) Find Table 2 header ("حالة العملاء لكل سيلز"): السيلز | Hot Case | Focus | Interested ...
+  let statusHeaderIdx = -1;
+  for (let r = monthlyHeaderIdx + 1; r < Math.min(rows.length, 60); r++) {
+    const hdr = (rows[r] || []).map(norm);
+    const salesIdx = hdr.findIndex((c) => c.length <= 20 && (c.includes('سيلز') || c === 'sales'));
+    const statusIdx = hdr.findIndex(
+      (c) => c.length <= 20 && (c.includes('hot') || c.includes('focus') || c.includes('interested'))
+    );
+    if (salesIdx !== -1 && statusIdx !== -1 && salesIdx !== statusIdx) {
+      statusHeaderIdx = r;
+      break;
+    }
+  }
+
+  if (statusHeaderIdx !== -1) {
+    const hdr = rows[statusHeaderIdx].map(norm);
+    const salesCol = Math.max(findCol(hdr, [/^السيلز$/, /سيلز/, /sales/]), 0);
+    const hotCol = findCol(hdr, [/hot/]);
+    const totalCol = findCol(hdr, [/اجمالي/, /total/]);
+    const visitsCol = findCol(hdr, [/معاين/, /visit/]);
+
+    for (let r = statusHeaderIdx + 1; r < rows.length; r++) {
+      const row = rows[r] || [];
+      const name = String(row[salesCol] || '').trim();
+      const nName = norm(name);
+      if (!name) continue;
+      if (nName.includes('اجمالي') || nName.includes('total')) break;
+
+      const hotCount =
+        hotCol !== -1 ? parseNum(tab.unformattedRows?.[r]?.[hotCol] ?? row[hotCol]) ?? 0 : 0;
+      const existing = byRep.get(nName);
+      if (existing) {
+        existing.hot_count = hotCount;
+      } else {
+        const clientsAll =
+          totalCol !== -1
+            ? parseNum(tab.unformattedRows?.[r]?.[totalCol] ?? row[totalCol]) ?? 0
+            : 0;
+        const visitsAll =
+          visitsCol !== -1
+            ? parseNum(tab.unformattedRows?.[r]?.[visitsCol] ?? row[visitsCol]) ?? 0
+            : 0;
+        const resolvedTeam = resolveSalesTeamByName(name);
+        byRep.set(nName, {
+          sales_name: name,
+          team_id: resolvedTeam === 'independent' ? defaultTeam : resolvedTeam,
+          ads: 0,
+          data: 0,
+          clients: clientsAll,
+          visits: visitsAll,
+          hot_count: hotCount,
+          sales_email: resolveSalesEmailForName(name, teamUsers),
+        });
+      }
+    }
+  }
+
+  return Array.from(byRep.values()).map((r) => ({
+    ...r,
+    sheet_month: sheetMonth,
+    sheet_year: sheetYear,
+  }));
 }
 
 function parseLeadsAndInspectionsFromTab(params: {
@@ -274,21 +490,35 @@ function parseLeadsAndInspectionsFromTab(params: {
   sourceSheet: 'farah' | 'abdo';
   teamUsers: DemoUserProfile[];
   startId: number;
+  /** Set when reading a rep's OWN report sheet: rows without a sales name belong to this rep. */
+  ownerRep?: { name: string; email: string };
 }): {
   leads: LeadWithDocId[];
   inspections: TeamInspectionRecord[];
+  clientRows: SheetClientRow[];
 } {
-  const { tab, sourceSheet, teamUsers, startId } = params;
+  const { tab, sourceSheet, teamUsers, startId, ownerRep } = params;
   const rows = tab.rows || [];
   const leads: LeadWithDocId[] = [];
   const inspections: TeamInspectionRecord[] = [];
-  if (rows.length < 2) return { leads, inspections };
+  const clientRows: SheetClientRow[] = [];
+  const titleNorm = norm(tab.title);
+  const isScheduleTab = titleNorm.includes('ترتيب') || titleNorm.includes('schedule');
+  if (rows.length < 2) return { leads, inspections, clientRows };
 
   // Find header row matching screenshot columns: السيلز / Date / العميل / رقم التواصل / الموقع / الحالة / نوع الطلب / البادجيت / شرح الطلب / FeedBack...
   let headerIdx = -1;
   for (let r = 0; r < Math.min(rows.length, 15); r++) {
     const hdr = (rows[r] || []).map(norm);
-    const hasClient = hdr.some((c) => c.includes('عميل') || c.includes('client') || c.includes('name'));
+    // Interested/Hot/... tabs use "الاسم"; the معاينات tab uses "اسم العميل" / "رقم العميل".
+    const hasClient = hdr.some(
+      (c) =>
+        c.includes('عميل') ||
+        /^(ال)?اسم\s*:?$/.test(c) ||
+        c.includes('client') ||
+        c.includes('clint') ||
+        c.includes('name')
+    );
     const hasPhoneOrSales = hdr.some(
       (c) => c.includes('سيلز') || c.includes('sales') || c.includes('رقم') || c.includes('تواصل') || c.includes('whatsapp')
     );
@@ -297,13 +527,35 @@ function parseLeadsAndInspectionsFromTab(params: {
       break;
     }
   }
-  if (headerIdx === -1) return { leads, inspections };
+  if (headerIdx === -1) return { leads, inspections, clientRows };
 
   const hdr = rows[headerIdx].map(norm);
   const salesCol = findCol(hdr, [/^السيلز$/, /سيلز/, /sales/, /مسؤول/]);
-  const dateCol = findCol(hdr, [/^date$/, /تاريخ/, /date/, /طابع/, /timestamp/]);
-  const clientCol = findCol(hdr, [/^العميل$/, /عميل/, /client/, /اسم/]);
-  const phoneCol = findCol(hdr, [/رقم التواصل/, /تواصل/, /phone/, /موبايل/, /هاتف/]);
+  // NB: plain /date/ would also hit "Last Update" — keep it last and exclude update columns.
+  const dateCol = findColWhere(
+    hdr,
+    [/^date$/, /^(ال)?تاريخ\s*:?$/, /طابع/, /timestamp/, /تاريخ/, /date/],
+    (h) => !/update|تحديث|follow|متابعه|deadline|assigned/.test(h)
+  );
+  // Never take the sales column ("اسم السيلز") or a phone column ("رقم العميل") as the client name.
+  const notSalesOrPhone = (h: string) => !/سيلز|sales|رقم|phone|تواصل/.test(h);
+  const clientCol = findColWhere(
+    hdr,
+    [/^الاسم\s*:?$/, /اسم العميل/, /^العميل$/, /clint name/, /client name/, /عميل/, /client/, /^name$/, /اسم/],
+    notSalesOrPhone
+  );
+  const phoneCol = findCol(hdr, [
+    /رقم التواصل/,
+    /رقمالتواصل/,
+    /رقم العميل/,
+    /clint number/,
+    /client number/,
+    /تواصل/,
+    /phone/,
+    /موبايل/,
+    /هاتف/,
+    /^رقم/,
+  ]);
   const waCol = findCol(hdr, [/whatsapp/, /واتس/]);
   const locationCol = findCol(hdr, [/الموقع/, /موقع/, /منطقه/, /district/, /location/]);
   const finishingOrStatusCol = findCol(hdr, [/^الحاله$/, /الحاله/, /تشطيب/, /status/]);
@@ -315,6 +567,21 @@ function parseLeadsAndInspectionsFromTab(params: {
   const fb2Col = findCol(hdr, [/sec feedback/, /ثاني/, /feedback 2/]);
   const fb3Col = findCol(hdr, [/3th feedback/, /3rd feedback/, /ثالث/, /feedback 3/]);
   const updateCol = findCol(hdr, [/^update$/, /تحديث/, /موعد/, /متابعه/]);
+  const sourceCol = findCol(hdr, [/^(ال)?مصدر/, /مصدر الليد/, /^source$/, /lead source/, /جاي منين/, /طريقه التواصل/]);
+
+  // Where the tab's leads came from. A rep's own report: "Main Report" = leads he brought
+  // himself; "Main Leads" / "Sales Lead" = leads the sales manager distributed to him.
+  // Team (Farah / Abdo) sheets track distributed leads. A "source" column always wins.
+  const tabOrigin: LeadOrigin | undefined = ownerRep
+    ? titleNorm === 'main report'
+      ? 'OWN'
+      : titleNorm === 'main leads' || titleNorm === 'sales lead'
+        ? 'DISTRIBUTED'
+        : undefined
+    : 'DISTRIBUTED';
+  const distributorName =
+    teamUsers.find((u) => u.org_role === 'SALES_MANAGER' && /seif|saif|سيف/i.test(u.display_name))
+      ?.display_name || 'سيف الدين';
 
   let seq = startId;
   for (let r = headerIdx + 1; r < rows.length; r++) {
@@ -327,9 +594,15 @@ function parseLeadsAndInspectionsFromTab(params: {
       (waCol !== -1 ? String(row[waCol] || '').trim() : '');
     if (!clientName && !rawPhone) continue;
 
-    const salesNameRaw =
-      salesCol !== -1 ? String(row[salesCol] || '').trim() : sourceSheet === 'farah' ? 'Farah Hammam' : 'Abdo Taha';
+    const leaderName = sourceSheet === 'farah' ? 'Farah Hammam' : 'Abdo Taha';
+    // Empty sales cell → attribute to the sheet's team leader (an empty name used to match EVERY rep).
+    const salesCell = salesCol !== -1 ? String(row[salesCol] || '').trim() : '';
+    const salesNameRaw = salesCell || ownerRep?.name || leaderName;
     const matchedUser = matchUserForSalesName(salesNameRaw, teamUsers);
+    const rowSalesEmail =
+      !salesCell && ownerRep
+        ? ownerRep.email
+        : matchedUser?.email?.toLowerCase() || resolveSalesEmailForName(salesNameRaw, teamUsers);
     const resolvedTeam =
       matchedUser?.team_id ||
       (() => {
@@ -337,10 +610,12 @@ function parseLeadsAndInspectionsFromTab(params: {
         return t === 'independent' ? sourceSheet : t;
       })();
 
-    const dateKey =
+    const rawDateKey =
       dateCol !== -1
         ? parseCellToDateKey(row[dateCol], tab.unformattedRows?.[r]?.[dateCol], true)
         : '';
+    // "1899-12-30" etc. = an empty/time-only cell, not a real date
+    const dateKey = rawDateKey && Number(rawDateKey.slice(0, 4)) >= 2020 ? rawDateKey : '';
     const location = locationCol !== -1 ? String(row[locationCol] || '').trim() : 'مدينة الشروق';
     const finishingOrStatus =
       finishingOrStatusCol !== -1 ? String(row[finishingOrStatusCol] || '').trim() : '';
@@ -388,12 +663,17 @@ function parseLeadsAndInspectionsFromTab(params: {
 
     const cleanPhone = parseArabicDigits(rawPhone).replace(/[^\d+]/g, '') || '01000000000';
     const assignedEmail =
-      matchedUser?.email ||
+      rowSalesEmail ||
       (sourceSheet === 'farah' ? 'farah@topdeal.investments' : 'abdo@topdeal.investments');
+
+    const fromSourceCell = sourceCol !== -1 ? classifySourceCell(String(row[sourceCol] || '')) : null;
+    const leadOrigin = fromSourceCell?.origin || tabOrigin;
+    const originChannel =
+      fromSourceCell?.channel || (ownerRep && tabOrigin ? tab.title.trim() : undefined);
 
     const leadId = seq++;
     leads.push({
-      doc_id: `sheet_${sourceSheet}_${sanitizeKey(tab.title)}_${r}`,
+      doc_id: `sheet_${ownerRep ? `rep_${ownerRep.email}` : sourceSheet}_${sanitizeKey(tab.title)}_${r}`,
       id: leadId,
       ref_code: `#${leadId}`,
       client_name: clientName || `عميل ${leadId}`,
@@ -415,15 +695,39 @@ function parseLeadsAndInspectionsFromTab(params: {
       unit_summary: unitSummary,
       feedback_history: fbEntries,
       team_id: resolvedTeam,
-      assigned_by_name: sourceSheet === 'farah' ? 'Farah Hammam' : 'Abdo Taha',
+      assigned_by_name: leadOrigin === 'DISTRIBUTED' ? distributorName : undefined,
       lead_date: dateKey || undefined,
       source_sheet: sourceSheet,
+      lead_origin: leadOrigin,
+      origin_channel: originChannel,
     });
 
-    if (isInspectionTab || status === 'معاينة') {
+    // Count inspections exactly like the sheet's Dashboard: one per row of the معاينات tab.
+    // (A lead whose status is "معاينة" in Interested etc. is not a separate inspection.)
+    // Counted records follow the sheet's own formulas: a row without a sales name or a date
+    // is not counted there, so it is not counted here either (and never gets "today" as date).
+    const salesCellFilled = salesCol === -1 || salesCell !== '' || Boolean(ownerRep);
+    const countable = Boolean(dateKey) && salesCellFilled;
+
+    // Team sheets: every lead tab row is a client. A rep's OWN sheet: only "Main Report"
+    // (Main Leads / Sales Lead are distributed leads, not the rep's client count).
+    const countsAsClient = ownerRep ? titleNorm === 'main report' : true;
+    if (countable && countsAsClient && !isInspectionTab && !isScheduleTab) {
+      clientRows.push({
+        id: `cli_${ownerRep ? `rep_${ownerRep.email}` : sourceSheet}_${sanitizeKey(tab.title)}_${r}`,
+        date_key: dateKey,
+        sales_name: salesNameRaw,
+        sales_email: rowSalesEmail,
+        team_id: resolvedTeam,
+        tab_title: tab.title,
+      });
+    }
+
+    if (countable && isInspectionTab) {
       inspections.push({
-        id: `insp_${sourceSheet}_${r}_${leadId}`,
-        date_key: dateKey || new Date().toISOString().slice(0, 10),
+        // Stable per sheet row → the same row read twice is dropped, real visits never are.
+        id: `insp_${ownerRep ? `rep_${ownerRep.email}` : sourceSheet}_${sanitizeKey(tab.title)}_${r}`,
+        date_key: dateKey,
         sales_name: matchedUser?.sales_alias || salesNameRaw,
         team_id: resolvedTeam,
         client_name: clientName || `عميل ${leadId}`,
@@ -432,33 +736,108 @@ function parseLeadsAndInspectionsFromTab(params: {
         notes: combinedNotes || 'معاينة من شيت الفريق',
         status: finishingOrStatus || 'معاينة مسجلة',
         source: sourceSheet === 'farah' ? 'farah_sheet' : 'abdo_sheet',
+        sales_email: rowSalesEmail,
       });
     }
   }
 
-  return { leads, inspections };
+  return { leads, inspections, clientRows };
+}
+
+/** Same id → same sheet row read twice. */
+export function dedupeClientRows(items: SheetClientRow[]): SheetClientRow[] {
+  const seen = new Map<string, SheetClientRow>();
+  for (const it of items) if (!seen.has(it.id)) seen.set(it.id, it);
+  return Array.from(seen.values());
+}
+
+const LEAD_STATUS_RANK: Record<string, number> = {
+  'تم البيع': 6,
+  'تفاوض': 5,
+  'معاينة': 4,
+  'متابعة': 3,
+  'جديد': 2,
+  'ميزانية قليلة': 1,
+  'غير مهتم': 0,
+};
+
+/**
+ * One lead per client (phone + name). When a client appears in several tabs, keep the
+ * FIRST row's identity and date (when they became a client) and upgrade status / hot flag.
+ * (Previously the later row replaced the earlier one, moving the client's date.)
+ */
+function mergeLeadsByClient(leads: LeadWithDocId[]): LeadWithDocId[] {
+  const seen = new Map<string, LeadWithDocId>();
+  for (const l of leads) {
+    const key = `${l.client_phone || ''}_${norm(l.client_name)}`;
+    const prev = seen.get(key);
+    if (!prev) {
+      seen.set(key, l);
+      continue;
+    }
+    const better =
+      (LEAD_STATUS_RANK[l.status] ?? 0) > (LEAD_STATUS_RANK[prev.status] ?? 0) ? l.status : prev.status;
+    const dates = [prev.lead_date, l.lead_date].filter(Boolean).sort() as string[];
+    seen.set(key, {
+      ...prev,
+      status: better,
+      is_hot: prev.is_hot || l.is_hot,
+      is_near: better === 'معاينة' || better === 'تفاوض',
+      lead_date: dates[0] || prev.lead_date,
+      // Same client in "Main Report" and "Main Leads": a distributed lead stays distributed.
+      lead_origin:
+        prev.lead_origin === 'DISTRIBUTED' || l.lead_origin === 'DISTRIBUTED'
+          ? 'DISTRIBUTED'
+          : prev.lead_origin || l.lead_origin,
+      origin_channel:
+        (prev.lead_origin === 'DISTRIBUTED' ? prev.origin_channel : undefined) ||
+        (l.lead_origin === 'DISTRIBUTED' ? l.origin_channel : undefined) ||
+        prev.origin_channel ||
+        l.origin_channel,
+      assigned_by_name: prev.assigned_by_name || l.assigned_by_name,
+      feedback_history: [...(prev.feedback_history || []), ...(l.feedback_history || [])],
+    });
+  }
+  return Array.from(seen.values());
 }
 
 function sanitizeKey(input: string): string {
   return norm(input).replace(/[^a-z0-9\u0600-\u06FF]/g, '_').slice(0, 30) || 'tab';
 }
 
-function extractWorkbookContent(
+export function extractWorkbookContent(
   wb: LoadedMasterWorkbook,
   sourceSheet: 'farah' | 'abdo',
   teamUsers: DemoUserProfile[],
-  startId: number
+  startId: number,
+  ownerRep?: { name: string; email: string }
 ) {
   let leads: LeadWithDocId[] = [];
   let inspections: TeamInspectionRecord[] = [];
+  let clientRows: SheetClientRow[] = [];
   let sheetRepRows: SheetRepAggregate[] = [];
   let nextId = startId;
 
   for (const tab of wb.tabs) {
     const tNorm = norm(tab.title);
     if (tNorm === 'ربط' || tNorm.includes('link')) continue;
+    // Never read copies / archives / helper tabs (they would double-count).
+    if (/archive|archived|نسخه|دليل|analysis|تغيير|الورقه|خطتي|logs|tasks|messages|^team$/.test(tNorm)) continue;
+    // A rep's own report: only the data tabs.
+    if (
+      ownerRep &&
+      !(
+        tNorm === 'main report' ||
+        tNorm === 'main leads' ||
+        tNorm === 'sales lead' ||
+        (tNorm.includes('معاين') && !tNorm.includes('ترتيب'))
+      ) &&
+      !(tNorm === 'dashboard' || tNorm.includes('dashboard') || tNorm.includes('لوح'))
+    ) {
+      continue;
+    }
     if (tNorm === 'dashboard' || tNorm.includes('dashboard') || tNorm.includes('لوح')) {
-      const dashRows = parseDashboardTabMetrics(tab, sourceSheet);
+      const dashRows = parseDashboardTabMetrics(tab, sourceSheet, teamUsers);
       sheetRepRows = [...sheetRepRows, ...dashRows];
       continue;
     }
@@ -468,25 +847,18 @@ function extractWorkbookContent(
       sourceSheet,
       teamUsers,
       startId: nextId,
+      ownerRep,
     });
     nextId += parsed.leads.length;
     leads = [...leads, ...parsed.leads];
     inspections = [...inspections, ...parsed.inspections];
-  }
-
-  // Deduplicate leads within same sheet by phone + client name keeping richer status
-  const seen = new Map<string, LeadWithDocId>();
-  for (const l of leads) {
-    const key = `${l.client_phone || ''}_${norm(l.client_name)}`;
-    const prev = seen.get(key);
-    if (!prev || (l.is_hot && !prev.is_hot) || l.status === 'تم البيع' || l.status === 'معاينة') {
-      seen.set(key, l);
-    }
+    clientRows = [...clientRows, ...parsed.clientRows];
   }
 
   return {
-    leads: Array.from(seen.values()),
-    inspections,
+    leads: mergeLeadsByClient(leads),
+    inspections: dedupeTeamInspections(inspections),
+    clientRows: dedupeClientRows(clientRows),
     sheetRepRows,
     nextId,
   };
@@ -501,7 +873,11 @@ async function loadWorkbookAuto(
     throw new Error('رابط Google Sheet غير صالح.');
   }
   if (accessToken) {
-    return fetchMasterWorkbookFromGoogleSheets(spreadsheetId, accessToken);
+    try {
+      return await fetchMasterWorkbookFromGoogleSheets(spreadsheetId, accessToken);
+    } catch {
+      // Fall back to zero-login shared sheet proxy if token expired or lacks access
+    }
   }
   return fetchPublicGoogleWorkbookFromServer(urlOrId);
 }
@@ -514,10 +890,12 @@ export function extractTeamContentFromWebhookWorkbooks(params: {
 }): {
   leads: LeadWithDocId[];
   inspections: TeamInspectionRecord[];
+  clientRows: SheetClientRow[];
   sheetRepRows: SheetRepAggregate[];
 } {
   let allLeads: LeadWithDocId[] = [];
   let allInspections: TeamInspectionRecord[] = [];
+  let allClientRows: SheetClientRow[] = [];
   let allSheetReps: SheetRepAggregate[] = [];
   let seq = 2000;
 
@@ -526,6 +904,7 @@ export function extractTeamContentFromWebhookWorkbooks(params: {
     seq = resF.nextId;
     allLeads = [...allLeads, ...resF.leads];
     allInspections = [...allInspections, ...resF.inspections];
+    allClientRows = [...allClientRows, ...resF.clientRows];
     allSheetReps = [...allSheetReps, ...resF.sheetRepRows];
   }
 
@@ -534,6 +913,7 @@ export function extractTeamContentFromWebhookWorkbooks(params: {
     seq = resA.nextId;
     allLeads = [...allLeads, ...resA.leads];
     allInspections = [...allInspections, ...resA.inspections];
+    allClientRows = [...allClientRows, ...resA.clientRows];
     allSheetReps = [...allSheetReps, ...resA.sheetRepRows];
   }
 
@@ -541,16 +921,23 @@ export function extractTeamContentFromWebhookWorkbooks(params: {
     if (!repSnap.tabs || repSnap.tabs.length === 0) continue;
     const teamFallback: 'farah' | 'abdo' =
       resolveSalesTeamByName(repSnap.salesName || '') === 'farah' ? 'farah' : 'abdo';
-    const resR = extractWorkbookContent(repSnap, teamFallback, params.teamUsers, seq);
+    // Same as the live read: a rep's own report (Main Report = own leads, Main Leads = distributed).
+    const repOwner =
+      repSnap.salesEmail && repSnap.salesName
+        ? { name: repSnap.salesName, email: repSnap.salesEmail.toLowerCase() }
+        : undefined;
+    const resR = extractWorkbookContent(repSnap, teamFallback, params.teamUsers, seq, repOwner);
     seq = resR.nextId;
     allLeads = [...allLeads, ...resR.leads];
     allInspections = [...allInspections, ...resR.inspections];
+    allClientRows = [...allClientRows, ...resR.clientRows];
     allSheetReps = [...allSheetReps, ...resR.sheetRepRows];
   }
 
   return {
     leads: allLeads,
     inspections: allInspections,
+    clientRows: allClientRows,
     sheetRepRows: allSheetReps,
   };
 }
@@ -558,9 +945,10 @@ export function extractTeamContentFromWebhookWorkbooks(params: {
 export function parseWebhookEventsToLeadsAndInspections(
   events: WebhookSheetEvent[],
   teamUsers: DemoUserProfile[]
-): { leads: LeadWithDocId[]; inspections: TeamInspectionRecord[] } {
+): { leads: LeadWithDocId[]; inspections: TeamInspectionRecord[]; clientRows: SheetClientRow[] } {
   const leads: LeadWithDocId[] = [];
   const inspections: TeamInspectionRecord[] = [];
+  const clientRows: SheetClientRow[] = [];
   let seq = 5000;
 
   for (const ev of events) {
@@ -584,9 +972,12 @@ export function parseWebhookEventsToLeadsAndInspections(
     seq += parsed.leads.length + 1;
     leads.push(...parsed.leads);
     inspections.push(...parsed.inspections);
+    clientRows.push(
+      ...parsed.clientRows.map((c) => ({ ...c, id: `${c.id}_ev${ev.seq}` }))
+    );
   }
 
-  return { leads, inspections };
+  return { leads, inspections, clientRows };
 }
 
 export async function syncDualTeamSheets(params: {
@@ -595,14 +986,15 @@ export async function syncDualTeamSheets(params: {
   accessToken?: string | null;
   teamUsers: DemoUserProfile[];
 }): Promise<DualTeamSyncResult> {
-  const farahUrl = (params.farahSheetUrl || DEFAULT_FARAH_SHEET_URL).trim();
-  const abdoUrl = (params.abdoSheetUrl || '').trim();
+  const farahUrl = repairKnownSheetUrl(params.farahSheetUrl) || DEFAULT_FARAH_SHEET_URL;
+  const abdoUrl = repairKnownSheetUrl(params.abdoSheetUrl);
   const farahId = extractSpreadsheetId(farahUrl);
   const abdoId = extractSpreadsheetId(abdoUrl);
 
   const warnings: string[] = [];
   let allLeads: LeadWithDocId[] = [];
   let allInspections: TeamInspectionRecord[] = [];
+  let allClientRows: SheetClientRow[] = [];
   let allSheetReps: SheetRepAggregate[] = [];
   let farahTitle: string | null = null;
   let abdoTitle: string | null = null;
@@ -623,13 +1015,16 @@ export async function syncDualTeamSheets(params: {
         }),
   ]);
 
+  const fetchedSpreadsheetIds: string[] = [];
   let seq = 100;
   if (farahRes.ok) {
+    if (farahId) fetchedSpreadsheetIds.push(farahId);
     farahTitle = farahRes.wb.spreadsheetTitle;
     const resF = extractWorkbookContent(farahRes.wb, 'farah', params.teamUsers, seq);
     seq = resF.nextId;
     allLeads = [...allLeads, ...resF.leads];
     allInspections = [...allInspections, ...resF.inspections];
+    allClientRows = [...allClientRows, ...resF.clientRows];
     allSheetReps = [...allSheetReps, ...resF.sheetRepRows];
   } else {
     warnings.push(
@@ -638,10 +1033,12 @@ export async function syncDualTeamSheets(params: {
   }
 
   if (abdoRes.ok) {
+    if (abdoId) fetchedSpreadsheetIds.push(abdoId);
     abdoTitle = abdoRes.wb.spreadsheetTitle;
     const resA = extractWorkbookContent(abdoRes.wb, 'abdo', params.teamUsers, seq);
     allLeads = [...allLeads, ...resA.leads];
     allInspections = [...allInspections, ...resA.inspections];
+    allClientRows = [...allClientRows, ...resA.clientRows];
     allSheetReps = [...allSheetReps, ...resA.sheetRepRows];
   } else {
     warnings.push(
@@ -655,8 +1052,10 @@ export async function syncDualTeamSheets(params: {
     abdoTitle,
     leads: allLeads,
     inspections: allInspections,
+    clientRows: allClientRows,
     sheetRepRows: allSheetReps,
     warnings,
+    fetchedSpreadsheetIds,
   };
 }
 
@@ -666,25 +1065,37 @@ export interface MultiSalesSheetsSyncResult {
   totalConfiguredSheets: number;
   leads: LeadWithDocId[];
   inspections: TeamInspectionRecord[];
+  clientRows: SheetClientRow[];
   sheetRepRows: SheetRepAggregate[];
   warnings: string[];
+  fetchedSpreadsheetIds: string[];
+  /** Reps whose OWN report sheet was read → their records come from it, not the team sheet. */
+  coveredRepEmails: string[];
 }
 
 export async function syncAllSalesReportSheets(params: {
   reportConfigs: SalesReportFixedConfig[];
   accessToken?: string | null;
   teamUsers: DemoUserProfile[];
+  /** Spreadsheets already loaded elsewhere (e.g. the Farah/Abdo team sheets) — skip to avoid double counting. */
+  excludeSpreadsheetIds?: string[];
 }): Promise<MultiSalesSheetsSyncResult> {
-  // Deduplicate spreadsheets by ID so we never fetch the same URL twice
+  const excluded = new Set(params.excludeSpreadsheetIds || []);
+  // Deduplicate spreadsheets by ID so we never fetch (or count) the same sheet twice
   const uniqueById = new Map<
     string,
-    { spreadsheetId: string; url: string; cfg: SalesReportFixedConfig }
+    { spreadsheetId: string; url: string; cfg: SalesReportFixedConfig; cfgs: SalesReportFixedConfig[] }
   >();
   for (const cfg of params.reportConfigs) {
-    const url = (cfg.report_sheet_url || '').trim();
+    const url = repairKnownSheetUrl(cfg.report_sheet_url);
     const id = extractSpreadsheetId(url);
-    if (!id || uniqueById.has(id)) continue;
-    uniqueById.set(id, { spreadsheetId: id, url, cfg });
+    if (!id || excluded.has(id)) continue;
+    const existing = uniqueById.get(id);
+    if (existing) {
+      existing.cfgs.push(cfg);
+      continue;
+    }
+    uniqueById.set(id, { spreadsheetId: id, url, cfg, cfgs: [cfg] });
   }
 
   const targets = Array.from(uniqueById.values());
@@ -697,9 +1108,12 @@ export async function syncAllSalesReportSheets(params: {
 
   let leads: LeadWithDocId[] = [];
   let inspections: TeamInspectionRecord[] = [];
+  let clientRows: SheetClientRow[] = [];
   let sheetRepRows: SheetRepAggregate[] = [];
   const warnings: string[] = [];
   let syncedSheetCount = 0;
+  const fetchedSpreadsheetIds: string[] = [];
+  const coveredRepEmails: string[] = [];
   let seq = 1000;
 
   for (let i = 0; i < results.length; i++) {
@@ -709,16 +1123,29 @@ export async function syncAllSalesReportSheets(params: {
       syncedSheetCount += 1;
       const sourceTeam: 'farah' | 'abdo' =
         t.cfg.team_id === 'farah' ? 'farah' : 'abdo';
-      const parsed = extractWorkbookContent(
-        res.value.wb,
-        sourceTeam,
-        params.teamUsers,
-        seq
-      );
+      // A sheet used by exactly one rep is that rep's own database.
+      const owner =
+        t.cfgs.length === 1
+          ? { name: t.cfg.sales_name, email: t.cfg.sales_email.toLowerCase() }
+          : undefined;
+      const parsed = extractWorkbookContent(res.value.wb, sourceTeam, params.teamUsers, seq, owner);
+      for (const c of t.cfgs) coveredRepEmails.push(c.sales_email.toLowerCase());
       seq = parsed.nextId;
+      fetchedSpreadsheetIds.push(t.spreadsheetId);
       leads = [...leads, ...parsed.leads];
       inspections = [...inspections, ...parsed.inspections];
-      sheetRepRows = [...sheetRepRows, ...parsed.sheetRepRows];
+      clientRows = [...clientRows, ...parsed.clientRows];
+      // A rep's personal sheet is authoritative only for that rep (or reps sharing the sheet).
+      const ownerEmails = new Set(t.cfgs.map((c) => c.sales_email.toLowerCase()));
+      const own = parsed.sheetRepRows.filter((r) => r.sales_email && ownerEmails.has(r.sales_email));
+      if (own.length > 0) {
+        sheetRepRows = [...sheetRepRows, ...own];
+      } else if (parsed.sheetRepRows.length === 1 && t.cfgs.length === 1) {
+        sheetRepRows = [
+          ...sheetRepRows,
+          { ...parsed.sheetRepRows[0], sales_email: t.cfg.sales_email.toLowerCase() },
+        ];
+      }
     } else {
       const msg =
         res.reason instanceof Error ? res.reason.message : 'تعذر القراءة';
@@ -726,24 +1153,17 @@ export async function syncAllSalesReportSheets(params: {
     }
   }
 
-  // Deduplicate aggregated leads across all sheets by phone + normalized name
-  const seen = new Map<string, LeadWithDocId>();
-  for (const l of leads) {
-    const key = `${l.client_phone || ''}_${norm(l.client_name)}`;
-    const prev = seen.get(key);
-    if (!prev || (l.is_hot && !prev.is_hot) || l.status === 'تم البيع' || l.status === 'معاينة') {
-      seen.set(key, l);
-    }
-  }
-
   return {
     syncedAt: new Date().toISOString(),
     syncedSheetCount,
     totalConfiguredSheets: targets.length,
-    leads: Array.from(seen.values()),
-    inspections,
+    leads: mergeLeadsByClient(leads),
+    inspections: dedupeTeamInspections(inspections),
+    clientRows: dedupeClientRows(clientRows),
     sheetRepRows,
     warnings,
+    fetchedSpreadsheetIds,
+    coveredRepEmails,
   };
 }
 
@@ -777,12 +1197,12 @@ export function parseTeamSheetCsvFallback(params: {
   csvText: string;
   tabHint?: string;
   teamUsers: DemoUserProfile[];
-}): { leads: LeadWithDocId[]; inspections: TeamInspectionRecord[] } {
+}): { leads: LeadWithDocId[]; inspections: TeamInspectionRecord[]; clientRows: SheetClientRow[] } {
   const lines = params.csvText
     .split(/\r?\n/)
     .map((l) => l.trimEnd())
     .filter((l) => l.trim().length > 0);
-  if (lines.length < 2) return { leads: [], inspections: [] };
+  if (lines.length < 2) return { leads: [], inspections: [], clientRows: [] };
 
   const delimiter: '\t' | ',' = lines[0].includes('\t') ? '\t' : ',';
   const rows = lines.map((line) => splitDelimitedLine(line, delimiter));
@@ -803,6 +1223,8 @@ export function computeTeamMetricsForFilter(params: {
   leads: LeadWithDocId[];
   inspections: TeamInspectionRecord[];
   sheetRepRows?: SheetRepAggregate[];
+  /** Lead-tab rows with date + rep → exact client counts for any day / month. */
+  clientRows?: SheetClientRow[];
   dateKey: string; // '' for month/year mode, or 'YYYY-MM-DD' for exact daily mode
   month: number; // 0 = all months, 1..12
   year: number;
@@ -819,6 +1241,7 @@ export function computeTeamMetricsForFilter(params: {
     leads,
     inspections,
     sheetRepRows = [],
+    clientRows = [],
     dateKey,
     month,
     year,
@@ -841,12 +1264,27 @@ export function computeTeamMetricsForFilter(params: {
     return true;
   };
 
+  // Resolve which rep a lead / inspection belongs to: by email when known, else exact name.
+  const repForSalesFilter = repBaseline.find((r) => norm(r.sales_name) === norm(salesFilter));
+  const belongsTo = (
+    rep: { email?: string; sales_name: string },
+    email: string | undefined,
+    name: string | undefined
+  ): boolean => {
+    const repEmail = (rep.email || '').toLowerCase();
+    const e = (email || '').toLowerCase();
+    if (repEmail && e) return repEmail === e;
+    const n = norm(name);
+    return n !== '' && n === norm(rep.sales_name);
+  };
+
   const filteredLeads = leads.filter((l) => {
     if (teamFilter !== 'ALL' && (l.team_id || 'independent') !== teamFilter) return false;
     if (
       salesFilter !== 'ALL' &&
-      norm(l.assigned_sales_name) !== norm(salesFilter) &&
-      !norm(l.assigned_sales_name).includes(norm(salesFilter))
+      !(repForSalesFilter
+        ? belongsTo(repForSalesFilter, l.assigned_sales_email, l.assigned_sales_name)
+        : norm(l.assigned_sales_name) === norm(salesFilter))
     ) {
       return false;
     }
@@ -857,27 +1295,24 @@ export function computeTeamMetricsForFilter(params: {
     if (teamFilter !== 'ALL' && insp.team_id !== teamFilter) return false;
     if (
       salesFilter !== 'ALL' &&
-      norm(insp.sales_name) !== norm(salesFilter) &&
-      !norm(insp.sales_name).includes(norm(salesFilter))
+      !(repForSalesFilter
+        ? belongsTo(repForSalesFilter, insp.sales_email, insp.sales_name)
+        : norm(insp.sales_name) === norm(salesFilter))
     ) {
       return false;
     }
     return matchesDate(insp.date_key);
   });
 
-  // Build rep rows dynamically: in daily mode compute exact day numbers from leads + inspections!
-  const sheetBySales = new Map<string, SheetRepAggregate>();
-  for (const sr of sheetRepRows) {
-    const key = norm(sr.sales_name);
-    const prev = sheetBySales.get(key);
-    if (!prev) sheetBySales.set(key, { ...sr });
-    else {
-      prev.ads += sr.ads;
-      prev.data += sr.data;
-      prev.clients += sr.clients;
-      prev.visits += sr.visits;
-    }
-  }
+  const hasLiveSheetData = sheetRepRows.length > 0;
+  // Sheet dashboards show the CURRENT month's numbers, so only use them for that month.
+  const cairoNow = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Africa/Cairo',
+    year: 'numeric',
+    month: '2-digit',
+  }).format(new Date());
+  const [curY, curM] = cairoNow.split('-').map(Number);
+  const isCurrentMonth = year === curY && month === curM;
 
   const rows: TeamPerformanceRepRow[] = repBaseline
     .filter((rep) => {
@@ -886,43 +1321,60 @@ export function computeTeamMetricsForFilter(params: {
       return true;
     })
     .map((rep) => {
-      const rNorm = norm(rep.sales_name);
-      const repLeads = filteredLeads.filter(
-        (l) => norm(l.assigned_sales_name).includes(rNorm) || rNorm.includes(norm(l.assigned_sales_name))
+      const repEmail = (rep.email || '').toLowerCase();
+      const repLeads = filteredLeads.filter((l) =>
+        belongsTo(rep, l.assigned_sales_email, l.assigned_sales_name)
       );
-      const repInsps = filteredInspections.filter(
-        (i) => norm(i.sales_name).includes(rNorm) || rNorm.includes(norm(i.sales_name))
-      );
+      const repInsps = filteredInspections.filter((i) => belongsTo(rep, i.sales_email, i.sales_name));
+      const openCount = repLeads.filter(
+        (l) => l.status !== 'تم البيع' && l.status !== 'غير مهتم'
+      ).length;
+      // Exact "عملاء جدد" for the period: one per lead-tab row, like the sheet's own table.
+      const repClientCount =
+        clientRows.length > 0
+          ? clientRows.filter(
+              (c) => belongsTo(rep, c.sales_email, c.sales_name) && matchesDate(c.date_key)
+            ).length
+          : repLeads.length;
+      const recordRow: TeamPerformanceRepRow = {
+        ...rep,
+        // Ads / data are only tracked in the sheet dashboards, never invented from lead counts.
+        ads: 0,
+        data: 0,
+        clients: repClientCount,
+        visits: repInsps.length,
+        hot_count: repLeads.filter((l) => l.is_hot).length,
+        open_leads_count: openCount,
+        data_source: 'records',
+      };
 
-      if (isDailyMode) {
+      if (isDailyMode) return recordRow;
+
+      const sheetMatch =
+        sheetRepRows.find((sr) => repEmail !== '' && sr.sales_email === repEmail) ||
+        sheetRepRows.find((sr) => !sr.sales_email && norm(sr.sales_name) === norm(rep.sales_name));
+      // Use the sheet numbers only for the month the sheet's Dashboard is set to
+      // (fallback: current Cairo month when the sheet has no month dropdown).
+      const sheetPeriodMatches =
+        sheetMatch?.sheet_month && sheetMatch?.sheet_year
+          ? sheetMatch.sheet_month === month && sheetMatch.sheet_year === year
+          : isCurrentMonth;
+      if (sheetMatch && sheetPeriodMatches) {
         return {
           ...rep,
-          ads: repLeads.length > 0 ? Math.max(repLeads.length * 2, Math.round(rep.ads / 15)) : 0,
-          data: repLeads.length > 0 ? Math.max(1, Math.round(repLeads.length / 2)) : 0,
-          clients: repLeads.length,
-          visits: repInsps.length,
-          hot_count: repLeads.filter((l) => l.is_hot).length,
-          open_leads_count: repLeads.filter((l) => l.status !== 'تم البيع' && l.status !== 'غير مهتم').length,
+          ads: sheetMatch.ads,
+          data: sheetMatch.data,
+          clients: sheetMatch.clients,
+          visits: sheetMatch.visits,
+          hot_count: sheetMatch.hot_count ?? recordRow.hot_count,
+          open_leads_count: openCount,
+          data_source: 'sheet',
         };
       }
 
-      const sheetMatch = sheetBySales.get(rNorm);
-      if (sheetMatch) {
-        return {
-          ...rep,
-          ads: sheetMatch.ads || rep.ads,
-          data: sheetMatch.data || rep.data,
-          clients: Math.max(sheetMatch.clients, repLeads.length),
-          visits: Math.max(sheetMatch.visits, repInsps.length),
-          hot_count: Math.max(rep.hot_count, repLeads.filter((l) => l.is_hot).length),
-          open_leads_count: Math.max(
-            rep.open_leads_count,
-            repLeads.filter((l) => l.status !== 'تم البيع' && l.status !== 'غير مهتم').length
-          ),
-        };
-      }
+      if (hasLiveSheetData) return recordRow;
 
-      // Scale baseline slightly for other months if no sheet snapshot exists
+      // Demo mode only (no sheet synced yet): scaled seed baseline
       const isDefaultDec = month === 12 && year === 2026;
       const factor = isDefaultDec ? 1 : month === 0 ? 3 : 0.7;
       return {
@@ -932,10 +1384,8 @@ export function computeTeamMetricsForFilter(params: {
         clients: Math.max(Math.round(rep.clients * factor), repLeads.length),
         visits: Math.max(Math.round(rep.visits * factor), repInsps.length),
         hot_count: Math.max(rep.hot_count, repLeads.filter((l) => l.is_hot).length),
-        open_leads_count: Math.max(
-          rep.open_leads_count,
-          repLeads.filter((l) => l.status !== 'تم البيع' && l.status !== 'غير مهتم').length
-        ),
+        open_leads_count: Math.max(rep.open_leads_count, openCount),
+        data_source: 'seed',
       };
     });
 

@@ -32,6 +32,7 @@ import { DEFAULT_FARAH_SHEET_URL } from '../data/topdealDefaults';
 import type { LeadWithDocId } from '../services/firestoreData';
 import {
   computeTeamMetricsForFilter,
+  type SheetClientRow,
   type SheetRepAggregate,
 } from '../services/teamSheetsSync';
 import {
@@ -57,6 +58,7 @@ interface TeamFollowUpTabProps {
   repBaseline: TeamPerformanceRepRow[];
   inspections: TeamInspectionRecord[];
   sheetRepRows: SheetRepAggregate[];
+  clientRows?: SheetClientRow[];
   farahSheetUrl: string;
   abdoSheetUrl: string;
   syncingSheets: boolean;
@@ -176,6 +178,7 @@ export function TeamFollowUpTab({
   repBaseline,
   inspections,
   sheetRepRows,
+  clientRows = [],
   farahSheetUrl,
   abdoSheetUrl,
   syncingSheets,
@@ -203,8 +206,19 @@ export function TeamFollowUpTab({
   // Filters
   const [subView, setSubView] = useState<SubView>('dashboard');
   const [dateKey, setDateKey] = useState(''); // '' = month/year mode, or 'YYYY-MM-DD' daily mode
-  const [selectedMonth, setSelectedMonth] = useState(12);
-  const [selectedYear, setSelectedYear] = useState(2026);
+  // Default to the CURRENT month in Cairo (was hard-coded to 12/2026).
+  const cairoToday = useMemo(
+    () =>
+      new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'Africa/Cairo',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+      }).format(new Date()),
+    []
+  );
+  const [selectedMonth, setSelectedMonth] = useState(() => Number(cairoToday.slice(5, 7)));
+  const [selectedYear, setSelectedYear] = useState(() => Number(cairoToday.slice(0, 4)));
   const [teamFilter, setTeamFilter] = useState<'ALL' | TeamId>(() =>
     !isManagerOrExec && currentUser.team_id ? currentUser.team_id : 'ALL'
   );
@@ -288,6 +302,7 @@ export function TeamFollowUpTab({
         leads,
         inspections,
         sheetRepRows,
+        clientRows,
         dateKey,
         month: selectedMonth,
         year: selectedYear,
@@ -299,6 +314,7 @@ export function TeamFollowUpTab({
       leads,
       inspections,
       sheetRepRows,
+      clientRows,
       dateKey,
       selectedMonth,
       selectedYear,
@@ -680,7 +696,7 @@ export function TeamFollowUpTab({
             </div>
             <button
               type="button"
-              onClick={() => setDateKey(dateKey === '2026-12-16' ? '' : '2026-12-16')}
+              onClick={() => setDateKey(dateKey ? '' : cairoToday)}
               className={`min-h-[44px] px-3 rounded-xl border text-xs font-extrabold cursor-pointer whitespace-nowrap ${
                 dateKey
                   ? 'border-[#D4AF37] bg-[#D4AF37]/15 text-[#9c7d1d] dark:text-[#D4AF37]'

@@ -6,3 +6,7 @@ coverage/
 *.log
 .env*
 !.env.example
+
+# Google service account key (never commit)
+service-account.json
+*.iam.gserviceaccount.com.json

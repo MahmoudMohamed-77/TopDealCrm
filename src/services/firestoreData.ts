@@ -77,7 +77,7 @@ import {
   type UserRole,
 } from '../types';
 import {
-  BOOTSTRAPPED_CEO_EMAIL,
+  BOOTSTRAPPED_CEO_EMAIL, BOOTSTRAPPED_ADMIN_EMAIL,
   db,
   emailToKey,
   handleFirestoreError,
@@ -270,8 +270,54 @@ export async function resolveSignedInProfile(user: User): Promise<ProfileResolut
       };
     }
 
+    // Auto-provision the company admin account on first sign-in
+    if (email === BOOTSTRAPPED_ADMIN_EMAIL) {
+      const adminPayload = {
+        email,
+        display_name: displayName,
+        role: 'ADMIN' as UserRole,
+        sales_alias: displayName,
+        title_ar: 'مدير النظام',
+        team_id: 'independent' as TeamId,
+        org_role: 'SALES_MANAGER' as OrgRole,
+        allowed_pages: [...ROLE_DEFAULT_PAGES.ADMIN],
+        is_active: true,
+        created_at: serverTimestamp(),
+        updated_at: serverTimestamp(),
+      };
+      await setDoc(doc(db, 'team_members', memberKey), adminPayload);
+      return {
+        status: 'AUTHORIZED',
+        profile: {
+          id: memberKey,
+          username: email.split('@')[0] || memberKey,
+          email,
+          display_name: adminPayload.display_name,
+          role: 'ADMIN',
+          sales_alias: adminPayload.sales_alias,
+          title_ar: adminPayload.title_ar,
+          team_id: 'independent',
+          org_role: 'SALES_MANAGER',
+          allowed_pages: sanitizePages(
+            [...adminPayload.allowed_pages, 'admin_sheet', 'admin_audit', 'admin_analysis', 'team_follow_up', 'ai_matcher'] as PageKey[],
+            'ADMIN',
+            'SALES_MANAGER'
+          ),
+          is_active: true,
+          can_add_sales_leads: true,
+          allowed_report_emails: ['ALL'],
+        },
+      };
+    }
+
     return { status: 'UNAUTHORIZED', email, displayName };
   } catch (error) {
+    const msg = error instanceof Error ? error.message : String(error);
+    if (/offline|not.?found|does not exist/i.test(msg)) {
+      throw new Error(
+        'قاعدة بيانات Firestore غير موجودة لهذا المشروع — أنشئها من Firebase Console → Firestore Database → Create database، ثم انشر قواعد firestore.rules.'
+      );
+    }
     handleFirestoreError(error, OperationType.GET, docPath);
   }
 }

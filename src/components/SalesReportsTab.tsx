@@ -37,6 +37,8 @@ import {
   toGoogleFormViewUrl,
 } from '../data/topdealDefaults';
 import type { LeadWithDocId } from '../services/firestoreData';
+import type { SheetClientRow } from '../services/teamSheetsSync';
+import { isLoginEmailForSalesEmail } from '../data/repReportSheets';
 import {
   canAddSalesLeadsToReport,
   canViewSalesReport,
@@ -51,6 +53,7 @@ import {
   type SalesInspectionStatus,
   type SalesReportFixedConfig,
   type TeamId,
+  type TeamInspectionRecord,
   type TeamPerformanceRepRow,
   type TransportMode,
 } from '../types';
@@ -58,11 +61,16 @@ import { formatEgp } from '../utils/format';
 import { matchesAnyField } from '../utils/searchNormalize';
 import { computeNextSalesSequence, computeTopDealCodePreview } from '../utils/topdealCodePreview';
 
+const LEADER_REPORT_EMAILS = ['abdo@topdeal.investments', 'farah@topdeal.investments'];
+
 interface SalesReportsTabProps {
   currentUser: DemoUserProfile;
   teamUsers: DemoUserProfile[];
   reportConfigs: SalesReportFixedConfig[];
   inspections: SalesInspectionEntry[];
+  teamInspections?: TeamInspectionRecord[];
+  /** One record per lead-tab row (date + rep) for exact daily / monthly client counts. */
+  clientRows?: SheetClientRow[];
   leads: LeadWithDocId[];
   units: PropertyUnit[];
   repPerformanceRows: TeamPerformanceRepRow[];
@@ -162,6 +170,8 @@ export function SalesReportsTab({
   teamUsers,
   reportConfigs,
   inspections,
+  teamInspections = [],
+  clientRows = [],
   leads,
   units,
   repPerformanceRows,
@@ -184,16 +194,13 @@ export function SalesReportsTab({
     const allowed = reportConfigs.filter((cfg) =>
       canViewSalesReport(currentUser, cfg.sales_email, cfg.team_id)
     );
-    if (allowed.length > 0) return allowed;
-    const own = reportConfigs.find(
-      (c) => c.sales_email.toLowerCase() === currentUser.email.toLowerCase()
-    );
-    return own ? [own] : reportConfigs.slice(0, 1);
+    // No fallback to someone else's report (it used to show the first rep, Abdo Taha).
+    return allowed;
   }, [reportConfigs, currentUser]);
 
   const [selectedRepKey, setSelectedRepKey] = useState<string>(() => {
-    const self = visibleConfigs.find(
-      (c) => c.sales_email.toLowerCase() === currentUser.email.toLowerCase()
+    const self = visibleConfigs.find((c) =>
+      isLoginEmailForSalesEmail(currentUser.email, c.sales_email)
     );
     return self?.rep_key || visibleConfigs[0]?.rep_key || '';
   });
@@ -202,8 +209,8 @@ export function SalesReportsTab({
 
   useEffect(() => {
     if (!visibleConfigs.some((c) => c.rep_key === selectedRepKey)) {
-      const self = visibleConfigs.find(
-        (c) => c.sales_email.toLowerCase() === currentUser.email.toLowerCase()
+      const self = visibleConfigs.find((c) =>
+        isLoginEmailForSalesEmail(currentUser.email, c.sales_email)
       );
       setSelectedRepKey(self?.rep_key || visibleConfigs[0]?.rep_key || '');
     }
@@ -212,6 +219,28 @@ export function SalesReportsTab({
   const activeRep = useMemo(
     () => visibleConfigs.find((c) => c.rep_key === selectedRepKey) || visibleConfigs[0],
     [visibleConfigs, selectedRepKey]
+  );
+
+  // Team leaders (Abdo / Farah) have two views: the whole team, or their own report only.
+  const isLeaderReport = Boolean(
+    activeRep && LEADER_REPORT_EMAILS.includes(activeRep.sales_email.toLowerCase())
+  );
+  const [reportScope, setReportScope] = useState<'team' | 'self'>('team');
+  const teamScope = isLeaderReport && reportScope === 'team';
+  /** Reports counted in this view: the leader's whole team, or just the selected report. */
+  const scopeConfigs = useMemo<SalesReportFixedConfig[]>(() => {
+    if (!activeRep) return [];
+    if (!teamScope) return [activeRep];
+    const team = reportConfigs.filter((c) => c.team_id === activeRep.team_id);
+    return team.length ? team : [activeRep];
+  }, [activeRep, teamScope, reportConfigs]);
+  const scopeEmails = useMemo(
+    () => new Set(scopeConfigs.map((c) => c.sales_email.toLowerCase())),
+    [scopeConfigs]
+  );
+  const scopeNames = useMemo(
+    () => new Set(scopeConfigs.map((c) => normalizeMatch(c.sales_name)).filter(Boolean)),
+    [scopeConfigs]
   );
 
   const canAddLeadHere = useMemo(
@@ -254,24 +283,89 @@ export function SalesReportsTab({
 
   const repInspections = useMemo(() => {
     if (!activeRep) return [];
-    const targetEmail = activeRep.sales_email.toLowerCase();
-    const targetNameNorm = normalizeMatch(activeRep.sales_name);
     return inspections.filter((item) => {
-      if (item.sales_email.toLowerCase() === targetEmail) return true;
-      return normalizeMatch(item.sales_name) === targetNameNorm;
+      if (scopeEmails.has(item.sales_email.toLowerCase())) return true;
+      return scopeNames.has(normalizeMatch(item.sales_name));
     });
-  }, [inspections, activeRep]);
+  }, [inspections, activeRep, scopeEmails, scopeNames]);
 
-  const repLeads = useMemo(() => {
+  const repTeamInspections = useMemo(() => {
     if (!activeRep) return [];
     const targetEmail = activeRep.sales_email.toLowerCase();
     const targetNameNorm = normalizeMatch(activeRep.sales_name);
-    return leads.filter((l) => {
-      if (l.assigned_sales_email?.toLowerCase() === targetEmail) return true;
-      const ln = normalizeMatch(l.assigned_sales_name);
-      return ln === targetNameNorm || ln.includes(targetNameNorm);
+    // Arabic part of the display name, e.g. "جنى أحمد (Jana Ahmed)" → "جني احمد"
+    const targetArNorm = normalizeMatch(activeRep.display_name_ar.split('(')[0] || '');
+    return teamInspections.filter((item) => {
+      if (item.source === 'crm') return false;
+      if (teamScope && activeRep.team_id === item.team_id) return true;
+      if (item.sales_email) return item.sales_email.toLowerCase() === targetEmail;
+      const sn = normalizeMatch(item.sales_name);
+      // Never match an empty name (it used to be counted for every rep).
+      return sn !== '' && (sn === targetNameNorm || sn === targetArNorm);
     });
-  }, [leads, activeRep]);
+  }, [teamInspections, activeRep, teamScope]);
+
+  const combinedRepInspections = useMemo<
+    Array<{
+      id: string;
+      date_key: string;
+      client_phone: string;
+      unit_code_or_details: string;
+      transport_mode: string;
+      paid_amount_egp: number;
+      status: SalesInspectionStatus;
+      statusLabel?: string;
+      notes: string;
+      isEditable: boolean;
+    }>
+  >(() => {
+    const appRows = repInspections.map((item) => ({
+      id: item.id,
+      date_key: item.date_key,
+      client_phone: item.client_phone,
+      unit_code_or_details: item.unit_code_or_details,
+      transport_mode: item.transport_mode,
+      paid_amount_egp: item.paid_amount_egp,
+      status: item.status,
+      notes: item.notes,
+      isEditable: true,
+    }));
+    // Same client + same day = the CRM entry and its copy in the sheet → show once.
+    const visitKey = (phone: string | undefined, date: string) =>
+      `${(phone || '').replace(/\D/g, '').slice(-9)}|${date}`;
+    const seenVisits = new Set(
+      appRows.filter((r) => r.client_phone.replace(/\D/g, '')).map((r) => visitKey(r.client_phone, r.date_key))
+    );
+    const sheetRows = repTeamInspections
+      .filter((t) => {
+        const phone = (t.client_phone || '').replace(/\D/g, '');
+        return !phone || !seenVisits.has(visitKey(t.client_phone, t.date_key));
+      })
+      .map((t) => ({
+        id: `sheet_${t.id}`,
+        date_key: t.date_key,
+        client_phone: t.client_phone || '—',
+        unit_code_or_details: [t.unit_code, t.district, t.client_name].filter(Boolean).join(' — '),
+        transport_mode: t.source === 'abdo_sheet' ? 'شيت عبده' : 'شيت فرح',
+        paid_amount_egp: 0,
+        status: 'COMPLETED' as SalesInspectionStatus,
+        statusLabel: t.status || 'معاينة من الشيت',
+        notes: t.notes,
+        isEditable: false,
+      }));
+    return [...appRows, ...sheetRows];
+  }, [repInspections, repTeamInspections]);
+
+  const repLeads = useMemo(() => {
+    if (!activeRep) return [];
+    return leads.filter((l) => {
+      if (l.assigned_sales_email && scopeEmails.has(l.assigned_sales_email.toLowerCase())) return true;
+      const ln = normalizeMatch(l.assigned_sales_name);
+      if (!ln) return false;
+      for (const n of scopeNames) if (ln === n || ln.includes(n)) return true;
+      return false;
+    });
+  }, [leads, activeRep, scopeEmails, scopeNames]);
 
   const activeRepLeads = useMemo(
     () =>
@@ -308,9 +402,9 @@ export function SalesReportsTab({
       if (!m) return false;
       const raw = Number.parseInt(m[1], 10);
       const seq = raw >= 100000 ? raw % 100000 : raw;
-      return seq >= activeRep.range_start && seq <= activeRep.range_end;
+      return scopeConfigs.some((c) => seq >= c.range_start && seq <= c.range_end);
     });
-  }, [units, activeRep]);
+  }, [units, activeRep, scopeConfigs]);
 
   const nextCodeForRep = useMemo(() => {
     if (!activeRep) return { code: 'KF300830', seq: 830 };
@@ -342,16 +436,45 @@ export function SalesReportsTab({
         hot: 0,
         uberTotal: 0,
         conversionPct: 0,
+        sheetPeriod: null as null | { month: number; year: number },
       };
     }
-    const basePerf = repPerformanceRows.find((r) => {
-      if (r.email && r.email.toLowerCase() === activeRep.sales_email.toLowerCase()) return true;
-      return normalizeMatch(r.sales_name).includes(normalizeMatch(activeRep.sales_name));
-    });
-    const clientsCount = Math.max(basePerf?.clients ?? 0, repLeads.length);
-    const visitsCount = Math.max(basePerf?.visits ?? 0, repInspections.length);
-    const dataCount = Math.max(basePerf?.data ?? 0, repUnits.length);
-    const hotCount = repLeads.filter((l) => l.is_hot).length;
+    const perfFor = (cfg: SalesReportFixedConfig) =>
+      repPerformanceRows.find((r) => (r.email || '').toLowerCase() === cfg.sales_email.toLowerCase()) ||
+      repPerformanceRows.find((r) => normalizeMatch(r.sales_name) === normalizeMatch(cfg.sales_name));
+    const leaderPerf = perfFor(activeRep);
+    let basePerf = leaderPerf;
+    if (teamScope) {
+      // Team view = the sum of every team member's own report dashboard.
+      const rows = scopeConfigs.map(perfFor).filter((r): r is TeamPerformanceRepRow => Boolean(r));
+      basePerf = rows.length
+        ? {
+            ...(leaderPerf || rows[0]),
+            ads: rows.reduce((a, r) => a + (r.ads || 0), 0),
+            data: rows.reduce((a, r) => a + (r.data || 0), 0),
+            clients: rows.reduce((a, r) => a + (r.clients || 0), 0),
+            visits: rows.reduce((a, r) => a + (r.visits || 0), 0),
+            hot_count: rows.reduce((a, r) => a + (r.hot_count || 0), 0),
+            data_source: rows.every((r) => r.data_source === 'sheet')
+              ? 'sheet'
+              : (leaderPerf || rows[0]).data_source,
+          }
+        : undefined;
+    }
+    // Sheet dashboard numbers are shown exactly as in Google Sheets (no Math.max mixing
+    // with a differently-counted record list, which inflated the counts).
+    const fromSheet = basePerf?.data_source === 'sheet';
+    const fromSeed = !basePerf || basePerf.data_source === 'seed' || !basePerf.data_source;
+    const clientsCount = basePerf ? basePerf.clients : repLeads.length;
+    const visitsCount = fromSheet
+      ? basePerf!.visits
+      : fromSeed
+        ? Math.max(basePerf?.visits ?? 0, combinedRepInspections.length)
+        : combinedRepInspections.length;
+    const dataCount = basePerf ? basePerf.data : repUnits.length;
+    const hotCount = fromSheet
+      ? basePerf!.hot_count
+      : Math.max(basePerf?.hot_count ?? 0, repLeads.filter((l) => l.is_hot).length);
     const uberTotal = repInspections.reduce((acc, i) => acc + (i.paid_amount_egp || 0), 0);
     const conversionPct =
       clientsCount > 0 ? Math.min(100, Math.round((visitsCount / clientsCount) * 100)) : 0;
@@ -364,16 +487,91 @@ export function SalesReportsTab({
       hot: hotCount,
       uberTotal,
       conversionPct,
+      sheetPeriod:
+        fromSheet && basePerf?.sheet_month && basePerf?.sheet_year
+          ? { month: basePerf.sheet_month, year: basePerf.sheet_year }
+          : null,
     };
-  }, [activeRep, repPerformanceRows, repLeads, repInspections, repUnits.length]);
+  }, [activeRep, teamScope, scopeConfigs, repPerformanceRows, repLeads, repInspections, combinedRepInspections.length, repUnits.length]);
+
+  // ── Period filter: sheet month (exact Dashboard numbers) / monthly / daily / all time ──
+  const todayKey = getCairoTodayKey();
+  const [periodMode, setPeriodMode] = useState<'sheet' | 'month' | 'day' | 'all'>('sheet');
+  const [periodMonth, setPeriodMonth] = useState(() => Number(todayKey.slice(5, 7)));
+  const [periodYear, setPeriodYear] = useState(() => Number(todayKey.slice(0, 4)));
+  const [periodDay, setPeriodDay] = useState(todayKey);
+
+  const sheetPeriodKey = repMainReportStats.sheetPeriod
+    ? `${repMainReportStats.sheetPeriod.year}-${String(repMainReportStats.sheetPeriod.month).padStart(2, '0')}`
+    : '';
+  // Date prefix every record is matched against ('' = all time)
+  const periodPrefix =
+    periodMode === 'all'
+      ? ''
+      : periodMode === 'day'
+        ? periodDay
+        : periodMode === 'month'
+          ? `${periodYear}-${String(periodMonth).padStart(2, '0')}`
+          : sheetPeriodKey || todayKey.slice(0, 7);
+  const periodLabel =
+    periodMode === 'all'
+      ? 'كل الفترة'
+      : periodMode === 'day'
+        ? `يوم ${periodDay}`
+        : `شهر ${Number(periodPrefix.slice(5, 7))}/${periodPrefix.slice(0, 4)}`;
+  // Ads & data only exist in the sheet Dashboard (from Master Data Center) for its selected month.
+  const usesSheetDashboard = Boolean(sheetPeriodKey) && periodPrefix === sheetPeriodKey;
+
+  const visibleRepInspections = useMemo(() => {
+    const sorted = [...combinedRepInspections].sort((a, b) => b.date_key.localeCompare(a.date_key));
+    return periodPrefix ? sorted.filter((i) => i.date_key.startsWith(periodPrefix)) : sorted;
+  }, [combinedRepInspections, periodPrefix]);
+
+  const repClientRows = useMemo(() => {
+    if (!activeRep) return [];
+    const email = activeRep.sales_email.toLowerCase();
+    return clientRows.filter((c) =>
+      teamScope ? c.team_id === activeRep.team_id : (c.sales_email || '').toLowerCase() === email
+    );
+  }, [clientRows, activeRep, teamScope]);
+
+  const periodStats = useMemo(() => {
+    const clients = periodPrefix
+      ? repClientRows.filter((c) => c.date_key.startsWith(periodPrefix)).length
+      : repClientRows.length;
+    const visits = visibleRepInspections.length;
+    const uberTotal = repInspections
+      .filter((i) => !periodPrefix || i.date_key.startsWith(periodPrefix))
+      .reduce((acc, i) => acc + (i.paid_amount_egp || 0), 0);
+    if (usesSheetDashboard) {
+      // Exact numbers from the sheet's Dashboard for its selected month.
+      return { ...repMainReportStats, uberTotal, adsAvailable: true };
+    }
+    return {
+      ...repMainReportStats,
+      clients: clientRows.length > 0 ? clients : repMainReportStats.clients,
+      visits,
+      uberTotal,
+      conversionPct: clients > 0 ? Math.min(100, Math.round((visits / clients) * 100)) : 0,
+      adsAvailable: false,
+    };
+  }, [
+    periodPrefix,
+    repClientRows,
+    visibleRepInspections.length,
+    repInspections,
+    usesSheetDashboard,
+    repMainReportStats,
+    clientRows.length,
+  ]);
 
   const allRepsMainReportRows = useMemo(() => {
     return visibleConfigs.map((cfg) => {
       const cfgEmail = cfg.sales_email.toLowerCase();
       const cfgNorm = normalizeMatch(cfg.sales_name);
-      const perf = repPerformanceRows.find(
-        (r) => r.email?.toLowerCase() === cfgEmail || normalizeMatch(r.sales_name) === cfgNorm
-      );
+      const perf =
+        repPerformanceRows.find((r) => r.email?.toLowerCase() === cfgEmail) ||
+        repPerformanceRows.find((r) => normalizeMatch(r.sales_name) === cfgNorm);
       const rLeads = leads.filter(
         (l) =>
           l.assigned_sales_email?.toLowerCase() === cfgEmail ||
@@ -384,8 +582,9 @@ export function SalesReportsTab({
           i.sales_email.toLowerCase() === cfgEmail || normalizeMatch(i.sales_name) === cfgNorm
       );
       const uber = rInsp.reduce((s, i) => s + (i.paid_amount_egp || 0), 0);
-      const clients = Math.max(perf?.clients ?? 0, rLeads.length);
-      const visits = Math.max(perf?.visits ?? 0, rInsp.length);
+      const live = perf && perf.data_source && perf.data_source !== 'seed';
+      const clients = live ? perf!.clients : Math.max(perf?.clients ?? 0, rLeads.length);
+      const visits = live ? perf!.visits : Math.max(perf?.visits ?? 0, rInsp.length);
       return {
         rep_key: cfg.rep_key,
         sales_name: cfg.display_name_ar,
@@ -395,7 +594,7 @@ export function SalesReportsTab({
         clients,
         visits,
         uber,
-        hot: rLeads.filter((l) => l.is_hot).length,
+        hot: perf?.data_source === 'sheet' ? perf.hot_count : rLeads.filter((l) => l.is_hot).length,
       };
     });
   }, [visibleConfigs, repPerformanceRows, leads, inspections]);
@@ -504,7 +703,8 @@ export function SalesReportsTab({
   if (!activeRep) {
     return (
       <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F172A] p-8 text-center text-sm text-slate-500">
-        لا توجد تقارير مبيعات متاحة لحسابك حالياً.
+        لا يوجد ريبورت مرتبط بحسابك ({currentUser.email}). اطلب من الأدمن ربط حسابك بالريبورت
+        الخاص بك من صفحة المستخدمين والصلاحيات.
       </div>
     );
   }
@@ -592,6 +792,37 @@ export function SalesReportsTab({
                 </button>
               );
             })}
+          </div>
+        )}
+
+        {/* Team leader: whole team vs. the leader's own report */}
+        {isLeaderReport && (
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400">عرض:</span>
+            {(
+              [
+                ['team', `${activeRep.sales_name} تيم (أرقام الفريق)`],
+                ['self', `${activeRep.sales_name} لوحده (تقريره كسيلز)`],
+              ] as const
+            ).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                onClick={() => setReportScope(key)}
+                className={`min-h-[36px] px-3 rounded-lg border text-xs font-bold transition-colors cursor-pointer ${
+                  reportScope === key
+                    ? 'border-[#D4AF37] bg-[#D4AF37]/15 text-[#7a5f10] dark:text-[#D4AF37]'
+                    : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-[#1E293B]/60 text-slate-600 dark:text-slate-300 hover:border-[#D4AF37]'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+            {teamScope && (
+              <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                {scopeConfigs.map((c) => c.sales_name).join(' · ')}
+              </span>
+            )}
           </div>
         )}
 
@@ -694,42 +925,121 @@ export function SalesReportsTab({
         </div>
       </div>
 
+      {/* Period filter: شهر الشيت / شهري / يومي / كل الفترة */}
+      <div className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F172A] p-2.5">
+        <span className="text-[11px] font-extrabold text-slate-500 px-1">الفترة:</span>
+        {(
+          [
+            ['sheet', sheetPeriodKey ? `شهر الشيت (${Number(sheetPeriodKey.slice(5, 7))}/${sheetPeriodKey.slice(0, 4)})` : 'الشهر الحالي'],
+            ['month', 'شهري'],
+            ['day', 'يومي'],
+            ['all', 'كل الفترة'],
+          ] as const
+        ).map(([key, label]) => (
+          <button
+            key={key}
+            type="button"
+            onClick={() => setPeriodMode(key)}
+            className={`min-h-[34px] px-3 rounded-lg text-xs font-extrabold border cursor-pointer transition-colors ${
+              periodMode === key
+                ? 'bg-slate-900 text-white border-slate-900 dark:bg-[#D4AF37] dark:text-slate-900 dark:border-[#D4AF37]'
+                : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
+            }`}
+          >
+            {label}
+          </button>
+        ))}
+        {periodMode === 'month' && (
+          <div className="flex items-center gap-1.5">
+            <select
+              value={periodMonth}
+              onChange={(e) => setPeriodMonth(Number(e.target.value))}
+              aria-label="الشهر"
+              className="min-h-[34px] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#1E293B] px-2 text-xs font-bold"
+            >
+              {Array.from({ length: 12 }, (_, i) => i + 1).map((m) => (
+                <option key={m} value={m}>
+                  شهر {m}
+                </option>
+              ))}
+            </select>
+            <select
+              value={periodYear}
+              onChange={(e) => setPeriodYear(Number(e.target.value))}
+              aria-label="السنة"
+              className="min-h-[34px] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#1E293B] px-2 text-xs font-bold font-mono-tabular"
+            >
+              {[2025, 2026, 2027].map((y) => (
+                <option key={y} value={y}>
+                  {y}
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
+        {periodMode === 'day' && (
+          <div className="flex items-center gap-1.5">
+            <input
+              type="date"
+              value={periodDay}
+              onChange={(e) => e.target.value && setPeriodDay(e.target.value)}
+              aria-label="اليوم"
+              className="min-h-[34px] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#1E293B] px-2 text-xs font-bold font-mono-tabular"
+            />
+            <button
+              type="button"
+              onClick={() => setPeriodDay(todayKey)}
+              className="min-h-[34px] px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-bold hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+            >
+              النهارده
+            </button>
+          </div>
+        )}
+        <span className="ms-auto text-[10px] font-bold text-slate-400">
+          {usesSheetDashboard ? `${periodLabel} — أرقام لوحة الشيت` : `${periodLabel} — محسوبة من صفوف الشيت`}
+        </span>
+      </div>
+
       {/* Live Synced KPI Strip for Active Rep */}
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
         <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F172A] p-3.5">
           <div className="text-[11px] font-bold text-slate-500">الإعلانات</div>
           <div className="text-xl font-black font-mono-tabular text-slate-900 dark:text-white mt-1">
-            {repMainReportStats.ads}
+            {periodStats.adsAvailable ? periodStats.ads : '—'}
           </div>
+          {!periodStats.adsAvailable && (
+            <div className="text-[10px] font-bold text-slate-400 mt-0.5">متاحة لشهر الشيت فقط</div>
+          )}
         </div>
         <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F172A] p-3.5">
           <div className="text-[11px] font-bold text-slate-500">الداتا والوحدات</div>
           <div className="text-xl font-black font-mono-tabular text-slate-900 dark:text-white mt-1">
-            {repMainReportStats.data}
+            {periodStats.adsAvailable ? periodStats.data : '—'}
           </div>
         </div>
         <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F172A] p-3.5">
           <div className="text-[11px] font-bold text-slate-500">العملاء (Sales Lead)</div>
           <div className="text-xl font-black font-mono-tabular text-slate-900 dark:text-white mt-1">
-            {repMainReportStats.clients}
+            {periodStats.clients}
           </div>
         </div>
         <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F172A] p-3.5">
           <div className="text-[11px] font-bold text-slate-500">المعاينات المسجلة</div>
           <div className="text-xl font-black font-mono-tabular text-emerald-600 dark:text-emerald-400 mt-1">
-            {repMainReportStats.visits}
+            {periodStats.visits}
           </div>
+          <div className="text-[10px] font-bold text-slate-400 mt-0.5">{periodLabel}</div>
         </div>
         <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F172A] p-3.5">
           <div className="text-[11px] font-bold text-slate-500">مصاريف أوبر المعاينات</div>
           <div className="text-xl font-black font-mono-tabular text-amber-600 dark:text-amber-400 mt-1">
-            {repMainReportStats.uberTotal} ج.م
+            {periodStats.uberTotal} ج.م
           </div>
         </div>
         <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F172A] p-3.5">
           <div className="text-[11px] font-bold text-slate-500">نسبة المعاينة / العملاء</div>
           <div className="text-xl font-black font-mono-tabular text-sky-600 dark:text-sky-400 mt-1">
-            {repMainReportStats.conversionPct}%
+            {periodStats.conversionPct}%
           </div>
         </div>
       </div>
@@ -756,7 +1066,10 @@ export function SalesReportsTab({
             </button>
           </div>
 
-          {repInspections.length === 0 ? (
+          <div className="px-4 pt-3 text-[11px] font-bold text-slate-500">
+            {periodLabel} — {visibleRepInspections.length} معاينة
+          </div>
+          {visibleRepInspections.length === 0 ? (
             <div className="p-10 text-center text-sm text-slate-500 dark:text-slate-400">
               لا توجد معاينات مسجلة لـ {activeRep.sales_name} حتى الآن. اضغط "تسجيل معاينة جديدة" أو افتح Google Form المعاينات.
             </div>
@@ -775,7 +1088,7 @@ export function SalesReportsTab({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70 text-xs">
-                  {repInspections.map((item) => {
+                  {visibleRepInspections.map((item) => {
                     const st = INSPECTION_STATUS_LABELS[item.status];
                     return (
                       <tr key={item.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/30">
@@ -798,7 +1111,7 @@ export function SalesReportsTab({
                           {item.paid_amount_egp > 0 ? `${item.paid_amount_egp} ج.م` : '0 ج.م'}
                         </td>
                         <td className="py-3 px-4">
-                          {isManagerOrLeader ? (
+                          {item.isEditable && isManagerOrLeader ? (
                             <select
                               value={item.status}
                               onChange={(e) =>
@@ -815,7 +1128,7 @@ export function SalesReportsTab({
                             </select>
                           ) : (
                             <span className={`inline-block px-2 py-1 rounded-md border text-[11px] font-bold ${st.cls}`}>
-                              {st.label}
+                              {item.statusLabel || st.label}
                             </span>
                           )}
                         </td>

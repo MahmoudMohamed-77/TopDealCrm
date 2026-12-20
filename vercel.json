@@ -6,6 +6,15 @@
   "functions": {
     "api/drive/**/*.ts": {
       "maxDuration": 30
+    },
+    "api/sheets/**/*.ts": {
+      "maxDuration": 30
+    },
+    "api/whatsapp/**/*.ts": {
+      "maxDuration": 30
+    },
+    "api/ai/**/*.ts": {
+      "maxDuration": 30
     }
   },
   "rewrites": [
