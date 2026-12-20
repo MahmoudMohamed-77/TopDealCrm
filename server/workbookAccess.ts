@@ -8,16 +8,10 @@
 import { PRESENTATION_EMPLOYEES_DIRECTORY } from '../src/data/topdealDefaults.ts';
 import { REP_REPORT_SHEETS, SHEET_WRITE_ADMIN_EMAILS } from '../src/data/repReportSheets.ts';
 import { verifyFirebaseIdToken } from './firebaseTokenVerify.ts';
-import {
-  isServiceAccountConfigured,
-  normHeader,
-  readCellBackgrounds,
-  type TabCellFlags,
-} from './googleServiceAccount.ts';
+import { normHeader, readCellBackgrounds, type TabCellFlags } from './googleServiceAccount.ts';
 import {
   extractGoogleSpreadsheetId,
   fetchPublicGoogleWorkbook,
-  PublicSheetHttpError,
   type PublicWorkbookResponse,
 } from './publicSheetsProxy.ts';
 
@@ -111,27 +105,7 @@ export async function readWorkbookForRequest(
     const id0 = extractGoogleSpreadsheetId(urlOrId).spreadsheetId;
     console.warn(`[sheets-access] ${String(id0 || "").slice(0, 8)}… as ${email || 'anonymous'} → public only (${why || 'email not in staff list'})`);
   }
-  let wb: PublicWorkbookResponse;
-  try {
-    wb = await fetchPublicGoogleWorkbook(urlOrId, { allowServiceAccount: staff });
-  } catch (err) {
-    // Say exactly why the private read was not possible (deploy misconfig vs. login vs. sharing).
-    if (err instanceof PublicSheetHttpError && err.status === 403) {
-      let reason: string;
-      if (!staff && !email) {
-        reason = `السيرفر لم يتعرف على تسجيل دخولك (${why || 'بدون توكن'}) — سجّل خروج ثم دخول مرة أخرى.`;
-      } else if (!staff) {
-        reason = `الحساب ${email} غير موجود في قائمة الموظفين — أضفه في متغير STAFF_EMAILS أو ADMIN_EMAILS على السيرفر.`;
-      } else if (!isServiceAccountConfigured()) {
-        reason =
-          'مفتاح Service Account غير مضبوط على السيرفر — أضف المتغير GOOGLE_SERVICE_ACCOUNT_JSON (محتوى ملف service-account.json) في Vercel ← Settings ← Environment Variables ثم Redeploy.';
-      } else {
-        reason = err.message;
-      }
-      throw new PublicSheetHttpError(403, reason);
-    }
-    throw err;
-  }
+  const wb = await fetchPublicGoogleWorkbook(urlOrId, { allowServiceAccount: staff });
   const id = extractGoogleSpreadsheetId(urlOrId).spreadsheetId;
   const mother = motherSheetId();
   if (mother && id === mother && staff) {
