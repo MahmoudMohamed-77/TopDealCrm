@@ -95,8 +95,12 @@ function InstallGuideModal({
 
         <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between bg-slate-50/80 dark:bg-[#1E293B]/60 shrink-0">
           <div className="flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-xl bg-[#0F172A] border border-[#D4AF37]/40 flex items-center justify-center shrink-0">
-              <Smartphone className="w-4 h-4 text-[#D4AF37]" />
+            <div className="w-10 h-10 rounded-xl overflow-hidden bg-[#F9F5F2] border border-[#C6A664]/45 flex items-center justify-center shrink-0">
+              <img
+                src="/pwa-192x192.png"
+                alt="Top Deal Investments"
+                className="w-full h-full object-cover"
+              />
             </div>
             <div>
               <h2
