@@ -34,6 +34,7 @@ import {
 import type { DriveMediaItem, PropertyUnit, UnitStatus, UserRole } from '../types';
 import { buildWhatsAppUnitPitch, formatEgp } from '../utils/format';
 import { DriveImage } from './DriveImage';
+import { salesContactForUnit } from '../data/salesContacts';
 
 interface UnitModalProps {
   unit: PropertyUnit | null;
@@ -653,6 +654,37 @@ export function UnitModal({
                   </span>{' '}
                   لترتيب المعاينة في مدينة الشروق.
                 </p>
+                {(() => {
+                  const c = salesContactForUnit(unit.assigned_sales_name, unit.code);
+                  const local = `0${c.phone.slice(2)}`;
+                  const msg = `السلام عليكم، عايز أستفسر عن الوحدة كود ${unit.code} من توب ديل للاستثمار العقاري`;
+                  return (
+                    <div className="pt-2 space-y-2">
+                      <div className="text-xs text-slate-700 dark:text-slate-200">
+                        مسؤول المبيعات: <span className="font-bold">{c.name}</span> ·{' '}
+                        <span dir="ltr" className="font-mono-tabular font-bold">{local}</span>
+                      </div>
+                      <div className="flex flex-wrap gap-2">
+                        <a
+                          href={`https://wa.me/${c.phone}?text=${encodeURIComponent(msg)}`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="min-h-[40px] px-4 rounded-xl bg-[#25D366] hover:bg-[#1eb957] text-white text-xs font-extrabold inline-flex items-center gap-1.5"
+                        >
+                          <MessageCircle className="w-4 h-4" />
+                          <span>واتساب</span>
+                        </a>
+                        <a
+                          href={`tel:+${c.phone}`}
+                          className="min-h-[40px] px-4 rounded-xl border border-slate-300 dark:border-slate-600 bg-white dark:bg-[#0F172A] text-slate-900 dark:text-white text-xs font-extrabold inline-flex items-center gap-1.5"
+                        >
+                          <Phone className="w-4 h-4" />
+                          <span>اتصال</span>
+                        </a>
+                      </div>
+                    </div>
+                  );
+                })()}
               </div>
             </div>
           ) : unit.phone_unlocked && unit.owner_phone ? (

@@ -534,3 +534,15 @@ export function parseMasterMotherWorkbook(
     motherSnapshot,
   };
 }
+
+/** Guests (VIEWER): the mother sheet's units through the server's allow-listed guest endpoint (no owner data). */
+export async function readGuestCatalogUnits(driveIndex?: DrivePhotoIndex): Promise<SeedUnitItem[]> {
+  const res = await fetch('/api/sheets/guest-catalog', { cache: 'no-store' });
+  const data = (await res.json()) as {
+    spreadsheetTitle: string;
+    tabs: Array<{ title: string; rows: string[][] }>;
+    error?: string;
+  };
+  if (!res.ok) throw new Error(data.error || 'تعذر تحميل الوحدات.');
+  return parseMasterMotherWorkbook(data, driveIndex).units;
+}

@@ -8,6 +8,17 @@ import type {
 export const TOPDEAL_WHATSAPP_BOT_DISPLAY = '+201099517779';
 export const TOPDEAL_WHATSAPP_BOT_WA = '201099517779';
 
+/**
+ * Number part of a unit code as the sheets write it: block + sequence for sequences below 1000
+ * (100000 + 674 → 100674), and block digits followed by the sequence from 1000 up
+ * (100000, 1152 → 1001152) — e.g. FA1001152 in M.Ismail's range.
+ */
+export function topDealCodeNumber(baseBlock: number, sequenceNumber: number): string {
+  return sequenceNumber >= 1000
+    ? `${Math.floor(baseBlock / 1000)}${sequenceNumber}`
+    : String(baseBlock + sequenceNumber);
+}
+
 export function computeTopDealCodePreview(params: {
   locationCategory: LocationCategory;
   unitType: string;
@@ -60,7 +71,7 @@ export function computeTopDealCodePreview(params: {
   }
 
   return {
-    code: `${prefix}${baseBlock + params.sequenceNumber}`,
+    code: `${prefix}${topDealCodeNumber(baseBlock, params.sequenceNumber)}`,
     baseFormula: `${prefix}${baseBlock}`,
   };
 }
@@ -106,6 +117,8 @@ export interface WhatsAppTemplateInput {
   priceEgp: string;
   driveUrl?: string;
   notes?: string;
+  ownerName?: string;
+  ownerPhone?: string;
   linkedFormUrl?: string;
 }
 
@@ -124,6 +137,10 @@ export function buildWhatsAppStandardTemplate(input: WhatsAppTemplateInput): str
     `🛏️ ${input.rooms || '3'} غرف • ${input.bathrooms || '2'} حمام • ${input.floor || 'الدور الثاني'}`,
     `🆔 Code: ${input.code} | 💰 Price: ${formattedPrice}`,
     `👤 Sales: ${input.salesName}${input.rangeLabel ? ` (${input.rangeLabel})` : ''}`,
+    // Filled by the rep before sending; the bot writes them to the sheet ("؟" = not filled).
+    `🙋 المالك: ${input.ownerName?.trim() || '؟'}`,
+    `📞 رقم المالك: ${input.ownerPhone?.trim() || '؟'}`,
+    `⚙️ مياه: ؟ • كهرباء: ؟ • غاز: ؟ • اسانسير: ؟ • جراج: ؟ • توكيل: ؟`,
   ];
 
   if (input.notes?.trim()) {

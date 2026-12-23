@@ -162,3 +162,83 @@ async function getMotherCellFlags(id: string): Promise<TabCellFlags[]> {
     });
   return flagsInFlight;
 }
+
+// ---------------------------------------------------------------------------------------------
+// Guest (VIEWER) catalog: the mother sheet's INVENTORY tabs only, with an allow-list of columns.
+// Owner name / phone / notes / sales names never leave the server. Reads only the configured
+// mother sheet (no caller-supplied id), so it cannot be used to read any other private sheet.
+// ---------------------------------------------------------------------------------------------
+const GUEST_ALLOWED_HEADER =
+  /^(code|codes|كود|الكود)|نوع الوحدة|نوع الوحده|الحاله|المساحه|مساحه|غرفه|نوع العقار|type|الموقع|location|المكان|العنوان|الشقة في منطقة|المنطقة|منطقة|الحي|الكمبوند|district|الاتجاه|الواجهة|orientation|التشطيب|نوع الشقة|finishing|ميا|water|كهرب|electric|غاز|gas|اسانسير|أسانسير|مصعد|elevator|جراج|garage|الدور|الادوار|floor|غرف|غرفة|rooms|حمام|bath|المساحة|مساحة|area|السعر|سعر|price|الحالة|status|صور|photo|drive|تقييم|مميز|لقطة|featured|rating/;
+const GUEST_BLOCKED_HEADER = /المالك|owner|تواصل|تليفون|موبايل|الهاتف|phone|mobile|واتس|whats|ملاحظ|notes|ملحوظ|تفاصيل|وصف|السيلز|sales|توكيل|خاص|alert|update/;
+
+function guestFilterTab(rows: string[][]): string[][] {
+  let headerIdx = -1;
+  for (let i = 0; i < Math.min(rows.length, 10); i++) {
+    if ((rows[i] || []).some((c) => /^(code|codes|كود|الكود)\s*:?$/.test(normHeader(String(c ?? ''))) || normHeader(String(c ?? '')).includes('الكود'))) {
+      headerIdx = i;
+      break;
+    }
+  }
+  if (headerIdx === -1) return [];
+  // Test both the raw and the normalised header (normHeader turns «ة» into «ه», «أ» into «ا»).
+  const header = rows[headerIdx].map((h) => {
+    const raw = String(h ?? '').trim().toLowerCase();
+    return [raw, normHeader(raw)];
+  });
+  const allowed = new Set(
+    header
+      .map(([raw, norm], i) =>
+        // The rep's name (not "المعلومات الخاصة بالسيلز") — guests contact that rep.
+        raw && /^اسم السيلز/.test(norm) ? i :
+        raw &&
+        (GUEST_ALLOWED_HEADER.test(raw) || GUEST_ALLOWED_HEADER.test(norm)) &&
+        !GUEST_BLOCKED_HEADER.test(raw) &&
+        !GUEST_BLOCKED_HEADER.test(norm)
+          ? i
+          : -1
+      )
+      .filter((i) => i !== -1)
+  );
+  return rows.slice(headerIdx).map((r, ri) =>
+    (r || []).map((c, ci) => {
+      if (!allowed.has(ci)) return '';
+      const v = String(c ?? '');
+      return ri === 0 ? v : v.replace(EG_MOBILE, (m) => (m.replace(/\D/g, '').length >= 10 ? '•••' : m));
+    })
+  );
+}
+
+let guestCache: { at: number; wb: PublicWorkbookResponse } | null = null;
+let guestInFlight: Promise<PublicWorkbookResponse> | null = null;
+
+/** Safe, cached (~60s) unit list of the mother sheet for guests. */
+export async function readGuestCatalogWorkbook(): Promise<PublicWorkbookResponse> {
+  const id = motherSheetId();
+  if (!id) throw new PublicSheetHttpError(503, 'MASTER_MOTHER_SHEET_ID غير مضبوط على السيرفر.');
+  if (!isServiceAccountConfigured()) {
+    throw new PublicSheetHttpError(503, 'مفتاح Service Account غير مضبوط على السيرفر.');
+  }
+  if (guestCache && Date.now() - guestCache.at < 60_000) return guestCache.wb;
+  if (guestInFlight) return guestInFlight;
+  guestInFlight = fetchPublicGoogleWorkbook(id, { allowServiceAccount: true })
+    .then((full) => {
+      const tabs = full.tabs
+        .filter((t) => !/index|analysis|dashboard/i.test(t.title))
+        .map((t) => ({ title: t.title, rows: guestFilterTab(t.rows) }))
+        .filter((t) => t.rows.length > 1);
+      const wb: PublicWorkbookResponse = {
+        spreadsheetId: 'guest',
+        spreadsheetTitle: 'Top Deal Catalog',
+        locale: full.locale,
+        tabs,
+        fetchedAt: full.fetchedAt,
+      };
+      guestCache = { at: Date.now(), wb };
+      return wb;
+    })
+    .finally(() => {
+      guestInFlight = null;
+    });
+  return guestInFlight;
+}

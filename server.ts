@@ -1,9 +1,15 @@
 import 'dotenv/config';
 import { bearerFromHeader } from './server/firebaseTokenVerify.ts';
 import { getServiceAccountEmail, isServiceAccountConfigured } from './server/googleServiceAccount.ts';
-import { appendRepSheetEntry, type RepSheetAppendBody } from './server/repSheetWriter.ts';
+import {
+  appendRepSheetEntry,
+  readRepMainReportGrid,
+  type RepSheetAppendBody,
+  updateRepMainReportCell,
+} from './server/repSheetWriter.ts';
 import { lookupUnitOwnerPhone } from './server/unitPhoneLookup.ts';
-import { readWorkbookForRequest } from './server/workbookAccess.ts';
+import { readGuestCatalogWorkbook, readWorkbookForRequest } from './server/workbookAccess.ts';
+import { readRepBook, repSheetOp } from './server/repSheetMirror.ts';
 import express from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -66,6 +72,8 @@ import {
   verifySheetsWebhookSecret,
 } from './server/sheetsWebhook.ts';
 import { runWhatsAppMatchingBot } from './server/whatsappMatchBot.ts';
+import { getBaileysBotStatus, startBaileysDataBot } from './server/whatsappBaileys.ts';
+import QRCode from 'qrcode';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -375,6 +383,12 @@ async function startServer() {
   app.use(express.urlencoded({ extended: true }));
 
   // --- Authentication & First-Run Setup Routes ---
+  // Uptime ping (hosting health check / keep-alive cron). No data, no auth.
+  app.get('/api/health', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ ok: true, at: new Date().toISOString() });
+  });
+
   app.get('/api/auth/status', (_req, res) => {
     const envPassConfigured = Boolean((process.env.ADMIN_INITIAL_PASSWORD || '').trim().length >= 6);
     const setupRequired = !envPassConfigured && !bootstrapClaimed;
@@ -1429,6 +1443,18 @@ async function startServer() {
     }
   });
 
+  // --- Guest catalog: mother sheet inventory, allow-listed columns only (no owner data) ---
+  app.get('/api/sheets/guest-catalog', async (_req, res) => {
+    try {
+      const workbook = await readGuestCatalogWorkbook();
+      res.setHeader('Cache-Control', 'no-store');
+      res.json(workbook);
+    } catch (err) {
+      const status = err instanceof PublicSheetHttpError ? err.status : 502;
+      res.status(status).json({ error: err instanceof Error ? err.message : 'تعذر تحميل الوحدات.' });
+    }
+  });
+
   // --- Service account status (which email to share the sheets with) ---
   app.get('/api/sheets/service-account', (_req, res) => {
     res.setHeader('Cache-Control', 'no-store');
@@ -1448,6 +1474,36 @@ async function startServer() {
       bearerFromHeader(req.headers.authorization),
       (req.body || {}) as RepSheetAppendBody
     );
+    res.status(out.status).json(out.json);
+  });
+
+  // --- Rep Main Report as an editable grid (read tab / edit one cell) ---
+  app.get('/api/sheets/rep-grid', async (req, res) => {
+    const out = await readRepMainReportGrid(
+      bearerFromHeader(req.headers.authorization),
+      String(req.query.rep_key || ''),
+      req.query.fresh === '1'
+    );
+    res.setHeader('Cache-Control', 'no-store');
+    res.status(out.status).json(out.json);
+  });
+  app.post('/api/sheets/rep-cell', express.json({ limit: '16kb' }), async (req, res) => {
+    const out = await updateRepMainReportCell(bearerFromHeader(req.headers.authorization), req.body || {});
+    res.status(out.status).json(out.json);
+  });
+
+  // In-app mirror of a rep's report sheet (all visible tabs; rep/admin edit, managers view).
+  app.get('/api/sheets/rep-book', async (req, res) => {
+    const out = await readRepBook(bearerFromHeader(req.headers.authorization), {
+      rep_key: String(req.query.rep_key || ''),
+      tab: String(req.query.tab || ''),
+      fresh: req.query.fresh === '1',
+    });
+    res.setHeader('Cache-Control', 'no-store');
+    res.status(out.status).json(out.json);
+  });
+  app.post('/api/sheets/rep-op', express.json({ limit: '64kb' }), async (req, res) => {
+    const out = await repSheetOp(bearerFromHeader(req.headers.authorization), req.body || {});
     res.status(out.status).json(out.json);
   });
 
@@ -1536,6 +1592,30 @@ async function startServer() {
   });
 
   // Meta WhatsApp Cloud API Webhook Verification
+  // Data bot (Baileys) connection state — no QR here: the QR links the company number, it is shown only in the server terminal.
+  app.get('/api/whatsapp/data-bot-status', (_req, res) => {
+    const st = getBaileysBotStatus();
+    res.json({ state: st.state, connected_as: st.me, handled: st.handled, last_error: st.lastError });
+  });
+
+  // QR to link the bot number — only from this computer (http://localhost:PORT/api/whatsapp/data-bot-qr).
+  app.get('/api/whatsapp/data-bot-qr', async (req, res) => {
+    const ip = req.socket.remoteAddress || '';
+    const local = ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(ip) && !req.headers['x-forwarded-for'];
+    if (!local) {
+      res.status(403).send('Open this page on the server computer only.');
+      return;
+    }
+    const st = getBaileysBotStatus();
+    const img = st.qr ? await QRCode.toDataURL(st.qr, { width: 320, margin: 2 }) : '';
+    res.type('html').send(`<!DOCTYPE html><html dir="rtl" lang="ar"><head><meta charset="utf-8"><meta http-equiv="refresh" content="15"><title>ربط بوت واتساب</title></head>
+<body style="font-family:system-ui,sans-serif;text-align:center;padding:32px;background:#f8fafc">
+<h2>ربط بوت واتساب — توب ديل</h2>
+<p>الحالة: <b>${st.state}</b>${st.me ? ` · متصل على ${st.me}` : ''}</p>
+${img ? `<img src="${img}" alt="QR"/><p>من موبايل رقم البوت: واتساب ← الأجهزة المرتبطة ← ربط جهاز ← امسح الكود. الصفحة بتتحدث كل 15 ثانية.</p>` : st.state === 'open' ? '<p>✅ البوت متصل وشغال.</p>' : st.state === 'off' ? '<p>البوت مش شغال — حط WHATSAPP_DATA_BOT=baileys في .env وأعد تشغيل السيرفر.</p>' : '<p>استنى ثواني…</p>'}
+</body></html>`);
+  });
+
   app.get('/api/whatsapp/webhook', (req, res) => {
     const mode = req.query['hub.mode'];
     const token = req.query['hub.verify_token'];
@@ -1634,6 +1714,9 @@ async function startServer() {
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`Top Deal Hub server running at http://0.0.0.0:${PORT}`);
+    if (process.env.WHATSAPP_DATA_BOT === 'baileys') {
+      startBaileysDataBot().catch((err) => console.error('[WhatsApp bot] failed to start:', err));
+    }
   });
 }
 

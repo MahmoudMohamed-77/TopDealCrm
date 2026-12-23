@@ -92,6 +92,8 @@ export function RegisterDataLauncherModal({
   const [priceEgp, setPriceEgp] = useState<string>('5800000');
   const [driveUrl, setDriveUrl] = useState<string>('');
   const [notes, setNotes] = useState<string>('');
+  const [ownerName, setOwnerName] = useState<string>('');
+  const [ownerPhone, setOwnerPhone] = useState<string>('');
   const [includeFormLink, setIncludeFormLink] = useState<boolean>(true);
   const [showTemplateEditor, setShowTemplateEditor] = useState<boolean>(false);
   const [showLegacyForms, setShowLegacyForms] = useState<boolean>(false);
@@ -164,6 +166,8 @@ export function RegisterDataLauncherModal({
         priceEgp,
         driveUrl,
         notes,
+        ownerName,
+        ownerPhone,
         linkedFormUrl: includeFormLink ? linkedGoogleForm : undefined,
       }),
     [
@@ -182,6 +186,8 @@ export function RegisterDataLauncherModal({
       priceEgp,
       driveUrl,
       notes,
+      ownerName,
+      ownerPhone,
       includeFormLink,
       linkedGoogleForm,
     ]
@@ -277,7 +283,7 @@ export function RegisterDataLauncherModal({
               ابعتها لينا وهنرفعهالك.
             </h3>
             <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 leading-relaxed">
-              بدون فورمز. ابعت أي رسالة من شاتك — البوت هيتولى تسجيل البيانات بكود وحدتك الجاي ومزامنتها مع الفورم.
+              املا البيانات، دوس إرسال، وابعت الرسالة زي ما هي من واتسابك لرقم البوت — البوت بيسجّل الوحدة في شيت الداتا بتاعك بنفس الكود ويرد عليك بتأكيد. لو في خانة «؟» املاها في الرسالة قبل الإرسال.
             </p>
           </div>
 
@@ -433,6 +439,35 @@ export function RegisterDataLauncherModal({
                   value={bathrooms}
                   onChange={(e) => setBathrooms(e.target.value)}
                   placeholder="2"
+                  className="w-full min-h-[42px] px-2.5 py-1.5 text-xs font-mono-tabular font-bold rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#1E293B] text-slate-900 dark:text-white focus:outline-none focus:border-[#D4AF37]"
+                />
+              </div>
+            </div>
+
+            {/* Owner — the bot writes these into the rep's data sheet */}
+            <div className="grid grid-cols-2 gap-2">
+              <div className="space-y-1">
+                <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300">
+                  اسم المالك
+                </label>
+                <input
+                  type="text"
+                  value={ownerName}
+                  onChange={(e) => setOwnerName(e.target.value)}
+                  placeholder="مثال: أ. محمد"
+                  className="w-full min-h-[42px] px-2.5 py-1.5 text-xs font-bold rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#1E293B] text-slate-900 dark:text-white focus:outline-none focus:border-[#D4AF37]"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300">
+                  رقم المالك
+                </label>
+                <input
+                  type="tel"
+                  dir="ltr"
+                  value={ownerPhone}
+                  onChange={(e) => setOwnerPhone(e.target.value)}
+                  placeholder="01xxxxxxxxx"
                   className="w-full min-h-[42px] px-2.5 py-1.5 text-xs font-mono-tabular font-bold rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#1E293B] text-slate-900 dark:text-white focus:outline-none focus:border-[#D4AF37]"
                 />
               </div>

@@ -318,7 +318,8 @@ export function dedupeTeamInspections(items: TeamInspectionRecord[]): TeamInspec
 export function dedupeSheetRepRows(rows: SheetRepAggregate[]): SheetRepAggregate[] {
   const byKey = new Map<string, SheetRepAggregate>();
   for (const r of rows) {
-    const key = r.sales_email ? `e:${r.sales_email}` : `n:${r.team_id}:${norm(r.sales_name)}`;
+    const period = r.sheet_month && r.sheet_year ? `@${r.sheet_year}-${r.sheet_month}` : '';
+    const key = (r.sales_email ? `e:${r.sales_email}` : `n:${r.team_id}:${norm(r.sales_name)}`) + period;
     byKey.set(key, r);
   }
   return Array.from(byKey.values());
@@ -1350,15 +1351,14 @@ export function computeTeamMetricsForFilter(params: {
 
       if (isDailyMode) return recordRow;
 
+      // Use sheet numbers only for the month they belong to (a rep can have several months:
+      // the Master Data Center "شهر N" tabs + his own Dashboard). No month on the row → current month.
+      const periodOk = (sr: SheetRepAggregate) =>
+        sr.sheet_month && sr.sheet_year ? sr.sheet_month === month && sr.sheet_year === year : isCurrentMonth;
       const sheetMatch =
-        sheetRepRows.find((sr) => repEmail !== '' && sr.sales_email === repEmail) ||
-        sheetRepRows.find((sr) => !sr.sales_email && norm(sr.sales_name) === norm(rep.sales_name));
-      // Use the sheet numbers only for the month the sheet's Dashboard is set to
-      // (fallback: current Cairo month when the sheet has no month dropdown).
-      const sheetPeriodMatches =
-        sheetMatch?.sheet_month && sheetMatch?.sheet_year
-          ? sheetMatch.sheet_month === month && sheetMatch.sheet_year === year
-          : isCurrentMonth;
+        sheetRepRows.find((sr) => repEmail !== '' && sr.sales_email === repEmail && periodOk(sr)) ||
+        sheetRepRows.find((sr) => !sr.sales_email && norm(sr.sales_name) === norm(rep.sales_name) && periodOk(sr));
+      const sheetPeriodMatches = Boolean(sheetMatch);
       if (sheetMatch && sheetPeriodMatches) {
         return {
           ...rep,
@@ -1395,4 +1395,83 @@ export function computeTeamMetricsForFilter(params: {
     filteredLeads,
     isDailyMode,
   };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Master Data Center: the monthly per-rep numbers (ads / data / clients / visits) live in its
+// "شهر N" tabs — the same table the team sheets' "ربط" tab mirrors. Ads and data exist ONLY there.
+// ---------------------------------------------------------------------------------------------
+export const MASTER_DATA_CENTER_SHEET_ID = '1YNJNWZ-Z7yVsQFZskrSq82P2ilPODE_5qS1zjpcGQ0g';
+
+/** How reps are written in the Master Data Center → their report sales_name in the CRM. */
+const MDC_NAME_ALIASES: Record<string, string> = {
+  'shimaa taha': 'Shimaa',
+  'mohamed m': 'Mohamed Mahmoud',
+  mahmoud: 'Mahmoud Tawfik',
+  'm.ahmed': 'M.Ismail',
+  'm.ayamn': 'M.Ayman',
+};
+
+const mdcNum = (v: unknown): number => {
+  const n = Number(parseArabicDigits(String(v ?? '')).replace(/[^\d.]/g, ''));
+  return Number.isFinite(n) ? n : 0;
+};
+
+export function parseMasterDataCenterMonths(
+  wb: { tabs: Array<{ title: string; rows: string[][] }> },
+  reportConfigs: SalesReportFixedConfig[]
+): SheetRepAggregate[] {
+  const cairo = new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Cairo', year: 'numeric', month: '2-digit' })
+    .format(new Date())
+    .split('-')
+    .map(Number);
+  const [curY, curM] = cairo;
+  const out = new Map<string, SheetRepAggregate>();
+  for (const tab of wb.tabs) {
+    const mm = tab.title.trim().match(/^شهر\s*(\d{1,2})$/);
+    if (!mm) continue;
+    const month = Number(mm[1]);
+    if (month < 1 || month > 12) continue;
+    const year = month > curM ? curY - 1 : curY;
+    const rows = tab.rows || [];
+    const hi = rows.findIndex((r) => r.some((c) => /عدد الاعلانات|عدد الإعلانات/.test(String(c))));
+    if (hi === -1) continue;
+    const hdr = rows[hi].map((c) => norm(c));
+    const col = (re: RegExp) => hdr.findIndex((h) => re.test(h));
+    const cAds = col(/الاعلانات/);
+    const cData = col(/الداتا/);
+    const cClients = col(/عملاء/);
+    const cVisits = col(/معاين/);
+    if (cAds === -1) continue;
+    for (const r of rows.slice(hi + 1)) {
+      const raw = String(r[0] ?? '').trim();
+      if (!raw || /الاجمالي|الإجمالي/.test(raw)) break;
+      const target = MDC_NAME_ALIASES[norm(raw)] || raw;
+      const cfg = reportConfigs.find((c) => norm(c.sales_name) === norm(target));
+      if (!cfg) continue;
+      const email = cfg.sales_email.toLowerCase();
+      const key = `${email}|${year}-${month}`;
+      const prev = out.get(key);
+      // A rep can appear twice (e.g. "shimaa taha" and "Shimaa"): add the rows up.
+      out.set(key, {
+        sales_name: cfg.sales_name,
+        team_id: cfg.team_id,
+        sales_email: email,
+        ads: (prev?.ads || 0) + mdcNum(r[cAds]),
+        data: (prev?.data || 0) + (cData >= 0 ? mdcNum(r[cData]) : 0),
+        clients: (prev?.clients || 0) + (cClients >= 0 ? mdcNum(r[cClients]) : 0),
+        visits: (prev?.visits || 0) + (cVisits >= 0 ? mdcNum(r[cVisits]) : 0),
+        sheet_month: month,
+        sheet_year: year,
+      });
+    }
+  }
+  return [...out.values()];
+}
+
+export async function syncMasterDataCenterMonths(
+  reportConfigs: SalesReportFixedConfig[]
+): Promise<SheetRepAggregate[]> {
+  const wb = await fetchPublicGoogleWorkbookFromServer(MASTER_DATA_CENTER_SHEET_ID);
+  return parseMasterDataCenterMonths(wb, reportConfigs);
 }

@@ -34,6 +34,7 @@ import { AdminAnalysisTab } from './components/AdminAnalysisTab';
 import { AdminAuditTab } from './components/AdminAuditTab';
 import { AdminSheetTab } from './components/AdminSheetTab';
 import { DashboardTab } from './components/DashboardTab';
+import { InsightsBoard } from './components/InsightsBoard';
 import { BuyerRequestModal, SellerUnitModal } from './components/IntakeModals';
 import { LeadsTab, type LeadFeedbackSubmitPayload } from './components/LeadsTab';
 import { LoginScreen } from './components/LoginScreen';
@@ -147,9 +148,10 @@ import {
   scanTopDealDriveCatalog,
 } from './services/googleDrivePhotos';
 import { extractSpreadsheetId, fetchSheetsWebhookUpdates } from './services/googleSheetsMaster';
-import { readMasterMotherDatabaseSheet } from './services/masterMotherImporter';
+import { readGuestCatalogUnits, readMasterMotherDatabaseSheet } from './services/masterMotherImporter';
 import {
   dedupeSheetRepRows,
+  syncMasterDataCenterMonths,
   dedupeTeamInspections,
   extractTeamContentFromWebhookWorkbooks,
   parseTeamSheetCsvFallback,
@@ -2057,6 +2059,8 @@ export default function App() {
         }),
         fetchSheetsWebhookUpdates(0).catch(() => null),
       ]);
+      // Monthly ads / data / clients / visits per rep from the Master Data Center ("شهر N" tabs).
+      const mdcRows = await syncMasterDataCenterMonths(configs).catch(() => [] as SheetRepAggregate[]);
 
       // Live Google reads are the source of truth. Webhook snapshots are only a fallback
       // for spreadsheets we could NOT read directly (e.g. private sheets pushing via Apps Script).
@@ -2110,7 +2114,8 @@ export default function App() {
       }
 
       combinedInspections = dedupeTeamInspections(combinedInspections);
-      combinedRepRows = dedupeSheetRepRows(combinedRepRows);
+      // Master Data Center last → it wins for its month (it is the sheet the team checks).
+      combinedRepRows = dedupeSheetRepRows([...combinedRepRows, ...mdcRows]);
 
       // A successful live read fully replaces previous sheet data (incl. demo seed records),
       // even if the sheet is currently empty — otherwise stale/fake inspections kept counting.
@@ -2172,13 +2177,32 @@ export default function App() {
   // catalog's real unit details. Re-read every 60s + when the tab becomes visible.
   const masterMotherUrl = repairKnownSheetUrl(appMeta.master_mother_sheet_url) || DEFAULT_MASTER_MOTHER_SHEET_URL;
   useEffect(() => {
-    if (!autoSyncEnabled || !effectiveUser || effectiveUser.role === 'VIEWER' || !masterMotherUrl) return;
+    if (!autoSyncEnabled || !effectiveUser || !masterMotherUrl) return;
     let active = true;
     const isExec = effectiveUser.role === 'CEO' || effectiveUser.role === 'ADMIN';
+    const isGuest = effectiveUser.role === 'VIEWER';
     const run = async () => {
       if (!active || motherSyncInFlightRef.current) return;
       motherSyncInFlightRef.current = true;
       try {
+        if (isGuest) {
+          // Guests: real statuses / floors / prices from the mother sheet, never owner data.
+          const guestUnits = await readGuestCatalogUnits();
+          if (!active) return;
+          if (guestUnits.length > 0) {
+            setMotherUnits(
+              guestUnits.map((u) => ({
+                ...u,
+                owner_name: null,
+                owner_phone: null,
+                private_admin_notes: null,
+                phone_unlocked: false,
+                phone_request_status: null,
+              })) as unknown as UnitWithDocId[]
+            );
+          }
+          return;
+        }
         // Through our server (service account + the sheet's colour marks), shared cache for all users.
         const parsed = await readMasterMotherDatabaseSheet(masterMotherUrl, null);
         if (!active) return;
@@ -2701,6 +2725,9 @@ export default function App() {
       district: payload.interest_district,
       budget_egp: payload.budget_egp,
       notes: payload.notes,
+      finishing: payload.finishing ?? '',
+      request_type: payload.request_type ?? '',
+      floor: payload.floor ?? '',
     });
 
     const created: LeadWithDocId = {
@@ -2721,7 +2748,9 @@ export default function App() {
       assigned_by_name: effectiveUser.display_name,
       is_hot: false,
       is_near: false,
-      unit_summary: `طلب شراء • ${payload.interest_district} • ${budgetM}`,
+      unit_summary: [payload.request_type || 'طلب شراء', payload.finishing, payload.floor && payload.floor !== 'لا يوجد تحديد' ? payload.floor : '', payload.interest_district, budgetM]
+        .filter(Boolean)
+        .join(' • '),
       feedback_history: [],
       lead_date: todayKey,
       source_sheet: 'crm',
@@ -2932,9 +2961,20 @@ export default function App() {
       const emailKey = (matchCfg?.sales_email || rowEmail).toLowerCase();
       // Exact match only: by resolved email, else identical normalized name.
       // (The old "includes" match let e.g. "محمود" grab محمود توفيق's AND محمود ماهر's numbers.)
+      // A rep may have rows for several months: prefer the current Cairo month.
+      const [curY, curM] = new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Cairo', year: 'numeric', month: '2-digit' })
+        .format(new Date())
+        .split('-')
+        .map(Number);
+      const candidates = sheetRepRows.filter(
+        (sr) =>
+          (emailKey !== '' && sr.sales_email === emailKey) ||
+          (!sr.sales_email && normArName(sr.sales_name) === rowNameNorm)
+      );
       const sheetAgg =
-        sheetRepRows.find((sr) => emailKey !== '' && sr.sales_email === emailKey) ||
-        sheetRepRows.find((sr) => !sr.sales_email && normArName(sr.sales_name) === rowNameNorm);
+        candidates.find((sr) => sr.sheet_month === curM && sr.sheet_year === curY) ||
+        candidates.find((sr) => !sr.sheet_month) ||
+        candidates[0];
       const appInsp = salesInspections.filter(
         (i) =>
           emailKey !== '' &&
@@ -3487,6 +3527,26 @@ export default function App() {
         )}
 
         <main className="flex-1 max-w-[1360px] w-full mx-auto px-3.5 sm:px-6 lg:px-8 py-4 sm:py-5 pb-[calc(4.75rem+env(safe-area-inset-bottom))] lg:pb-8">
+          {activeTab === 'dashboard' &&
+            effectiveUser.allowed_pages.includes('dashboard') &&
+            (effectiveUser.role === 'CEO' || effectiveUser.role === 'ADMIN' || effectiveUser.org_role === 'SALES_MANAGER') && (
+              <InsightsBoard
+                salesReportConfigs={salesReportConfigs}
+                sheetRepRows={sheetRepRows}
+                sheetClientRows={sheetClientRows}
+                teamInspections={syncedTeamInspections}
+                presentationBookings={presentationBookings}
+                leads={leads}
+                units={catalogUnitsMarked}
+                phoneRequests={phoneRequests}
+                featuredNominations={featuredNominations}
+                salesTasks={salesTasks}
+                onNavigate={(tab) => {
+                  const key = tab as PageKey;
+                  if (effectiveUser.allowed_pages.includes(key)) setActiveTab(key);
+                }}
+              />
+            )}
           {activeTab === 'dashboard' && effectiveUser.allowed_pages.includes('dashboard') && (
             <DashboardTab
               summary={dashboard}

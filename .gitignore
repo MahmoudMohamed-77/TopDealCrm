@@ -10,3 +10,6 @@ coverage/
 # Google service account key (never commit)
 service-account.json
 *.iam.gserviceaccount.com.json
+
+# WhatsApp data bot session (links the company number — never commit)
+.wa-session/

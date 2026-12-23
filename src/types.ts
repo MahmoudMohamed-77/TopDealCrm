@@ -716,6 +716,10 @@ export interface BuyerRequestPayload {
   notes: string;
   assigned_sales_email?: string;
   assigned_sales_name?: string;
+  /** Main Report sheet columns (optional, written to the rep's sheet). */
+  finishing?: string;
+  request_type?: string;
+  floor?: string;
 }
 
 export interface SellerUnitPayload {

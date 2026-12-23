@@ -58,6 +58,8 @@ import {
   type TransportMode,
 } from '../types';
 import { formatEgp } from '../utils/format';
+import { MAIN_REPORT_OPTIONS, MainReportSheetGrid } from './MainReportSheetGrid';
+import { RepSheetMirror } from './RepSheetMirror';
 import { matchesAnyField } from '../utils/searchNormalize';
 import { computeNextSalesSequence, computeTopDealCodePreview } from '../utils/topdealCodePreview';
 
@@ -194,6 +196,11 @@ export function SalesReportsTab({
     const allowed = reportConfigs.filter((cfg) =>
       canViewSalesReport(currentUser, cfg.sales_email, cfg.team_id)
     );
+    // A team leader is a sales rep here: only his own report (his team is followed from the team page).
+    if (currentUser.org_role === 'TEAM_LEADER' && currentUser.role !== 'CEO' && currentUser.role !== 'ADMIN') {
+      const own = allowed.filter((cfg) => isLoginEmailForSalesEmail(currentUser.email, cfg.sales_email));
+      if (own.length) return own;
+    }
     // No fallback to someone else's report (it used to show the first rep, Abdo Taha).
     return allowed;
   }, [reportConfigs, currentUser]);
@@ -205,6 +212,9 @@ export function SalesReportsTab({
     return self?.rep_key || visibleConfigs[0]?.rep_key || '';
   });
   const [activeSheetTab, setActiveSheetTab] = useState<WorkbookTabKey>('inspections');
+  // The report is the rep's own sheet, mirrored (same tabs / columns / dropdowns / archive).
+  // Falls back to the app-built tabs only when that sheet cannot be opened (not shared, signed out).
+  const [mirrorUnavailable, setMirrorUnavailable] = useState<Record<string, string>>({});
   const [searchQuery, setSearchQuery] = useState('');
 
   useEffect(() => {
@@ -268,6 +278,12 @@ export function SalesReportsTab({
   const [newLeadDistrict, setNewLeadDistrict] = useState<string>(EL_SHOROUK_DISTRICTS[0]);
   const [newLeadBudget, setNewLeadBudget] = useState('5500000');
   const [newLeadNotes, setNewLeadNotes] = useState('');
+  // Main Report: sheet-style inline "+" row
+  const EMPTY_MR_ROW = { name: '', phone: '', district: '', finishing: '', request_type: '', floor: '', budget: '', notes: '' };
+  const [mrRow, setMrRow] = useState<typeof EMPTY_MR_ROW | null>(null);
+  const [mrSaving, setMrSaving] = useState(false);
+  const [mrSearch, setMrSearch] = useState('');
+  const [mrRefresh, setMrRefresh] = useState(0);
   const [submittingLead, setSubmittingLead] = useState(false);
 
   // Admin-only fixed URL binder modal
@@ -673,6 +689,34 @@ export function SalesReportsTab({
     }
   };
 
+  const handleMainReportRowSave = async () => {
+    if (!activeRep || !mrRow) return;
+    if (!mrRow.name.trim() || !mrRow.phone.trim()) {
+      onToast('اكتب اسم العميل ورقم التواصل على الأقل.', 'error');
+      return;
+    }
+    setMrSaving(true);
+    try {
+      await onAddLeadForSales({
+        client_name: mrRow.name.trim(),
+        client_phone: mrRow.phone.trim(),
+        interest_district: mrRow.district.trim(),
+        budget_egp: Number(String(mrRow.budget).replace(/[^\d.]/g, '')) || 0,
+        notes: mrRow.notes.trim(),
+        finishing: mrRow.finishing.trim(),
+        request_type: mrRow.request_type.trim(),
+        floor: mrRow.floor.trim(),
+        assigned_sales_email: activeRep.sales_email,
+        assigned_sales_name: activeRep.sales_name,
+        team_id: activeRep.team_id,
+      });
+      setMrRow({ ...EMPTY_MR_ROW }); // keep the row open for the next entry, like a sheet
+      setMrRefresh((n) => n + 1); // reload the sheet grid so the new row shows
+    } finally {
+      setMrSaving(false);
+    }
+  };
+
   const handleFaceSwapSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!swapLeadId || !swapTargetEmail) return;
@@ -709,6 +753,7 @@ export function SalesReportsTab({
     );
   }
 
+  const useMirror = !mirrorUnavailable[activeRep.rep_key];
   const formViewUrl = toGoogleFormViewUrl(activeRep.inspection_form_url);
   const formEditUrl = toGoogleFormEditUrl(activeRep.inspection_form_url);
 
@@ -904,6 +949,7 @@ export function SalesReportsTab({
         </div>
 
         {/* Workbook Sheet Tabs Strip (matching screenshot) */}
+        {!useMirror && (
         <div className="flex items-center gap-1 overflow-x-auto border-b border-slate-200 dark:border-slate-800 pb-0.5">
           {WORKBOOK_TABS.map((tab) => {
             const active = activeSheetTab === tab.key;
@@ -923,6 +969,7 @@ export function SalesReportsTab({
             );
           })}
         </div>
+        )}
       </div>
 
       {/* Period filter: شهر الشيت / شهري / يومي / كل الفترة */}
@@ -1044,6 +1091,21 @@ export function SalesReportsTab({
         </div>
       </div>
 
+      {useMirror ? (
+        <RepSheetMirror
+          key={activeRep.rep_key}
+          salesEmail={activeRep.sales_email}
+          salesName={activeRep.sales_name}
+          onToast={onToast}
+          onUnavailable={(reason) => setMirrorUnavailable((m) => ({ ...m, [activeRep.rep_key]: reason }))}
+        />
+      ) : (
+      <>
+      {mirrorUnavailable[activeRep.rep_key] && (
+        <div className="rounded-xl border border-amber-300 bg-amber-50 dark:bg-amber-950/30 text-amber-800 dark:text-amber-200 text-xs p-3">
+          مقدرتش أفتح شيت {activeRep.sales_name} كمراية ({mirrorUnavailable[activeRep.rep_key]}) — ده العرض القديم من بيانات التطبيق.
+        </div>
+      )}
       {/* Workbook Tab 1: معاينات */}
       {activeSheetTab === 'inspections' && (
         <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F172A] overflow-hidden shadow-sm">
@@ -1407,6 +1469,227 @@ export function SalesReportsTab({
               </tbody>
             </table>
           </div>
+
+          {/* The selected rep's own Main Report rows — like the sheet, with a "+" row */}
+          <div className="border-t-4 border-slate-100 dark:border-slate-800">
+            <div className="p-4 flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm sm:text-base font-black text-slate-900 dark:text-white">
+                  Main Report — {activeRep.sales_name}{' '}
+                  <span className="font-mono-tabular text-slate-400">({repLeads.length} صف)</span>
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  اختار السيلز من الأزرار فوق لعرض الريبورت بتاعه · أي صف تضيفه بـ «+» يتكتب في تبويب Main Report في شيت السيلز
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {!canAddLeadHere && (
+                <div className="relative">
+                  <Search className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={mrSearch}
+                    onChange={(e) => setMrSearch(e.target.value)}
+                    placeholder="بحث بالاسم أو الرقم أو المنطقة..."
+                    className="min-h-[40px] pr-9 pl-3 text-xs rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#1E293B] text-slate-900 dark:text-white"
+                  />
+                </div>
+                )}
+                {canAddLeadHere && !mrRow && (
+                  <button
+                    type="button"
+                    onClick={() => setMrRow({ ...EMPTY_MR_ROW })}
+                    className="min-h-[40px] px-3.5 rounded-xl bg-[#D4AF37] hover:bg-[#c5a02e] text-[#0F172A] text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Plus className="w-4 h-4" />
+                    <span>إضافة صف</span>
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {(!canAddLeadHere || mrRow) && (
+            <div className="overflow-x-auto">
+              <table className="w-full text-right border-collapse min-w-[900px]">
+                <thead>
+                  <tr className="bg-slate-50 dark:bg-[#1E293B] border-y border-slate-200 dark:border-slate-800 text-[11px] font-bold text-slate-500">
+                    <th className="py-2.5 px-3 w-10">#</th>
+                    <th className="py-2.5 px-3">التاريخ</th>
+                    <th className="py-2.5 px-3">الاسم</th>
+                    <th className="py-2.5 px-3">رقم التواصل</th>
+                    <th className="py-2.5 px-3">الموقع</th>
+                    <th className="py-2.5 px-3">الطلب (النوع · التشطيب · الدور)</th>
+                    <th className="py-2.5 px-3">البادجيت</th>
+                    <th className="py-2.5 px-3">شرح الطلب</th>
+                    <th className="py-2.5 px-3">متابعة</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70 text-xs">
+                  {mrRow && (
+                    <tr className="bg-amber-50/70 dark:bg-amber-950/20">
+                      <td className="py-2 px-3 text-[#9c7d1d] font-black">+</td>
+                      <td className="py-2 px-3 text-slate-500 font-mono-tabular">{getCairoTodayKey()}</td>
+                      {(
+                        [
+                          ['name', 'اسم العميل *', 'text'],
+                          ['phone', '01xxxxxxxxx *', 'tel'],
+                          ['district', 'الموقع', 'text'],
+                          [['request_type', 'شقة / فيلا / دوبلكس'], ['finishing', 'متشطب / نص تشطيب'], ['floor', 'الدور']],
+                          ['budget', 'البادجيت', 'text'],
+                          ['notes', 'شرح الطلب', 'text'],
+                        ] as const
+                      ).map((col) => {
+                        if (Array.isArray(col[0])) {
+                          return (
+                            <td key="request" className="py-2 px-1.5">
+                              <div className="flex gap-1">
+                                {(col as unknown as Array<readonly ['request_type' | 'finishing' | 'floor', string]>).map(([k, ph]) => (
+                                  <select
+                                    key={k}
+                                    value={mrRow[k]}
+                                    onChange={(e) => setMrRow((r) => (r ? { ...r, [k]: e.target.value } : r))}
+                                    onKeyDown={(e) => {
+                                      if (e.key === 'Enter') void handleMainReportRowSave();
+                                      if (e.key === 'Escape') setMrRow(null);
+                                    }}
+                                    title={ph}
+                                    className={`min-h-[34px] px-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0F172A] text-slate-900 dark:text-white cursor-pointer ${
+                                      mrRow[k] ? '' : 'text-slate-400'
+                                    } ${k === 'floor' ? 'w-32' : 'w-28'}`}
+                                  >
+                                    <option value="">{k === 'request_type' ? 'النوع' : k === 'finishing' ? 'التشطيب' : 'الدور'}</option>
+                                    {MAIN_REPORT_OPTIONS[k].map((o) => (
+                                      <option key={o} value={o}>
+                                        {o}
+                                      </option>
+                                    ))}
+                                  </select>
+                                ))}
+                              </div>
+                            </td>
+                          );
+                        }
+                        const [key, ph, type] = col as readonly ['name' | 'phone' | 'district' | 'budget' | 'notes', string, string];
+                        return (
+                        <td key={key} className="py-2 px-1.5">
+                          <input
+                            type={type}
+                            dir={key === 'phone' || key === 'budget' ? 'ltr' : undefined}
+                            list={key === 'district' ? 'mr-districts' : undefined}
+                            value={mrRow[key]}
+                            autoFocus={key === 'name'}
+                            onChange={(e) => setMrRow((r) => (r ? { ...r, [key]: e.target.value } : r))}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') void handleMainReportRowSave();
+                              if (e.key === 'Escape') setMrRow(null);
+                            }}
+                            placeholder={ph}
+                            className={`w-full min-h-[34px] px-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0F172A] text-slate-900 dark:text-white ${
+                              key === 'notes' ? 'min-w-[160px]' : 'min-w-[84px]'
+                            }`}
+                          />
+                        </td>
+                        );
+                      })}
+                      <td className="py-2 px-2">
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            disabled={mrSaving}
+                            onClick={() => void handleMainReportRowSave()}
+                            className="min-h-[34px] px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-[11px] font-extrabold cursor-pointer"
+                          >
+                            {mrSaving ? 'جاري الحفظ…' : 'حفظ'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setMrRow(null)}
+                            className="min-h-[34px] px-2 rounded-lg border border-slate-300 dark:border-slate-700 text-[11px] font-bold cursor-pointer"
+                          >
+                            إلغاء
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  )}
+                  {!canAddLeadHere && [...repLeads]
+                    .filter((l) =>
+                      !mrSearch.trim()
+                        ? true
+                        : matchesAnyField([l.client_name, l.client_phone || '', l.interest_district, l.notes], mrSearch)
+                    )
+                    .sort((a, b) =>
+                      String(b.lead_date || b.created_at || '').localeCompare(String(a.lead_date || a.created_at || ''))
+                    )
+                    .map((lead, i) => (
+                      <tr key={lead.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/30">
+                        <td className="py-2.5 px-3 text-slate-400 font-mono-tabular">{i + 1}</td>
+                        <td className="py-2.5 px-3 text-slate-500 font-mono-tabular whitespace-nowrap">
+                          {String(lead.lead_date || lead.created_at || '').slice(0, 10) || '—'}
+                        </td>
+                        <td className="py-2.5 px-3 font-bold text-slate-900 dark:text-white whitespace-nowrap">
+                          <span className="inline-flex items-center gap-1">
+                            {lead.client_name}
+                            {lead.is_hot && <Flame className="w-3.5 h-3.5 text-orange-500" />}
+                          </span>
+                        </td>
+                        <td dir="ltr" className="py-2.5 px-3 font-mono-tabular text-right text-slate-700 dark:text-slate-200">
+                          {lead.client_phone || '—'}
+                        </td>
+                        <td className="py-2.5 px-3 text-slate-600 dark:text-slate-300">{lead.interest_district || '—'}</td>
+                        <td className="py-2.5 px-3 text-slate-600 dark:text-slate-300 whitespace-nowrap">{lead.unit_summary || '—'}</td>
+                        <td className="py-2.5 px-3 font-mono-tabular font-bold text-slate-900 dark:text-white whitespace-nowrap">
+                          {lead.budget_egp ? formatEgp(lead.budget_egp) : '—'}
+                        </td>
+                        <td className="py-2.5 px-3 text-slate-600 dark:text-slate-300 max-w-[260px] truncate" title={lead.notes}>
+                          {lead.notes || '—'}
+                        </td>
+                        <td className="py-2.5 px-3">
+                          <select
+                            value={lead.status}
+                            onChange={(e) => onUpdateLeadStatus(lead.id, e.target.value as LeadStatus)}
+                            className="min-h-[32px] px-2 py-1 text-[11px] font-bold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#1E293B]"
+                          >
+                            {(['جديد', 'متابعة', 'معاينة', 'تفاوض', 'تم البيع', 'غير مهتم', 'ميزانية قليلة'] as LeadStatus[]).map(
+                              (st) => (
+                                <option key={st} value={st}>
+                                  {st}
+                                </option>
+                              )
+                            )}
+                          </select>
+                        </td>
+                      </tr>
+                    ))}
+                  {!canAddLeadHere && repLeads.length === 0 && !mrRow && (
+                    <tr>
+                      <td colSpan={9} className="py-8 text-center text-slate-400">
+                        لا توجد صفوف في Main Report لهذا السيلز بعد
+                        {canAddLeadHere ? ' — اضغط «إضافة صف» للبدء.' : '.'}
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+              <datalist id="mr-districts">
+                {EL_SHOROUK_DISTRICTS.map((d) => (
+                  <option key={d} value={d} />
+                ))}
+              </datalist>
+            </div>
+            )}
+
+            {/* Editors see the rep's real Main Report tab, editable cell by cell like the sheet. */}
+            {canAddLeadHere && (
+              <MainReportSheetGrid
+                salesEmail={activeRep.sales_email}
+                salesName={activeRep.sales_name}
+                canEdit={canAddLeadHere}
+                refreshKey={mrRefresh}
+                onToast={onToast}
+              />
+            )}
+          </div>
         </div>
       )}
 
@@ -1516,6 +1799,8 @@ export function SalesReportsTab({
             </div>
           )}
         </div>
+      )}
+      </>
       )}
 
       {/* In-App Modal: معايناتك مقوية جيبك */}

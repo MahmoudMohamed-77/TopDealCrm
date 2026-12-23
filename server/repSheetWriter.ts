@@ -10,8 +10,10 @@ import {
   appendRowByHeaders,
   listTabTitles,
   normHeader,
+  readTabGrid,
   readTabValues,
   SheetsAccessError,
+  updateCellChecked,
 } from './googleServiceAccount.ts';
 import { AuthError, verifyFirebaseIdToken } from './firebaseTokenVerify.ts';
 
@@ -156,4 +158,76 @@ export function buildRepSheetFields(
     }
     for (const k of Object.keys(fields)) if (!fields[k]) delete fields[k];
     return fields;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Main Report as an editable grid in the CRM (read the tab as-is, edit one cell at a time).
+// Only people who may write the rep's report (admins, the rep, the rep's team leader).
+// ---------------------------------------------------------------------------------------------
+const gridCache = new Map<string, { at: number; json: Record<string, unknown> }>();
+
+async function authorizeRep(authorization: string, repKey: unknown) {
+  const user = await verifyFirebaseIdToken(authorization);
+  const rep = REP_REPORT_SHEETS.find((r) => r.rep_key === repKey);
+  if (!rep) return { error: { status: 404, json: { error: 'السيلز غير معروف.' } } } as const;
+  if (!canLoginEmailWriteRepSheet(user.email, rep)) {
+    return { error: { status: 403, json: { error: 'ليس لديك صلاحية على ريبورت هذا السيلز.' } } } as const;
+  }
+  const tabs = await listTabTitles(rep.report_sheet_id);
+  const tab = pickRepSheetTab('lead', tabs);
+  if (!tab) return { error: { status: 422, json: { error: `لا يوجد تبويب Main Report في ريبورت ${rep.sales_name}.` } } } as const;
+  return { rep, tab } as const;
+}
+
+function sheetError(err: unknown) {
+  if (err instanceof AuthError) return { status: 401, json: { error: err.message } };
+  if (err instanceof SheetsAccessError) return { status: err.status, json: { error: err.message } };
+  return { status: 500, json: { error: err instanceof Error ? err.message : 'تعذر قراءة الشيت.' } };
+}
+
+export async function readRepMainReportGrid(
+  authorization: string,
+  repKey: string,
+  fresh = false
+): Promise<{ status: number; json: Record<string, unknown> }> {
+  try {
+    const a = await authorizeRep(authorization, repKey);
+    if ('error' in a) return a.error!;
+    const hit = gridCache.get(a.rep.report_sheet_id);
+    if (!fresh && hit && Date.now() - hit.at < 20_000) return { status: 200, json: hit.json };
+    const g = await readTabGrid(a.rep.report_sheet_id, a.tab);
+    const json = { tab: a.tab, ...g, fetchedAt: new Date().toISOString() };
+    gridCache.set(a.rep.report_sheet_id, { at: Date.now(), json });
+    return { status: 200, json };
+  } catch (err) {
+    return sheetError(err);
+  }
+}
+
+export async function updateRepMainReportCell(
+  authorization: string,
+  body: { rep_key?: string; row?: number; col?: number; value?: string; expected?: string }
+): Promise<{ status: number; json: Record<string, unknown> }> {
+  try {
+    const a = await authorizeRep(authorization, body.rep_key);
+    if ('error' in a) return a.error!;
+    const row = Number(body.row);
+    const col = Number(body.col);
+    if (!Number.isInteger(row) || !Number.isInteger(col) || row < 1 || col < 0 || col > 51) {
+      return { status: 400, json: { error: 'خانة غير صالحة.' } };
+    }
+    const value = String(body.value ?? '').slice(0, 2000);
+    const res = await updateCellChecked({
+      spreadsheetId: a.rep.report_sheet_id,
+      tabTitle: a.tab,
+      row,
+      col,
+      value,
+      expected: String(body.expected ?? ''),
+    });
+    gridCache.delete(a.rep.report_sheet_id);
+    return { status: 200, json: { ok: true, ...res } };
+  } catch (err) {
+    return sheetError(err);
+  }
 }

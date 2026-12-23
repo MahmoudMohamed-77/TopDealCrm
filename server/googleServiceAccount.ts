@@ -125,6 +125,12 @@ async function sheetsFetch<T>(url: string, init?: RequestInit): Promise<T> {
         `الشيت غير مشارك مع حساب الخدمة ${getServiceAccountEmail() ?? ''} — شاركه كـ Editor.`
       );
     }
+    if (res.status === 429) {
+      throw new SheetsAccessError(
+        429,
+        'جوجل شيتس قافل القراءة مؤقتاً (الحد حوالي 60 قراءة في الدقيقة لكل الشيتات) — استنى دقيقة وحدّث.'
+      );
+    }
     throw new SheetsAccessError(502, `Google Sheets API ${res.status}: ${body.slice(0, 200)}`);
   }
   return (await res.json()) as T;
@@ -298,6 +304,8 @@ export async function appendRowByHeaders(params: {
   dateKey?: string;
   /** plan only: return what would be written, change nothing */
   dryRun?: boolean;
+  /** values by 0-based column instead of by header (the in-app sheet mirror) — `fields` is ignored */
+  byColumn?: Record<number, string>;
 }): Promise<{ updatedRange: string; matchedColumns: number; row: number; plan?: Record<string, unknown> }> {
   return withSheetLock(params.spreadsheetId, () => writeEntryRow(params));
 }
@@ -308,6 +316,7 @@ async function writeEntryRow(params: {
   fields: Record<string, string>;
   dateKey?: string;
   dryRun?: boolean;
+  byColumn?: Record<number, string>;
 }): Promise<{ updatedRange: string; matchedColumns: number; row: number; plan?: Record<string, unknown> }> {
   const { spreadsheetId, tabTitle } = params;
   const sid = encodeURIComponent(spreadsheetId);
@@ -330,7 +339,21 @@ async function writeEntryRow(params: {
   const spillCols = new Set<number>();
   for (const r of topFormulas) r.forEach((c, ci) => SPILL_FORMULA.test(c) && spillCols.add(ci));
 
-  const { out, matched } = mapFieldsToHeaders(headerRow, params.fields, spillCols);
+  const mapped = params.byColumn
+    ? (() => {
+        const width = Math.max(headerRow.length, ...Object.keys(params.byColumn).map((k) => Number(k) + 1));
+        const o: string[] = new Array(width).fill('');
+        let n = 0;
+        for (const [k, v] of Object.entries(params.byColumn)) {
+          const ci = Number(k);
+          if (!Number.isInteger(ci) || ci < 0 || spillCols.has(ci) || !String(v ?? '').trim()) continue;
+          o[ci] = String(v);
+          n += 1;
+        }
+        return { out: o, matched: n };
+      })()
+    : mapFieldsToHeaders(headerRow, params.fields, spillCols);
+  const { out, matched } = mapped;
   if (matched === 0) {
     throw new SheetsAccessError(422, `لم تتطابق أي خانة مع عناوين تبويب "${tabTitle}".`);
   }
@@ -406,6 +429,14 @@ async function writeEntryRow(params: {
   }
   invalidateWorkbookCache(spreadsheetId);
   return { updatedRange: `${tabTitle}!${targetRow}`, matchedColumns: matched, row: targetRow };
+}
+
+/** The spreadsheet's file title. */
+export async function getSpreadsheetTitle(spreadsheetId: string): Promise<string> {
+  const meta = await sheetsFetch<SpreadsheetMeta>(
+    `${SHEETS_API}/${encodeURIComponent(spreadsheetId)}?fields=properties.title`
+  );
+  return meta.properties?.title || '';
 }
 
 /** All grid tab titles of a spreadsheet. */
@@ -498,6 +529,370 @@ export async function readTabFormulas(spreadsheetId: string, tabTitle: string, a
     )}?valueRenderOption=FORMULA`
   );
   return (data.values || []).map((r) => r.map((c) => String(c ?? '')));
+}
+
+/**
+ * One tab as an editable grid: values + which cells hold formulas (never editable from the CRM).
+ * Whole-column formulas (ARRAYFORMULA / QUERY …) lock their whole column; per-row formulas lock their cell.
+ */
+export async function readTabGrid(
+  spreadsheetId: string,
+  tabTitle: string
+): Promise<{ values: string[][]; headerIdx: number; lockedCols: number[]; formulaCells: Array<[number, number]> }> {
+  const values = await readTabValues(spreadsheetId, tabTitle);
+  const headerIdx = values.slice(0, 10).findIndex((r) => r.filter((c) => String(c || '').trim()).length >= 3);
+  if (headerIdx === -1) throw new SheetsAccessError(422, `لم يتم العثور على صف العناوين في تبويب "${tabTitle}".`);
+  const formulas = await readTabFormulas(spreadsheetId, tabTitle, `A1:AZ${Math.max(values.length, headerIdx + 2) + 1}`);
+  const locked = new Set<number>();
+  for (const r of formulas.slice(headerIdx, headerIdx + 6)) r.forEach((c, ci) => SPILL_FORMULA.test(c) && locked.add(ci));
+  const formulaCells: Array<[number, number]> = [];
+  formulas.forEach((r, ri) => {
+    if (ri <= headerIdx) return;
+    r.forEach((c, ci) => {
+      if (c && c.startsWith('=') && !locked.has(ci)) formulaCells.push([ri, ci]);
+    });
+  });
+  return { values, headerIdx, lockedCols: [...locked], formulaCells };
+}
+
+/**
+ * Writes ONE cell, only if it still holds `expected` (rows can move in the sheet between the
+ * read and the save) and is not a formula cell. `row` / `col` are 0-based grid indexes.
+ */
+export async function updateCellChecked(params: {
+  spreadsheetId: string;
+  tabTitle: string;
+  row: number;
+  col: number;
+  value: string;
+  expected: string;
+}): Promise<{ updatedRange: string }> {
+  return withSheetLock(params.spreadsheetId, async () => {
+    const { spreadsheetId, tabTitle, row, col } = params;
+    const grid = await readTabGrid(spreadsheetId, tabTitle);
+    if (row <= grid.headerIdx) throw new SheetsAccessError(422, 'لا يمكن تعديل صف العناوين.');
+    if (grid.lockedCols.includes(col) || grid.formulaCells.some(([r, c]) => r === row && c === col)) {
+      throw new SheetsAccessError(422, 'هذه الخانة محسوبة بمعادلة في الشيت ولا تُعدّل من التطبيق.');
+    }
+    const current = String(grid.values[row]?.[col] ?? '').trim();
+    if (current !== String(params.expected ?? '').trim()) {
+      throw new SheetsAccessError(409, 'الخانة اتغيرت في الشيت من وقت ما فتحتها — حدّث الجدول وحاول تاني.');
+    }
+    const range = `${quoteTab(tabTitle)}!${colLetter(col)}${row + 1}`;
+    await sheetsFetch(`${SHEETS_API}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}?valueInputOption=USER_ENTERED`, {
+      method: 'PUT',
+      body: JSON.stringify({ range, values: [[params.value]] }),
+    });
+    invalidateWorkbookCache(spreadsheetId);
+    return { updatedRange: range };
+  });
+}
+
+export interface SheetTabInfo {
+  title: string;
+  sheetId: number;
+  index: number;
+  hidden: boolean;
+  rowCount: number;
+  columnCount: number;
+}
+
+/** Every grid tab with its order and whether it is hidden in the sheet (one API call). */
+const layoutCache = new Map<string, { at: number; v: { title: string; tabs: SheetTabInfo[] } }>();
+
+/** Cached 5 min: tab names / order / hidden flags rarely change, and every read counts against the quota. */
+export async function readSpreadsheetLayout(spreadsheetId: string, fresh = false): Promise<{ title: string; tabs: SheetTabInfo[] }> {
+  const hit = layoutCache.get(spreadsheetId);
+  if (!fresh && hit && Date.now() - hit.at < 5 * 60_000) return hit.v;
+  const v = await readSpreadsheetLayoutUncached(spreadsheetId);
+  layoutCache.set(spreadsheetId, { at: Date.now(), v });
+  return v;
+}
+
+async function readSpreadsheetLayoutUncached(spreadsheetId: string): Promise<{ title: string; tabs: SheetTabInfo[] }> {
+  const meta = await sheetsFetch<{
+    properties?: { title?: string };
+    sheets?: Array<{
+      properties?: {
+        sheetId?: number;
+        title?: string;
+        index?: number;
+        hidden?: boolean;
+        sheetType?: string;
+        gridProperties?: { rowCount?: number; columnCount?: number };
+      };
+    }>;
+  }>(
+    `${SHEETS_API}/${encodeURIComponent(spreadsheetId)}?fields=properties.title,sheets.properties(sheetId,title,index,hidden,sheetType,gridProperties)`
+  );
+  const tabs = (meta.sheets || [])
+    .map((s) => s.properties || {})
+    .filter((p) => (p.sheetType || 'GRID') === 'GRID' && p.title)
+    .map((p) => ({
+      title: p.title!,
+      sheetId: p.sheetId ?? 0,
+      index: p.index ?? 0,
+      hidden: Boolean(p.hidden),
+      rowCount: p.gridProperties?.rowCount ?? 0,
+      columnCount: p.gridProperties?.columnCount ?? 0,
+    }))
+    .sort((a, b) => a.index - b.index);
+  return { title: meta.properties?.title || '', tabs };
+}
+
+export interface ColumnValidation {
+  kind: 'list' | 'checkbox';
+  options: string[];
+  /** list validation that refuses other values */
+  strict: boolean;
+}
+
+const validationCache = new Map<string, { at: number; v: Record<number, ColumnValidation> }>();
+
+/**
+ * The dropdown / checkbox rule of each column, as set in the sheet (Data → Data validation),
+ * read from the first data rows. Options that come from a range are resolved to their values.
+ */
+export async function readTabValidations(
+  spreadsheetId: string,
+  tabTitle: string,
+  firstDataRow: number
+): Promise<Record<number, ColumnValidation>> {
+  const key = `${spreadsheetId}::${tabTitle}`;
+  const hit = validationCache.get(key);
+  if (hit && Date.now() - hit.at < 5 * 60_000) return hit.v;
+  const range = `${quoteTab(tabTitle)}!A${firstDataRow}:AZ${firstDataRow + 4}`;
+  type Cond = { type?: string; values?: Array<{ userEnteredValue?: string }> };
+  const data = await sheetsFetch<{
+    sheets?: Array<{ data?: Array<{ rowData?: Array<{ values?: Array<{ dataValidation?: { condition?: Cond; strict?: boolean } }> }> }> }>;
+  }>(
+    `${SHEETS_API}/${encodeURIComponent(spreadsheetId)}?includeGridData=true&ranges=${encodeURIComponent(range)}&fields=sheets.data.rowData.values.dataValidation`
+  );
+  const raw = new Map<number, { condition?: Cond; strict?: boolean }>();
+  for (const row of data.sheets?.[0]?.data?.[0]?.rowData || []) {
+    (row.values || []).forEach((cell, ci) => {
+      if (cell?.dataValidation && !raw.has(ci)) raw.set(ci, cell.dataValidation);
+    });
+  }
+  const out: Record<number, ColumnValidation> = {};
+  for (const [ci, dv] of raw) {
+    const type = dv.condition?.type || '';
+    const vals = (dv.condition?.values || []).map((v) => String(v.userEnteredValue ?? ''));
+    if (type === 'BOOLEAN') {
+      out[ci] = { kind: 'checkbox', options: [], strict: true };
+    } else if (type === 'ONE_OF_LIST') {
+      out[ci] = { kind: 'list', options: vals.filter(Boolean), strict: Boolean(dv.strict) };
+    } else if (type === 'ONE_OF_RANGE' && vals[0]) {
+      const ref = vals[0].replace(/^=/, '');
+      try {
+        const res = await sheetsFetch<{ values?: string[][] }>(
+          `${SHEETS_API}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(ref)}`
+        );
+        const options = [...new Set((res.values || []).flat().map((x) => String(x ?? '').trim()).filter(Boolean))];
+        out[ci] = { kind: 'list', options, strict: Boolean(dv.strict) };
+      } catch {
+        // range in another file / not readable: leave the column as free text
+      }
+    }
+  }
+  validationCache.set(key, { at: Date.now(), v: out });
+  return out;
+}
+
+/**
+ * Deletes ONE row (1-based), only if it still holds the values the user saw — rows move when others
+ * edit the sheet, and deleting the wrong client cannot be undone from the CRM.
+ */
+export async function deleteRowChecked(params: {
+  spreadsheetId: string;
+  tabTitle: string;
+  row: number;
+  expected: string[];
+}): Promise<void> {
+  return withSheetLock(params.spreadsheetId, async () => {
+    const { spreadsheetId, tabTitle, row } = params;
+    const layout = await readSpreadsheetLayout(spreadsheetId);
+    const tab = layout.tabs.find((t) => t.title === tabTitle);
+    if (!tab) throw new SheetsAccessError(422, `لم يتم العثور على تبويب "${tabTitle}".`);
+    const current = await sheetsFetch<{ values?: string[][] }>(
+      `${SHEETS_API}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(`${quoteTab(tabTitle)}!A${row}:AZ${row}`)}`
+    );
+    const cur = (current.values?.[0] || []).map((c) => String(c ?? '').trim());
+    const exp = params.expected.map((c) => String(c ?? '').trim());
+    const len = Math.max(cur.length, exp.length);
+    for (let i = 0; i < len; i++) {
+      if ((cur[i] || '') !== (exp[i] || '')) {
+        throw new SheetsAccessError(409, 'الصف اتغير في الشيت من وقت ما فتحته — حدّث الجدول وحاول تاني.');
+      }
+    }
+    await sheetsFetch(`${SHEETS_API}/${encodeURIComponent(spreadsheetId)}:batchUpdate`, {
+      method: 'POST',
+      body: JSON.stringify({
+        requests: [
+          { deleteDimension: { range: { sheetId: tab.sheetId, dimension: 'ROWS', startIndex: row - 1, endIndex: row } } },
+        ],
+      }),
+    });
+    invalidateWorkbookCache(spreadsheetId);
+  });
+}
+
+/**
+ * One tab in ONE API read: values (as shown), which cells are formulas, and the dropdown / checkbox
+ * rules — what readTabGrid + readTabValidations do in three reads. Used by the in-app sheet mirror.
+ */
+export async function readTabGridFull(
+  spreadsheetId: string,
+  tabTitle: string
+): Promise<{
+  values: string[][];
+  headerIdx: number;
+  lockedCols: number[];
+  formulaCells: Array<[number, number]>;
+  validations: Record<number, ColumnValidation>;
+}> {
+  type Cond = { type?: string; values?: Array<{ userEnteredValue?: string }> };
+  type Cell = {
+    formattedValue?: string;
+    userEnteredValue?: { formulaValue?: string };
+    dataValidation?: { condition?: Cond; strict?: boolean };
+  };
+  const range = `${quoteTab(tabTitle)}!A1:AZ`;
+  const data = await sheetsFetch<{ sheets?: Array<{ data?: Array<{ rowData?: Array<{ values?: Cell[] }> }> }> }>(
+    `${SHEETS_API}/${encodeURIComponent(spreadsheetId)}?includeGridData=true&ranges=${encodeURIComponent(range)}` +
+      `&fields=${encodeURIComponent('sheets.data.rowData.values(formattedValue,userEnteredValue.formulaValue,dataValidation)')}`
+  );
+  const rowData = data.sheets?.[0]?.data?.[0]?.rowData || [];
+  const values: string[][] = [];
+  const formulas: string[][] = [];
+  const rules: Array<{ condition?: Cond; strict?: boolean } | undefined> = [];
+  rowData.forEach((row, ri) => {
+    const cells = row.values || [];
+    values[ri] = cells.map((c) => String(c?.formattedValue ?? ''));
+    formulas[ri] = cells.map((c) => String(c?.userEnteredValue?.formulaValue ?? ''));
+    cells.forEach((c, ci) => {
+      if (c?.dataValidation && !rules[ci] && ri <= 12) rules[ci] = c.dataValidation;
+    });
+  });
+  // Drop trailing empty rows (pre-formatted / pre-filled formula rows are kept only if they show a value).
+  let last = values.length - 1;
+  while (last >= 0 && !values[last].some((v) => v.trim())) last--;
+  values.length = last + 1;
+  for (let i = 0; i < values.length; i++) {
+    let e = values[i].length - 1;
+    while (e >= 0 && !values[i][e]) e--;
+    values[i].length = e + 1;
+  }
+
+  const headerIdx = values.slice(0, 10).findIndex((r) => r.filter((c) => String(c || '').trim()).length >= 3);
+  const locked = new Set<number>();
+  const formulaCells: Array<[number, number]> = [];
+  if (headerIdx !== -1) {
+    for (const r of formulas.slice(headerIdx, headerIdx + 6)) (r || []).forEach((c, ci) => SPILL_FORMULA.test(c) && locked.add(ci));
+    formulas.forEach((r, ri) => {
+      if (ri <= headerIdx || ri >= values.length) return;
+      (r || []).forEach((c, ci) => {
+        if (c && c.startsWith('=') && !locked.has(ci)) formulaCells.push([ri, ci]);
+      });
+    });
+  }
+
+  const key = `${spreadsheetId}::${tabTitle}`;
+  let validations: Record<number, ColumnValidation> = {};
+  const cached = validationCache.get(key);
+  if (cached && Date.now() - cached.at < 10 * 60_000) {
+    validations = cached.v;
+  } else {
+    for (const [ci, dv] of rules.entries()) {
+      if (!dv) continue;
+      const type = dv.condition?.type || '';
+      const vals = (dv.condition?.values || []).map((v) => String(v.userEnteredValue ?? ''));
+      if (type === 'BOOLEAN') validations[ci] = { kind: 'checkbox', options: [], strict: true };
+      else if (type === 'ONE_OF_LIST') validations[ci] = { kind: 'list', options: vals.filter(Boolean), strict: Boolean(dv.strict) };
+      else if (type === 'ONE_OF_RANGE' && vals[0]) {
+        try {
+          const res = await sheetsFetch<{ values?: string[][] }>(
+            `${SHEETS_API}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(vals[0].replace(/^=/, ''))}`
+          );
+          const options = [...new Set((res.values || []).flat().map((x) => String(x ?? '').trim()).filter(Boolean))];
+          validations[ci] = { kind: 'list', options, strict: Boolean(dv.strict) };
+        } catch {
+          // not readable: free text
+        }
+      }
+    }
+    validationCache.set(key, { at: Date.now(), v: validations });
+  }
+  return { values, headerIdx, lockedCols: [...locked], formulaCells, validations };
+}
+
+/** "A" → 0, "AB" → 27 */
+export function columnLetterToIndex(letters: string): number {
+  return letters
+    .toUpperCase()
+    .replace(/[^A-Z]/g, '')
+    .split('')
+    .reduce((n, ch) => n * 26 + (ch.charCodeAt(0) - 64), 0) - 1;
+}
+
+/**
+ * Writes one new row of raw cells (0-based column → value) after the last row that has data in
+ * column A or B — for a form-responses tab, whose columns are known by position, not by header.
+ * Refuses when `keyValue` is already in column A (the same unit code sent twice).
+ */
+export async function appendRowCells(params: {
+  spreadsheetId: string;
+  tabTitle: string;
+  cells: Map<number, string | number>;
+  keyValue?: string;
+  dryRun?: boolean;
+}): Promise<{ row: number; updatedRange: string; duplicate?: boolean }> {
+  return withSheetLock(params.spreadsheetId, async () => {
+    const { spreadsheetId, tabTitle } = params;
+    const sid = encodeURIComponent(spreadsheetId);
+    const meta = await sheetsFetch<{
+      sheets?: Array<{ properties?: { sheetId?: number; title?: string; gridProperties?: { rowCount?: number } } }>;
+    }>(`${SHEETS_API}/${sid}?fields=sheets.properties(sheetId,title,gridProperties)`);
+    const props = meta.sheets?.find((x) => x.properties?.title === tabTitle)?.properties;
+    if (!props || props.sheetId === undefined) {
+      throw new SheetsAccessError(422, `لم يتم العثور على تبويب "${tabTitle}".`);
+    }
+    const ab = await sheetsFetch<{ values?: string[][] }>(
+      `${SHEETS_API}/${sid}/values/${encodeURIComponent(`${quoteTab(tabTitle)}!A:B`)}`
+    );
+    const rows = ab.values || [];
+    const key = String(params.keyValue || '').trim().toUpperCase();
+    if (key && rows.some((r) => String(r?.[0] ?? '').trim().toUpperCase() === key)) {
+      return { row: -1, updatedRange: '', duplicate: true };
+    }
+    let last = 0; // 1-based last row with data (row 1 = headers)
+    for (let i = rows.length - 1; i >= 0; i--) {
+      if (String(rows[i]?.[0] ?? '').trim() || String(rows[i]?.[1] ?? '').trim()) {
+        last = i + 1;
+        break;
+      }
+    }
+    const targetRow = Math.max(2, last + 1);
+    if (params.dryRun) return { row: targetRow, updatedRange: `${tabTitle}!${targetRow}` };
+
+    if (targetRow > (props.gridProperties?.rowCount ?? 0)) {
+      await sheetsFetch(`${SHEETS_API}/${sid}:batchUpdate`, {
+        method: 'POST',
+        body: JSON.stringify({ requests: [{ appendDimension: { sheetId: props.sheetId, dimension: 'ROWS', length: 50 } }] }),
+      });
+    }
+    const data = [...params.cells.entries()]
+      .filter(([, v]) => v !== '' && v !== undefined && v !== null)
+      .map(([ci, v]) => ({ range: `${quoteTab(tabTitle)}!${colLetter(ci)}${targetRow}`, values: [[v]] }));
+    if (data.length) {
+      await sheetsFetch(`${SHEETS_API}/${sid}/values:batchUpdate`, {
+        method: 'POST',
+        body: JSON.stringify({ valueInputOption: 'USER_ENTERED', data }),
+      });
+    }
+    invalidateWorkbookCache(spreadsheetId);
+    return { row: targetRow, updatedRange: `${tabTitle}!${targetRow}` };
+  });
 }
 
 export { normHeader };

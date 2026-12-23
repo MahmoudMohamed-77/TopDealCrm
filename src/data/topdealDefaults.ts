@@ -1,4 +1,5 @@
 import { REP_REPORT_SHEETS, repReportSheetUrl } from './repReportSheets';
+import { topDealCodeNumber } from '../utils/topdealCodePreview';
 import type {
   CodeMatrixEntry,
   DemoUserProfile,
@@ -142,7 +143,7 @@ export function generateTopDealUnitCode(params: {
     baseBlock = isBack ? 200000 : 100000;
   }
 
-  return `${prefix}${baseBlock + params.sequenceNumber}`;
+  return `${prefix}${topDealCodeNumber(baseBlock, params.sequenceNumber)}`;
 }
 
 export function resolveSalesTeamByName(rawName: string): TeamId {

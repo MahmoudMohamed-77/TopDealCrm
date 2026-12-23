@@ -56,10 +56,10 @@ export const SORT_OPTIONS: Array<{ id: UnitSort; label: string }> = [
   { id: 'area_desc', label: 'المساحة: من الأكبر' },
 ];
 
-/** Guests (VIEWER) see a paused unit as «محجوز»; everyone else keeps «إيقاف بيع». */
+/** Guests (VIEWER) see a paused unit as «تم الحجز»; everyone else keeps «إيقاف بيع». */
 export function statusLabel(status: string, guest?: boolean): string {
   if (!guest) return status;
-  return String(status).replace(/[إا]يقاف\s*(ال)?بيع/g, 'محجوز');
+  return String(status).replace(/[إا]يقاف\s*(ال)?بيع/g, 'تم الحجز');
 }
 
 const STATUS_DOT: Record<string, string> = {
@@ -320,7 +320,7 @@ interface UnitFiltersModalProps {
   onChange: (next: UnitFilters) => void;
   onReset: () => void;
   onClose: () => void;
-  /** VIEWER: show «محجوز» instead of «إيقاف بيع». */
+  /** VIEWER: show «تم الحجز» instead of «إيقاف بيع». */
   guest?: boolean;
   /** Sales rep: is this unit registered under them? Enables the «وحداتي» filter. */
   isOwnUnit?: (u: PropertyUnit) => boolean;

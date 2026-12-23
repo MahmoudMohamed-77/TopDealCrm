@@ -168,6 +168,29 @@ export function canLoginEmailWriteRepSheet(loginEmail: string, rep: RepReportShe
   return Boolean(leaderTeam && leaderTeam === rep.team_id);
 }
 
+/** May add / edit / delete / archive rows in ANY rep's report mirror. */
+export const REPORT_MIRROR_EDIT_ADMINS = ['m.abdelgelilalitopdeal@gmail.com'];
+/** See every rep's report mirror, change nothing (CEO Emad, sales manager Seif El-Din). */
+export const REPORT_MIRROR_VIEW_ONLY = ['topdealrealestate1@gmail.com', 'seifbibo00@gmail.com'];
+
+/**
+ * The in-app mirror of a rep's report sheet:
+ *  - the rep himself and the admin: edit (add, modify, delete, archive);
+ *  - the CEO and the sales manager: view only;
+ *  - a team leader: view only, for his own team members (he follows them from the team page);
+ *  - anyone else: nothing.
+ */
+export function reportMirrorAccess(loginEmail: string, rep: RepReportSheet): 'edit' | 'view' | 'none' {
+  const e = loginEmail.trim().toLowerCase();
+  if (!e) return 'none';
+  if (REPORT_MIRROR_EDIT_ADMINS.includes(e)) return 'edit';
+  if (rep.login_emails.map((x) => x.toLowerCase()).includes(e)) return 'edit';
+  if (REPORT_MIRROR_VIEW_ONLY.includes(e)) return 'view';
+  const leaderTeam = TEAM_LEADER_LOGIN_EMAILS[e];
+  if (leaderTeam && leaderTeam === rep.team_id) return 'view';
+  return 'none';
+}
+
 /**
  * Is this signed-in account the owner of the report with `targetSalesEmail`?
  * Reps sign in with Gmail while reports use @topdeal.investments aliases, so match both.
