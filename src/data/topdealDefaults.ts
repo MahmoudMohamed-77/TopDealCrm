@@ -1,5 +1,5 @@
-import { REP_REPORT_SHEETS, repReportSheetUrl } from './repReportSheets';
-import { topDealCodeNumber } from '../utils/topdealCodePreview';
+import { REP_REPORT_SHEETS, repReportSheetUrl } from './repReportSheets.ts';
+import { topDealCodeNumber } from '../utils/topdealCodePreview.ts';
 import type {
   CodeMatrixEntry,
   DemoUserProfile,
@@ -20,7 +20,7 @@ import type {
   TeamId,
   TeamInspectionRecord,
   TeamPerformanceRepRow,
-} from '../types';
+} from '../types.ts';
 
 export const DEFAULT_RESPONDER_FORM_URL =
   'https://docs.google.com/forms/d/e/1FAIpQLSeJLDzeVE_fBCmrzuPuLATTdf_j3-9TDUBzy2d94I0iq9vBPg/viewform?usp=sharing&ouid=100707890957697454037';

@@ -1,5 +1,8 @@
 import { useState } from 'react';
 import {
+  Check,
+  Copy,
+  ExternalLink,
   Eye,
   EyeOff,
   KeyRound,
@@ -11,6 +14,7 @@ import {
   ShieldCheck,
   Sun,
 } from 'lucide-react';
+import firebaseConfig from '../../firebase-applet-config.json';
 import { MobileInstallBanner, PWAInstallButton } from './PWAInstallButton';
 import { TopDealLogo } from './TopDealLogo';
 
@@ -46,6 +50,24 @@ export function LoginScreen({
   const [googleSubmitting, setGoogleSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [infoMessage, setInfoMessage] = useState<string | null>(null);
+  const [copiedDomain, setCopiedDomain] = useState(false);
+
+  const currentHost = typeof window !== 'undefined' ? window.location.hostname : '';
+  const isUnauthorizedDomainError = Boolean(
+    error && (error.includes('Authorized Domains') || error.includes('unauthorized-domain'))
+  );
+  const firebaseAuthSettingsUrl = `https://console.firebase.google.com/project/${firebaseConfig.projectId}/authentication/settings`;
+
+  const handleCopyDomain = async () => {
+    if (!currentHost) return;
+    try {
+      await navigator.clipboard.writeText(currentHost);
+      setCopiedDomain(true);
+      setTimeout(() => setCopiedDomain(false), 2200);
+    } catch {
+      // Ignore clipboard failures on restricted contexts
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -236,8 +258,65 @@ export function LoginScreen({
               </div>
 
               {error && (
-                <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 px-4 py-3 text-xs font-bold text-rose-700 dark:text-rose-300 leading-relaxed">
-                  {error}
+                <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 px-4 py-3 text-xs font-bold text-rose-700 dark:text-rose-300 leading-relaxed space-y-2.5">
+                  {isUnauthorizedDomainError ? (
+                    <>
+                      <div>
+                        هذا النطاق غير مضاف بعد في{' '}
+                        <span dir="ltr" className="inline-block font-mono-tabular">
+                          Firebase Authorized Domains
+                        </span>
+                        . أضفه من إعدادات مشروع{' '}
+                        <span dir="ltr" className="inline-block font-mono-tabular">
+                          {firebaseConfig.projectId}
+                        </span>{' '}
+                        ثم حاول تسجيل الدخول عبر Google مرة أخرى.
+                      </div>
+                      {currentHost && (
+                        <div className="flex flex-wrap items-center gap-2">
+                          <code
+                            dir="ltr"
+                            className="px-2.5 py-1 rounded-lg bg-white/80 dark:bg-[#0F172A] border border-rose-500/30 text-[11px] font-mono-tabular text-slate-900 dark:text-slate-100 break-all"
+                          >
+                            {currentHost}
+                          </code>
+                          <button
+                            type="button"
+                            onClick={handleCopyDomain}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-900 dark:bg-slate-700 text-white text-[11px] font-bold cursor-pointer"
+                          >
+                            {copiedDomain ? (
+                              <>
+                                <Check className="w-3 h-3 text-emerald-400" />
+                                <span>تم النسخ</span>
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="w-3 h-3" />
+                                <span>نسخ النطاق</span>
+                              </>
+                            )}
+                          </button>
+                        </div>
+                      )}
+                      <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                        <a
+                          href={firebaseAuthSettingsUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-bold transition-colors"
+                        >
+                          <ExternalLink className="w-3 h-3" />
+                          <span>فتح إعدادات Firebase Auth</span>
+                        </a>
+                        <span className="text-[11px] font-medium text-rose-700/90 dark:text-rose-200/90">
+                          أو استخدم البريد وكلمة المرور بالأعلى.
+                        </span>
+                      </div>
+                    </>
+                  ) : (
+                    error
+                  )}
                 </div>
               )}
 
