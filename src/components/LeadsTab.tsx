@@ -50,6 +50,19 @@ interface LeadsTabProps {
   onRequestLeadPhone: (leadRef: string, reason: string) => Promise<void>;
   onOpenBuyerModal: () => void;
   onToast: (message: string, tone?: 'success' | 'info' | 'error') => void;
+  /**
+   * The leads come from the sales manager's distribution sheet (already scoped per user by the
+   * server): no own/distributed split, and assignment uses the sheet's own names.
+   */
+  distributedMode?: boolean;
+  /** names the current user may assign to (distributed mode) */
+  assignOptions?: Array<{ value: string; label: string }>;
+  canAssignLead?: (lead: Lead) => boolean;
+  /** current assignee value of a lead (distributed mode) */
+  assignValueOf?: (lead: Lead) => string;
+  onAssignOption?: (leadId: number, value: string) => void;
+  /** show the green "add lead" button (default: yes) */
+  canAdd?: boolean;
 }
 
 const ALL_LEAD_STATUSES: LeadStatus[] = [
@@ -139,6 +152,12 @@ export function LeadsTab({
   onRequestLeadPhone,
   onOpenBuyerModal,
   onToast,
+  distributedMode = false,
+  assignOptions = [],
+  canAssignLead,
+  assignValueOf,
+  onAssignOption,
+  canAdd = true,
 }: LeadsTabProps) {
   const [search, setSearch] = useState('');
   const [filterMode, setFilterMode] = useState<'ALL' | 'HOT' | 'SCHEDULED' | LeadStatus>('ALL');
@@ -177,7 +196,7 @@ export function LeadsTab({
   // - Team Leader sees their team + self
   // - Regular Sales Rep sees their assigned leads
   const scopedLeads = useMemo(() => {
-    if (isManagerOrExec) return leads;
+    if (distributedMode || isManagerOrExec) return leads;
     if (isTeamLeader && currentUser.team_id) {
       return leads.filter(
         (l) =>
@@ -192,7 +211,7 @@ export function LeadsTab({
         l.assigned_sales_name.toLowerCase() === currentUser.display_name.toLowerCase() ||
         l.assigned_sales_name.toLowerCase() === currentUser.sales_alias.toLowerCase()
     );
-  }, [leads, isManagerOrExec, isTeamLeader, currentUser]);
+  }, [leads, distributedMode, isManagerOrExec, isTeamLeader, currentUser]);
 
   // Only the sales manager (or admin / CEO) distributes leads — straight to the reps.
   // Team leaders follow up with their team; they don't redistribute.
@@ -437,6 +456,7 @@ export function LeadsTab({
           </p>
         </div>
 
+        {canAdd && (
         <button
           type="button"
           onClick={onOpenBuyerModal}
@@ -445,6 +465,7 @@ export function LeadsTab({
           <Plus className="w-4 h-4" />
           <span>إضافة / إسناد عميل جديد</span>
         </button>
+        )}
       </div>
 
       {/* Compact Stats Bar */}
@@ -533,6 +554,7 @@ export function LeadsTab({
         </div>
 
         {/* Lead origin: distributed by the sales manager vs brought by the rep */}
+        {!distributedMode && (
         <div className="space-y-2">
           <span className="text-xs font-bold text-slate-500 dark:text-slate-400">مصدر الليد</span>
           <div role="group" aria-label="مصدر الليد" className="grid grid-cols-1 sm:grid-cols-3 gap-2">
@@ -595,6 +617,8 @@ export function LeadsTab({
             </div>
           )}
         </div>
+
+        )}
 
         {/* Horizontal Filter Tabs */}
         <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
@@ -854,9 +878,32 @@ export function LeadsTab({
                 </div>
 
                 {/* Leader / Manager Assignment Bar */}
+                {distributedMode && canAssignLead?.(lead) && assignOptions.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                    <label className="inline-flex items-center gap-1 text-[11px] font-bold text-slate-500 dark:text-slate-400 shrink-0">
+                      <UserCheck className="w-3.5 h-3.5 text-[#D4AF37]" />
+                      <span>وزّع على:</span>
+                    </label>
+                    <select
+                      aria-label={`توزيع العميل ${lead.client_name}`}
+                      value={assignValueOf?.(lead) || ''}
+                      onChange={(e) => onAssignOption?.(lead.id, e.target.value)}
+                      className="flex-1 min-w-[160px] min-h-[38px] px-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0F172A] text-xs font-bold text-slate-800 dark:text-slate-100 focus:outline-none focus:border-[#D4AF37]"
+                    >
+                      {!assignOptions.some((o) => o.value === (assignValueOf?.(lead) || '')) && (
+                        <option value={assignValueOf?.(lead) || ''}>{lead.assigned_sales_name}</option>
+                      )}
+                      {assignOptions.map((o) => (
+                        <option key={o.value} value={o.value}>
+                          {o.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
                 {canManageTeam && (
                   <div className="flex flex-wrap items-center gap-2 pt-0.5">
-                    {assignableReps.length > 0 && !isOwnLead && (
+                    {!distributedMode && assignableReps.length > 0 && !isOwnLead && (
                     <>
                     <label className="inline-flex items-center gap-1 text-[11px] font-bold text-slate-500 dark:text-slate-400 shrink-0">
                       <UserCheck className="w-3.5 h-3.5 text-[#D4AF37]" />

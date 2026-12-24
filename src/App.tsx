@@ -43,6 +43,19 @@ import { OfflineIndicator } from './components/OfflineIndicator';
 import { PermissionsTab } from './components/PermissionsTab';
 import { PhoneRequestsTab } from './components/PhoneRequestsTab';
 import { PresentationBookingTab } from './components/PresentationBookingTab';
+import { PresentationFollowUp } from './components/PresentationFollowUp';
+import { addPresentationToSheet, boardToBookings, fetchPresentationBoard } from './services/presentationBoard';
+import {
+  addDistributedLead,
+  appStatusToSheet,
+  assignDistributedLead,
+  distributedToLeads,
+  fetchDistributedLeads,
+  sendDistributedFeedback,
+  setDistributedStatus,
+  phoneKey as distPhoneKey,
+  type DistributedBoard,
+} from './services/distributedLeads';
 import { PropertyCatalogTab, type DriveSyncMeta } from './components/PropertyCatalogTab';
 import { FeaturedUnitsTab, NominateFeaturedDialog, NOMINATION_SENT_TOAST, nominationBlockReason } from './components/FeaturedUnitsTab';
 import { MobileInstallBanner, PWAInstallButton } from './components/PWAInstallButton';
@@ -309,9 +322,32 @@ export default function App() {
   const [leads, setLeads] = useState<LeadWithDocId[]>([]);
   const [salesTasks, setSalesTasks] = useState<SalesTaskItem[]>([]);
   const [salesEvaluations, setSalesEvaluations] = useState<SalesEvaluationItem[]>([]);
+  // bumps after a booking is written to the presentation sheet → the follow-up board re-reads it
+  const [presentationSheetTick, setPresentationSheetTick] = useState(0);
+  // The real bookings = the presentation Google Sheet (null until read; the seed is only for preview mode)
+  const [sheetBookings, setSheetBookings] = useState<PresentationBooking[] | null>(null);
+  const [sheetBookingsLoading, setSheetBookingsLoading] = useState(false);
+  // The sales manager's distribution sheet: which clients were handed out (vs. the reps' own leads)
+  const [distBoard, setDistBoard] = useState<DistributedBoard | null>(null);
+  const [distTick, setDistTick] = useState(0);
   const [presentationBookings, setPresentationBookings] = useState<PresentationBooking[]>(() =>
     createSeedPresentationBookings()
   );
+  // Logged in → the sheet is the list (never the demo seed); preview mode keeps the local list.
+  const effectiveBookings = firebaseUser ? sheetBookings ?? [] : presentationBookings;
+  // A client that is in the distribution sheet was handed out by the sales manager — even when the
+  // rep also logged it in his own report.
+  const leadsMarked = useMemo(() => {
+    const rows = distBoard?.rows || [];
+    if (!rows.length) return leads;
+    const byPhone = new Map(rows.filter((r) => r.phone_key).map((r) => [r.phone_key, r]));
+    return leads.map((l) => {
+      const hit = byPhone.get(distPhoneKey(l.client_phone));
+      if (!hit) return l;
+      const by = l.assigned_by_name && l.assigned_by_name !== l.assigned_sales_name ? l.assigned_by_name : 'Seif El-Din';
+      return { ...l, lead_origin: 'DISTRIBUTED' as const, assigned_by_name: by, origin_channel: 'شيت التوزيع' };
+    });
+  }, [leads, distBoard]);
   const [teamInspections, setTeamInspections] = useState<TeamInspectionRecord[]>(() =>
     createSeedInspections()
   );
@@ -1292,7 +1328,7 @@ export default function App() {
         group: 'properties',
         icon: CalendarDays,
         badge:
-          presentationBookings.filter((b) => b.status === 'CONFIRMED').length || undefined,
+          effectiveBookings.filter((b) => b.status === 'CONFIRMED').length || undefined,
       },
       {
         id: 'phone_requests',
@@ -1344,7 +1380,7 @@ export default function App() {
     finishedUnits.length,
     halfFinishedUnits.length,
     leads.length,
-    presentationBookings,
+    effectiveBookings,
     pendingCount,
     phoneRequests,
     teamUsers.length,
@@ -1748,6 +1784,22 @@ export default function App() {
     if (!lead) return;
     const nextTeam: TeamId = targetUser.team_id || 'independent';
     const nextId = targetUser.id || targetUser.email.toLowerCase().replace(/[^a-z0-9]/g, '_');
+
+    // The client is in the distribution sheet → move it there too («تعيين يدوي»).
+    const distRow = distBoard?.rows.find((r) => r.phone_key && r.phone_key === distPhoneKey(lead.client_phone));
+    if (firebaseUser && distRow?.can_assign && distBoard) {
+      const target = distBoard.assign_targets.find(
+        (a) =>
+          (a.sales_email || '').toLowerCase() === targetUser.email.toLowerCase() ||
+          a.sales_name.toLowerCase() === targetUser.display_name.toLowerCase()
+      );
+      if (target) {
+        void assignDistributedLead(distRow, target.label).then((res) => {
+          if (res.ok) setDistTick((n) => n + 1);
+          else pushToast(`ما اتغيرش في شيت التوزيع: ${res.error}`, 'error');
+        });
+      }
+    }
 
     if (!firebaseUser || lead.doc_id.startsWith('sheet_')) {
       setLeads((prev) =>
@@ -2459,6 +2511,90 @@ export default function App() {
     }
   };
 
+  useEffect(() => {
+    if (!firebaseUser || !effectiveUser) return;
+    const pages = effectiveUser.allowed_pages || [];
+    const wanted =
+      pages.includes('presentation_booking') ||
+      effectiveUser.role === 'CEO' ||
+      effectiveUser.role === 'ADMIN' ||
+      effectiveUser.org_role === 'SALES_MANAGER';
+    if (!wanted) return;
+    let alive = true;
+    setSheetBookingsLoading(true);
+    fetchPresentationBoard(presentationSheetTick > 0)
+      .then((b) => alive && setSheetBookings(boardToBookings(b)))
+      .catch((err) => {
+        if (!alive) return;
+        setSheetBookings([]);
+        pushToast(err instanceof Error ? err.message : 'تعذر قراءة شيت البرزنتيشن', 'error');
+      })
+      .finally(() => alive && setSheetBookingsLoading(false));
+    return () => {
+      alive = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [firebaseUser, effectiveUser?.email, presentationSheetTick]);
+
+  useEffect(() => {
+    if (!firebaseUser || !effectiveUser || effectiveUser.role === 'VIEWER') return;
+    let alive = true;
+    const run = (fresh: boolean) =>
+      fetchDistributedLeads(fresh)
+        .then((b) => alive && setDistBoard(b))
+        .catch(() => undefined); // the board itself shows the error
+    void run(distTick > 0);
+    const t = window.setInterval(() => document.visibilityState === 'visible' && void run(false), 60_000);
+    return () => {
+      alive = false;
+      window.clearInterval(t);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [firebaseUser, effectiveUser?.email, distTick]);
+
+  // ---- Leads page = the distribution sheet (Seif distributes; each one sees what was assigned to him)
+  const distLeads = useMemo(() => (distBoard ? distributedToLeads(distBoard) : []), [distBoard]);
+  const distRowOf = (leadId: number) => distBoard?.rows.find((r) => 500000 + r.row === leadId) || null;
+
+  const handleDistAssign = async (leadId: number, value: string) => {
+    const row = distRowOf(leadId);
+    const target = distBoard?.assign_targets.find((a) => a.label === value);
+    if (!row || !target || value === row.assignee?.label) return;
+    if (!window.confirm(`توزيع ${row.name} على ${target.sales_name}؟ هيتكتب في شيت التوزيع.`)) return;
+    const res = await assignDistributedLead(row, value);
+    if (!res.ok) {
+      pushToast(res.error || 'تعذر التوزيع', 'error');
+    } else {
+      pushToast(`اتوزع ${row.name} على ${target.sales_name}`, 'success');
+    }
+    setDistTick((n) => n + 1);
+  };
+
+  const handleDistStatus = async (leadId: number, status: LeadStatus) => {
+    const row = distRowOf(leadId);
+    if (!row) return;
+    const res = await setDistributedStatus(row, appStatusToSheet(status));
+    if (!res.ok) pushToast(res.error || 'تعذر تغيير الحالة', 'error');
+    else pushToast(`حالة ${row.name}: ${status} — اتكتبت في الشيت`, 'success');
+    setDistTick((n) => n + 1);
+  };
+
+  const handleDistFeedback = async (leadId: number, payload: LeadFeedbackSubmitPayload) => {
+    const row = distRowOf(leadId);
+    if (!row) return;
+    const res = await sendDistributedFeedback(row, {
+      text: payload.text,
+      status: appStatusToSheet(payload.status),
+      followup: payload.next_followup_at,
+    });
+    if (!res.ok) {
+      pushToast(res.error || 'تعذر حفظ الفيدباك', 'error');
+      throw new Error(res.error || 'feedback failed');
+    }
+    pushToast(`اتسجل الفيدباك لـ ${row.name} في سجل المتابعات`, 'success');
+    setDistTick((n) => n + 1);
+  };
+
   const handleCreatePresentationBooking = async (
     payload: CreatePresentationBookingPayload
   ): Promise<PresentationBooking> => {
@@ -2495,6 +2631,23 @@ export default function App() {
         `تم تأكيد حجز البرزنتيشن (${created.booking_code}) للوحدة ${created.unit_code}`,
         'success'
       );
+      // The presentation sheet is the database marketing works from: write the booking there too.
+      void addPresentationToSheet({
+        code: created.unit_code,
+        date_key: created.date_key,
+        time: created.time_slot,
+        employee: created.employee_name,
+        email: created.employee_email,
+        client: created.client_name,
+        notes: created.notes,
+      }).then((res) => {
+        if (res.ok) {
+          if (!res.duplicate) pushToast(`اتسجل في شيت البرزنتيشن (${res.tab})`, 'info');
+          setPresentationSheetTick((n) => n + 1);
+        } else {
+          pushToast(`الحجز اتسجل في التطبيق بس ما اتكتبش في شيت البرزنتيشن: ${res.error}`, 'error');
+        }
+      });
       return created;
     } catch (err) {
       pushToast(err instanceof Error ? err.message : 'تعذر تأكيد حجز الموعد', 'error');
@@ -2777,6 +2930,28 @@ export default function App() {
     }
     if (!savedToFirestore) setLeads((prev) => [created, ...prev]);
     setReportsLastSyncedAt(new Date().toISOString());
+
+    // Handed out by the sales manager → it belongs in the distribution sheet too.
+    if (firebaseUser && created.lead_origin === 'DISTRIBUTED' && distBoard?.can_add) {
+      const target = distBoard.assign_targets.find(
+        (a) => (a.sales_email || '').toLowerCase() === assignedEmail.toLowerCase()
+      );
+      void addDistributedLead({
+        name: payload.client_name,
+        phone: payload.client_phone || '',
+        looking: payload.request_type || '',
+        location: payload.interest_district || '',
+        finishing: payload.finishing || '',
+        budget: payload.budget_egp ? String(payload.budget_egp) : '',
+        to: target?.label,
+      }).then((res) => {
+        if (!res.ok) pushToast(`ما اتكتبش في شيت التوزيع: ${res.error}`, 'error');
+        else if (!res.duplicate) {
+          pushToast(`واتسجل كمان في شيت التوزيع${target ? ` على ${target.sales_name}` : ''}`, 'info');
+          setDistTick((n) => n + 1);
+        }
+      });
+    }
 
     if (sheetRes.ok) {
       pushToast(`تم حفظ العميل ${created.client_name} في شيت ${created.assigned_sales_name}`, 'success');
@@ -3535,8 +3710,9 @@ export default function App() {
                 sheetRepRows={sheetRepRows}
                 sheetClientRows={sheetClientRows}
                 teamInspections={syncedTeamInspections}
-                presentationBookings={presentationBookings}
-                leads={leads}
+                presentationBookings={effectiveBookings}
+                leads={leadsMarked}
+                distributedLeads={firebaseUser && distBoard ? distLeads : null}
                 units={catalogUnitsMarked}
                 phoneRequests={phoneRequests}
                 featuredNominations={featuredNominations}
@@ -3555,7 +3731,7 @@ export default function App() {
               selectedYear={dashboardYear}
               loading={loading}
               motherSnapshot={motherSnapshot}
-              leads={leads}
+              leads={leadsMarked}
               units={units}
               driveSyncedUnits={driveSyncedUnits}
               onUploadMotherCsv={isRealAdminOrCeo ? handleUploadMotherCsv : undefined}
@@ -3598,7 +3774,7 @@ export default function App() {
               <TeamFollowUpTab
                 currentUser={effectiveUser}
                 teamUsers={teamUsers}
-                leads={leads}
+                leads={leadsMarked}
                 tasks={salesTasks}
                 evaluations={salesEvaluations}
                 repBaseline={createSeedTeamRepPerformance()}
@@ -3638,7 +3814,7 @@ export default function App() {
                 inspections={salesInspections}
                 teamInspections={teamInspections}
                 clientRows={sheetClientRows}
-                leads={leads}
+                leads={leadsMarked}
                 units={catalogUnits}
                 repPerformanceRows={syncedRepPerformanceRows}
                 lastSyncedAt={reportsLastSyncedAt}
@@ -3659,13 +3835,25 @@ export default function App() {
               <PresentationBookingTab
                 currentUser={effectiveUser}
                 teamUsers={teamUsers}
-                bookings={presentationBookings}
+                bookings={effectiveBookings}
                 units={catalogUnits}
-                loading={loading}
+                loading={loading || (Boolean(firebaseUser) && sheetBookingsLoading && !sheetBookings)}
+                sheetMode={Boolean(firebaseUser)}
                 onCreateBooking={handleCreatePresentationBooking}
                 onUpdateBookingStatus={handleUpdatePresentationBookingStatus}
                 onToast={pushToast}
               />
+            )}
+          {activeTab === 'presentation_booking' &&
+            effectiveUser.allowed_pages.includes('presentation_booking') &&
+            firebaseUser && (
+              <div className="mt-6">
+                <PresentationFollowUp
+                  currentUser={effectiveUser}
+                  onToast={pushToast}
+                  refreshKey={presentationSheetTick}
+                />
+              </div>
             )}
 
           {activeTab === 'admin_sheet' &&
@@ -3714,7 +3902,7 @@ export default function App() {
                 units={motherMergedUnits ?? units}
                 driveSyncedUnits={driveSyncedUnits}
                 allocations={masterDb?.allocations ?? []}
-                leads={leads}
+                leads={leadsMarked}
                 loading={loading}
                 motherSnapshot={motherSnapshot}
                 onUploadMotherCsv={handleUploadMotherCsv}
@@ -3830,12 +4018,21 @@ export default function App() {
 
           {activeTab === 'leads' && effectiveUser.allowed_pages.includes('leads') && (
             <LeadsTab
-              leads={leads}
+              leads={firebaseUser ? distLeads : leadsMarked}
               currentUser={effectiveUser}
               teamUsers={teamUsers}
-              loading={loading}
-              onUpdateStatus={handleUpdateLeadStatus}
-              onSubmitFeedback={handleSubmitLeadFeedback}
+              loading={loading || (Boolean(firebaseUser) && !distBoard)}
+              onUpdateStatus={firebaseUser ? handleDistStatus : handleUpdateLeadStatus}
+              onSubmitFeedback={firebaseUser ? handleDistFeedback : handleSubmitLeadFeedback}
+              distributedMode={Boolean(firebaseUser)}
+              assignOptions={(distBoard?.assign_targets || []).map((a) => ({
+                value: a.label,
+                label: `${a.sales_name}${a.is_leader ? ' (ليدر)' : ''}`,
+              }))}
+              canAssignLead={(l) => Boolean(distRowOf(l.id)?.can_assign)}
+              assignValueOf={(l) => distRowOf(l.id)?.assignee?.label || ''}
+              onAssignOption={handleDistAssign}
+              canAdd={!firebaseUser || Boolean(distBoard?.can_add)}
               onReassignLead={handleReassignLead}
               onRequestLeadPhone={handleRequestLeadPhone}
               onOpenBuyerModal={() => setBuyerModalOpen(true)}

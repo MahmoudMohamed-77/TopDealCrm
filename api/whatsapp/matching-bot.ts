@@ -35,6 +35,9 @@ export default async function handler(req: VercelReq, res: VercelRes) {
       rooms: body.rooms !== undefined ? Number(body.rooms) : undefined,
       finishing: body.finishing ? String(body.finishing) : undefined,
       unit_type: body.unit_type ? String(body.unit_type) : undefined,
+      area_sqm: body.area_sqm !== undefined ? Number(body.area_sqm) : undefined,
+      bathrooms: body.bathrooms !== undefined ? Number(body.bathrooms) : undefined,
+      location_category: body.location_category ? String(body.location_category) : undefined,
       weights: {
         price: Number(rawWeights.price ?? 40),
         location: Number(rawWeights.location ?? 35),

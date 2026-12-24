@@ -33,6 +33,7 @@ import type { SheetClientRow, SheetRepAggregate } from '../services/teamSheetsSy
 import type { FeaturedNomination } from '../services/featuredNominations';
 import { SALES_CONTACTS } from '../data/salesContacts';
 import { getLeadOrigin } from '../utils/leadOrigin';
+import { PresentationSummaryCard } from './PresentationSummaryCard';
 import { computePoints, EGP_PER_POINT, POINTS_MODE, POINTS_RULES, type PointsMetric } from '../data/pointsRules';
 
 /* ------------------------------------------------------------------ dates (Cairo) */
@@ -120,6 +121,9 @@ interface Rep {
 }
 
 /** One person, whatever name / email each page writes him with. */
+/** the rep's report e-mail on a lead card (distribution-sheet cards carry it) */
+const emailOf = (l: Lead) => (l as Lead & { assigned_sales_email?: string }).assigned_sales_email || undefined;
+
 function makeResolver(configs: SalesReportFixedConfig[]) {
   const byEmail = new Map<string, Rep>();
   const byName = new Map<string, Rep>();
@@ -170,6 +174,11 @@ interface Props {
   teamInspections: TeamInspectionRecord[];
   presentationBookings: PresentationBooking[];
   leads: Lead[];
+  /**
+   * The sales manager's distribution sheet as lead cards (null while it loads). When present it is
+   * THE source of "distributed" — the reps' own report rows only count as their own leads.
+   */
+  distributedLeads?: Lead[] | null;
   units: PropertyUnit[];
   phoneRequests: PhoneAccessRequest[];
   featuredNominations: FeaturedNomination[];
@@ -218,10 +227,17 @@ export function InsightsBoard(props: Props) {
       for (const v of props.teamInspections) if (inPeriod(v.date_key, p)) add(R.resolve(v.sales_name, v.sales_email, v.team_id), 'visits');
       for (const b of props.presentationBookings)
         if (b.status !== 'CANCELLED' && inPeriod(b.date_key, p)) add(R.resolve(b.employee_name, b.employee_email, b.team_id), 'presentations');
+      const dist = props.distributedLeads;
       for (const l of props.leads) {
         if (!inPeriod(l.lead_date || l.created_at, p)) continue;
+        const origin = getLeadOrigin(l);
+        if (dist && origin !== 'OWN') continue; // distributed ones are counted from the sheet below
         const rep = R.resolve(l.assigned_sales_name, undefined, l.team_id);
-        add(rep, getLeadOrigin(l) === 'OWN' ? 'own_leads' : 'distributed');
+        add(rep, origin === 'OWN' ? 'own_leads' : 'distributed');
+      }
+      for (const l of dist || []) {
+        if (!inPeriod(l.lead_date || l.created_at, p) || !l.assigned_sales_id) continue;
+        add(R.resolve(l.assigned_sales_name, emailOf(l), l.team_id), 'distributed');
       }
       return map;
     };
@@ -238,7 +254,7 @@ export function InsightsBoard(props: Props) {
       return t;
     };
     return { reps, curMap, prevMap, sum };
-  }, [props.salesReportConfigs, props.sheetRepRows, props.sheetClientRows, props.teamInspections, props.presentationBookings, props.leads, cur, prev]);
+  }, [props.salesReportConfigs, props.sheetRepRows, props.sheetClientRows, props.teamInspections, props.presentationBookings, props.leads, props.distributedLeads, cur, prev]);
 
   const teamFilter = (r: Rep) => team === 'all' || r.team === team;
   const totals = stats.sum(stats.curMap, teamFilter);
@@ -293,11 +309,14 @@ export function InsightsBoard(props: Props) {
   /* ---------------- distribution of the manager's leads ---------------- */
   const distribution = useMemo(() => {
     const R = makeResolver(props.salesReportConfigs);
-    const rows = props.leads.filter((l) => inPeriod(l.lead_date || l.created_at, cur) && getLeadOrigin(l) === 'DISTRIBUTED');
+    const fromSheet = Boolean(props.distributedLeads);
+    const rows = fromSheet
+      ? (props.distributedLeads || []).filter((l) => inPeriod(l.lead_date || l.created_at, cur))
+      : props.leads.filter((l) => inPeriod(l.lead_date || l.created_at, cur) && getLeadOrigin(l) === 'DISTRIBUTED');
     const toRep = new Map<string, { name: string; n: number; open: number }>();
     const byWho = new Map<string, number>();
     for (const l of rows) {
-      const rep = R.resolve(l.assigned_sales_name, undefined, l.team_id);
+      const rep = l.assigned_sales_id ? R.resolve(l.assigned_sales_name, emailOf(l), l.team_id) : null;
       if (team !== 'all' && rep?.team !== team) continue;
       const k = rep?.key || l.assigned_sales_name;
       const e = toRep.get(k) || { name: rep?.name || l.assigned_sales_name, n: 0, open: 0 };
@@ -309,7 +328,7 @@ export function InsightsBoard(props: Props) {
     }
     const list = [...toRep.values()].sort((a, b) => b.n - a.n);
     return { total: list.reduce((s, x) => s + x.n, 0), reps: list, byWho: [...byWho.entries()].sort((a, b) => b[1] - a[1]), untouched: list.reduce((s, x) => s + x.open, 0) };
-  }, [props.leads, props.salesReportConfigs, cur, team]);
+  }, [props.leads, props.distributedLeads, props.salesReportConfigs, cur, team]);
 
   /* ---------------- team funnel ---------------- */
   const funnel = (['abdo', 'farah', 'independent'] as TeamId[]).map((t) => {
@@ -613,6 +632,15 @@ export function InsightsBoard(props: Props) {
           )}
         </div>
       </div>
+
+      {/* Presentations: booked vs uploaded to the marketing Drive folder */}
+      <PresentationSummaryCard
+        className={card}
+        from={cur.from}
+        to={cur.to}
+        label={cur.label}
+        onOpen={() => props.onNavigate('presentation_booking')}
+      />
 
       {/* Monthly points — admin / CEO / sales manager only (this whole board is) */}
       <div className={`${card} p-4`}>

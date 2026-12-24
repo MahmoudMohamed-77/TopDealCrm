@@ -10,6 +10,8 @@ import {
 import { lookupUnitOwnerPhone } from './server/unitPhoneLookup.ts';
 import { readGuestCatalogWorkbook, readWorkbookForRequest } from './server/workbookAccess.ts';
 import { readRepBook, repSheetOp } from './server/repSheetMirror.ts';
+import { presentationOp, readPresentationBoard } from './server/presentationBoard.ts';
+import { distributedOp, readDistributedLeads } from './server/distributedLeads.ts';
 import express from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -80,6 +82,15 @@ const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT) || 3000;
 const IS_PROD = process.env.NODE_ENV === 'production';
+
+// A background job (e.g. the WhatsApp bot's socket when a QR expires unscanned) must never take the
+// whole site down: log it and keep serving.
+process.on('unhandledRejection', (reason) => {
+  console.error('[server] unhandled rejection (kept running):', reason instanceof Error ? reason.message : reason);
+});
+process.on('uncaughtException', (err) => {
+  console.error('[server] uncaught exception (kept running):', err.message);
+});
 
 // In-memory store
 let accounts: StoredAccount[] = createInitialAccounts();
@@ -1507,6 +1518,28 @@ async function startServer() {
     res.status(out.status).json(out.json);
   });
 
+  // Distributed leads: the sales manager's distribution sheet («العملاء»)
+  app.get('/api/sheets/distributed-leads', async (req, res) => {
+    const out = await readDistributedLeads(bearerFromHeader(req.headers.authorization), { fresh: req.query.fresh === '1' });
+    res.setHeader('Cache-Control', 'no-store');
+    res.status(out.status).json(out.json);
+  });
+  app.post('/api/sheets/distributed-op', express.json({ limit: '32kb' }), async (req, res) => {
+    const out = await distributedOp(bearerFromHeader(req.headers.authorization), req.body || {});
+    res.status(out.status).json(out.json);
+  });
+
+  // Presentation follow-up: booking sheet × marketing Drive folder
+  app.get('/api/sheets/presentation-board', async (req, res) => {
+    const out = await readPresentationBoard(bearerFromHeader(req.headers.authorization), { fresh: req.query.fresh === '1' });
+    res.setHeader('Cache-Control', 'no-store');
+    res.status(out.status).json(out.json);
+  });
+  app.post('/api/sheets/presentation-op', express.json({ limit: '32kb' }), async (req, res) => {
+    const out = await presentationOp(bearerFromHeader(req.headers.authorization), req.body || {});
+    res.status(out.status).json(out.json);
+  });
+
   // --- Always-On Google Sheets / Forms Push Webhook (Google Apps Script) ---
   app.post('/api/sheets/webhook', (req, res) => {
     const check = verifySheetsWebhookSecret(req.headers);
@@ -1572,6 +1605,9 @@ async function startServer() {
         rooms: body.rooms !== undefined ? Number(body.rooms) : undefined,
         finishing: body.finishing ? String(body.finishing) : undefined,
         unit_type: body.unit_type ? String(body.unit_type) : undefined,
+        area_sqm: body.area_sqm !== undefined ? Number(body.area_sqm) : undefined,
+        bathrooms: body.bathrooms !== undefined ? Number(body.bathrooms) : undefined,
+        location_category: body.location_category ? String(body.location_category) : undefined,
         weights: {
           price: Number(body.weights?.price ?? 40),
           location: Number(body.weights?.location ?? 35),
@@ -1599,7 +1635,7 @@ async function startServer() {
   });
 
   // QR to link the bot number — only from this computer (http://localhost:PORT/api/whatsapp/data-bot-qr).
-  app.get('/api/whatsapp/data-bot-qr', async (req, res) => {
+  app.get(['/api/whatsapp/data-bot-qr', '/api/whatsapp/data-bot-q', '/qr'], async (req, res) => {
     const ip = req.socket.remoteAddress || '';
     const local = ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(ip) && !req.headers['x-forwarded-for'];
     if (!local) {

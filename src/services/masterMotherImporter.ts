@@ -456,6 +456,11 @@ export async function readMasterMotherDatabaseSheet(
 }
 
 /** Pure parser of an already-read mother workbook (also used by tests). */
+type MotherCellFlags = Array<{ title: string; cells: Array<{ row: number; col: number; kind: 'dup' | 'err' }> }>;
+/** Last colour marks seen for the mother sheet: a sync whose colour read failed reuses them, so the
+ *  duplicate / error counts don't jump to the app's own (broader) rule for one sync. */
+let lastMotherCellFlags: { key: string; flags: MotherCellFlags } | null = null;
+
 export function parseMasterMotherWorkbook(
   workbook: {
     spreadsheetTitle: string;
@@ -464,6 +469,9 @@ export function parseMasterMotherWorkbook(
   },
   driveIndex?: DrivePhotoIndex
 ): ParsedMasterMotherWorkbook {
+  const flagsKey = workbook.spreadsheetTitle;
+  if (workbook.cellFlags) lastMotherCellFlags = { key: flagsKey, flags: workbook.cellFlags };
+  else if (lastMotherCellFlags?.key === flagsKey) workbook = { ...workbook, cellFlags: lastMotherCellFlags.flags };
   // 1. Parse sales range allocations (prefer Index tab first)
   let allocations: Array<SalesRangeAllocation & { assigned_email?: string }> = [];
   const orderedTabs = [...workbook.tabs].sort((a, b) => {

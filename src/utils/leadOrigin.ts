@@ -2,8 +2,9 @@ import type { Lead, LeadOrigin } from '../types';
 
 /**
  * Lead origin rules (Top Deal):
- * - Only the sales manager (Seif El-Din) distributes leads, straight to the reps.
- * - Team leaders (Abdo / Farah) only follow up with their team.
+ * - The sales manager (Seif El-Din) distributes leads — to a team leader or straight to a rep — in
+ *   the distribution sheet («العملاء»); a team leader (Abdo / Farah) re-assigns his team's leads.
+ * - Any client found in that sheet is DISTRIBUTED, even when the rep also logged it in his report.
  * - Everything a rep brings himself (Facebook, WhatsApp, a call, a referral) is his OWN lead.
  */
 const fold = (v: unknown) =>

@@ -79,46 +79,132 @@ function parseBudgetFromText(text: string): number | null {
   return null;
 }
 
-function parseDistrictFromText(text: string): string | null {
-  const norm = normalizeAr(text);
+/** Colloquial / numeric district spellings → the sheet spelling ("حي 3", "التالت" → "الحي الثالث"). */
+const ORDINALS: Array<[string, string, string]> = [
+  ['1', 'الاول', 'الاولي'],
+  ['2', 'الثاني', 'الثانيه'],
+  ['3', 'الثالث', 'الثالثه'],
+  ['4', 'الرابع', 'الرابعه'],
+  ['5', 'الخامس', 'الخامسه'],
+  ['6', 'السادس', 'السادسه'],
+  ['7', 'السابع', 'السابعه'],
+  ['8', 'الثامن', 'الثامنه'],
+  ['9', 'التاسع', 'التاسعه'],
+  ['10', 'العاشر', 'العاشره'],
+];
+function canonicalPlaceText(text: string): string {
+  let n = ` ${normalizeAr(text)} `
+    .replace(/التاني/g, 'الثاني')
+    .replace(/التالت/g, 'الثالث')
+    .replace(/التامن/g, 'الثامن')
+    .replace(/الاولى/g, 'الاولي');
+  for (const [num, m, f] of ORDINALS) {
+    n = n
+      .replace(new RegExp(`(?:ال)?حي\\s*${num}(?!\\d)`, 'g'), `الحي ${m}`)
+      .replace(new RegExp(`\\sح${num}(?!\\d)`, 'g'), ` الحي ${m}`)
+      .replace(new RegExp(`(?:ال)?منطقه\\s*${num}(?!\\d)`, 'g'), `المنطقه ${f}`)
+      .replace(new RegExp(`(?:^|\\s)حي\\s+${m}`, 'g'), ` الحي ${m}`)
+      .replace(new RegExp(`(?:^|\\s)منطقه\\s+${f}`, 'g'), ` المنطقه ${f}`);
+  }
+  return n.replace(/\s+/g, ' ').trim();
+}
+
+/** District from the request, preferring the real district names in the inventory (longest match wins). */
+function parseDistrictFromText(text: string, knownDistricts: string[] = []): string | null {
+  const norm = canonicalPlaceText(text);
+  let best: string | null = null;
+  let bestLen = 0;
+  for (const d of knownDistricts) {
+    const dn = canonicalPlaceText(d);
+    if (dn.length > bestLen && dn.length >= 3 && norm.includes(dn)) {
+      best = d;
+      bestLen = dn.length;
+    }
+  }
+  // "الحي الاول" without شرق/غرب → the base district (matches both sides).
+  const base = norm.match(/(الحي|المنطقه)\s+(\S+)/);
+  if (base) {
+    const baseText = `${base[1]} ${base[2]}`;
+    if (baseText.length > bestLen && knownDistricts.some((d) => canonicalPlaceText(d).startsWith(baseText))) {
+      best = baseText;
+      bestLen = baseText.length;
+    }
+  }
+  if (best) return best;
   for (const entry of DISTRICT_ALIASES) {
     for (const pat of entry.patterns) {
-      if (norm.includes(normalizeAr(pat))) {
-        return entry.canonical;
-      }
+      if (norm.includes(normalizeAr(pat))) return entry.canonical;
     }
   }
   return null;
 }
 
-function parseRoomsFromText(text: string): number | null {
+const AR_NUM_WORDS: Array<[RegExp, number]> = [
+  [/(?:واحد|وحده)/, 1],
+  [/(?:اتنين|اثنين)/, 2],
+  [/(?:تلات|ثلاث|تلاته|ثلاثه)/, 3],
+  [/(?:اربع|اربعه)/, 4],
+  [/(?:خمس|خمسه)/, 5],
+  [/(?:ست|سته)/, 6],
+];
+
+function parseCountFromText(text: string, nounRe: string, dualWords: string[], max: number): number | null {
   const norm = normalizeAr(text);
-  const numMatch = norm.match(/(\d+)\s*(?:غرف|غرفه|نوم|اوض|اوضه|bed|beds|br\b|rooms?)/i);
-  if (numMatch) {
-    const r = Number(numMatch[1]);
-    if (Number.isInteger(r) && r >= 1 && r <= 12) return r;
+  const m = norm.match(new RegExp(`(\\d+)\\s*(?:${nounRe})`, 'i'));
+  if (m) {
+    const v = Number(m[1]);
+    if (Number.isInteger(v) && v >= 1 && v <= max) return v;
   }
-  if (norm.includes('غرفتين') || norm.includes('اوضتين')) return 2;
-  if (norm.includes('تلات غرف') || norm.includes('ثلاث غرف') || norm.includes('3 غرف')) return 3;
-  if (norm.includes('اربع غرف') || norm.includes('4 غرف')) return 4;
-  if (norm.includes('خمس غرف') || norm.includes('5 غرف')) return 5;
+  if (dualWords.some((w) => norm.includes(w))) return 2;
+  for (const [re, v] of AR_NUM_WORDS) {
+    if (new RegExp(`${re.source}\\s*(?:${nounRe})`).test(norm)) return v;
+  }
   return null;
+}
+
+function parseRoomsFromText(text: string): number | null {
+  return parseCountFromText(text, 'غرف|غرفه|نوم|اوض|اوضه|bed|beds|br\\b|rooms?', ['غرفتين', 'اوضتين'], 12);
+}
+
+function parseBathroomsFromText(text: string): number | null {
+  return parseCountFromText(text, 'حمام|حمامات|bath|baths|bathrooms?', ['حمامين'], 10);
+}
+
+function parseAreaFromText(text: string): number | null {
+  const norm = normalizeAr(text).replace(/²/g, '2');
+  const m =
+    norm.match(/مساحه\s*(?:من\s*)?(\d{2,4})/) ||
+    norm.match(/(\d{2,4})\s*(?:متر|م2|م\s*2|m2|sqm|مترمربع)/i);
+  if (!m) return null;
+  const v = Number(m[1]);
+  return Number.isFinite(v) && v >= 30 && v <= 5000 ? v : null;
 }
 
 function parseFinishingFromText(text: string): string | null {
   const norm = normalizeAr(text);
-  if (norm.includes('نصف تشطيب') || norm.includes('نص تشطيب')) return 'نصف تشطيب';
-  if (norm.includes('متشطب') || norm.includes('تشطيب كامل') || norm.includes('سوبر لوكس')) return 'متشطب';
+  if (/(نصف|نص)\s*تشطيب|semi/.test(norm)) return 'نصف تشطيب';
+  if (/متشطب|تشطيب كامل|سوبر لوكس|الترا|fully|finished/.test(norm)) return 'متشطب';
   return null;
 }
 
+/** Keys match the inventory's unit_type values (شقة سكنية، فيلا مستقلة، دوبلكس، عمارة كاملة، أرض، تجاري). */
 function parseUnitTypeFromText(text: string): string | null {
   const norm = normalizeAr(text);
-  if (norm.includes('فيلا') || norm.includes('تاون هاوس') || norm.includes('توين')) return 'فيلا';
-  if (norm.includes('دوبلكس')) return 'دوبلكس';
-  if (norm.includes('بنتهاوس') || norm.includes('رووف')) return 'بنتهاوس';
-  if (norm.includes('تجاري') || norm.includes('اداري') || norm.includes('محل')) return 'تجاري';
-  if (norm.includes('شقه') || norm.includes('شقة')) return 'شقة';
+  if (/فيلا|فيلل|villa|تاون|توين/.test(norm)) return 'فيلا';
+  if (/دوبلكس|duplex|بنتهاوس|رووف/.test(norm)) return 'دوبلكس';
+  if (/عماره|مبني|بيت كامل/.test(norm)) return 'عمارة';
+  if (/(?:^|\s)ارض|قطعه/.test(norm)) return 'أرض';
+  if (/تجاري|اداري|محل/.test(norm)) return 'تجاري';
+  if (/شقه|apartment|flat/.test(norm)) return 'شقة';
+  return null;
+}
+
+function parseCategoryFromText(text: string): string | null {
+  const norm = normalizeAr(text);
+  if (/كمبوند|compound/.test(norm)) return 'كمبوند';
+  if (/اسكان/.test(norm)) return 'إسكان';
+  if (/(?:^|\s)احياء/.test(norm)) return 'أحياء';
+  if (/(?:^|\s)مناطق/.test(norm)) return 'مناطق';
   return null;
 }
 
@@ -162,10 +248,9 @@ function normalizeWeights(weights: MatchPriorityWeights): {
   return { price_pct, location_pct, rooms_pct };
 }
 
-function scorePrice(unitPrice: number, targetPrice: number | null): { score: number; note: string } {
-  if (!targetPrice || targetPrice <= 0) {
-    return { score: 80, note: '' };
-  }
+type Scored = { score: number; note: string };
+
+function scorePrice(unitPrice: number, targetPrice: number): Scored {
   if (!unitPrice || unitPrice <= 0) {
     return { score: 45, note: 'السعر عند التواصل' };
   }
@@ -190,58 +275,61 @@ function scorePrice(unitPrice: number, targetPrice: number | null): { score: num
   return { score: 12, note: `بعيد عن الميزانية (${dirLabel})` };
 }
 
-function scoreLocation(
-  unitDistrict: string,
-  unitCategory: string,
-  targetDistrict: string | null
-): { score: number; note: string } {
-  if (!targetDistrict) {
-    return { score: 80, note: '' };
-  }
-  const unitDistNorm = normalizeAr(unitDistrict);
-  const targetNorm = normalizeAr(targetDistrict);
+function scoreLocation(unitDistrict: string, unitCategory: string, targetDistrict: string): Scored {
+  const unitDistNorm = canonicalPlaceText(unitDistrict);
+  const targetNorm = canonicalPlaceText(targetDistrict);
   if (!unitDistNorm) return { score: 40, note: 'الموقع غير محدد' };
 
-  if (unitDistNorm === targetNorm || unitDistNorm.includes(targetNorm) || targetNorm.includes(unitDistNorm)) {
+  if (unitDistNorm === targetNorm || unitDistNorm.startsWith(targetNorm) || targetNorm.startsWith(unitDistNorm)) {
     return { score: 100, note: `نفس الموقع المطلوب (${unitDistrict})` };
   }
 
   for (const cluster of PROXIMITY_CLUSTERS) {
-    const normCluster = cluster.map((c) => normalizeAr(c));
-    const hasTarget = normCluster.some((c) => targetNorm.includes(c) || c.includes(targetNorm));
-    const hasUnit = normCluster.some((c) => unitDistNorm.includes(c) || c.includes(unitDistNorm));
+    const normCluster = cluster.map((c) => canonicalPlaceText(c));
+    const hasTarget = normCluster.some((c) => targetNorm.startsWith(c) || c.startsWith(targetNorm));
+    const hasUnit = normCluster.some((c) => unitDistNorm.startsWith(c) || c.startsWith(unitDistNorm));
     if (hasTarget && hasUnit) {
-      return { score: 82, note: `موقع قريب ومجاور (${unitDistrict})` };
+      return { score: 75, note: `موقع قريب (${unitDistrict})` };
     }
   }
 
+  const cat = normalizeAr(unitCategory);
   if (
-    (targetNorm.includes('كمبوند') && normalizeAr(unitCategory).includes('كمبوند')) ||
-    (targetNorm.includes('حي') && normalizeAr(unitCategory).includes('احياء')) ||
-    (targetNorm.includes('منطق') && normalizeAr(unitCategory).includes('مناطق'))
+    (targetNorm.includes('كمبوند') && cat.includes('كمبوند')) ||
+    (targetNorm.startsWith('الحي') && cat.includes('احياء')) ||
+    (targetNorm.startsWith('المنطقه') && cat.includes('مناطق'))
   ) {
-    return { score: 60, note: `نفس الفئة (${unitDistrict})` };
+    return { score: 50, note: `نفس الفئة (${unitDistrict})` };
   }
 
-  return { score: 25, note: `منطقة مختلفة (${unitDistrict})` };
+  return { score: 15, note: `منطقة مختلفة (${unitDistrict})` };
 }
 
-function scoreRooms(unitRooms: number, targetRooms: number | null): { score: number; note: string } {
-  if (!targetRooms || targetRooms <= 0) {
-    return { score: 80, note: '' };
-  }
-  if (!unitRooms || unitRooms <= 0) {
-    return { score: 48, note: 'عدد الغرف غير مسجل' };
-  }
-  if (unitRooms === targetRooms) {
-    return { score: 100, note: `نفس عدد الغرف (${unitRooms} غرف)` };
-  }
-  const diff = Math.abs(unitRooms - targetRooms);
-  if (diff === 1) {
-    return { score: 68, note: `فرق غرفة واحدة (${unitRooms} غرف)` };
-  }
-  return { score: 24, note: `عدد غرف مختلف (${unitRooms} غرف)` };
+function scoreCount(unitVal: number, target: number, noun: string): Scored {
+  if (!unitVal || unitVal <= 0) return { score: 45, note: `عدد ${noun} غير مسجل` };
+  if (unitVal === target) return { score: 100, note: `نفس عدد ${noun} (${unitVal})` };
+  const diff = Math.abs(unitVal - target);
+  if (diff === 1) return { score: 65, note: `فرق ١ في ${noun} (${unitVal})` };
+  return { score: 20, note: `عدد ${noun} مختلف (${unitVal})` };
 }
+
+function scoreArea(unitArea: number, target: number): Scored {
+  if (!unitArea || unitArea <= 0) return { score: 45, note: 'المساحة غير مسجلة' };
+  const ratio = Math.abs(unitArea - target) / target;
+  if (ratio <= 0.1) return { score: 100, note: `مساحة مطابقة (${unitArea}م²)` };
+  if (ratio <= 0.2) return { score: 80, note: `مساحة قريبة (${unitArea}م²)` };
+  if (ratio <= 0.35) return { score: 50, note: `فرق مساحة (${unitArea}م²)` };
+  return { score: 20, note: `مساحة مختلفة (${unitArea}م²)` };
+}
+
+const unitTypeMatches = (unit: AiMatchCandidateUnit, type: string) =>
+  normalizeAr(`${unit.unit_type} ${unit.title}`).includes(normalizeAr(type));
+const finishingMatches = (unit: AiMatchCandidateUnit, fin: string) => normalizeAr(unit.finishing) === normalizeAr(fin);
+const categoryMatches = (unit: AiMatchCandidateUnit, cat: string) =>
+  normalizeAr(unit.location_category) === normalizeAr(cat);
+
+/** Weights of the criteria that are not user-tunable (price / location / rooms come from the request weights). */
+const FIXED_WEIGHTS = { unit_type: 20, finishing: 12, category: 10, area: 10, bathrooms: 8 };
 
 function formatPriceM(price: number): string {
   if (!price || price <= 0) return 'السعر عند التواصل';
@@ -251,20 +339,23 @@ function formatPriceM(price: number): string {
 
 function buildWhatsAppReplyText(params: {
   criteria: WhatsAppMatchBotResponse['parsed_criteria'];
-  weights: WhatsAppMatchBotResponse['normalized_weights'];
   matches: Array<{ res: WeightedMatchedUnitResult; unit: AiMatchCandidateUnit }>;
+  filterNote: string;
 }): string {
-  const { criteria, weights, matches } = params;
+  const { criteria, matches, filterNote } = params;
+  const wanted = [
+    criteria.unit_type ? `النوع: ${criteria.unit_type}` : '',
+    criteria.district ? `الموقع: ${criteria.district}` : criteria.location_category ? `الفئة: ${criteria.location_category}` : '',
+    criteria.finishing ? `التشطيب: ${criteria.finishing}` : '',
+    criteria.budget_egp ? `الميزانية: ${formatPriceM(criteria.budget_egp)}` : '',
+    criteria.area_sqm ? `المساحة: ${criteria.area_sqm}م²` : '',
+    criteria.rooms ? `الغرف: ${criteria.rooms}` : '',
+    criteria.bathrooms ? `الحمامات: ${criteria.bathrooms}` : '',
+  ].filter(Boolean);
   const headerParts = [
     '*نتيجة مطابقة الطلب من قاعدة بيانات توب ديل*',
-    `الأولويات: السعر ${weights.price_pct}% · الموقع ${weights.location_pct}% · الغرف ${weights.rooms_pct}%`,
-    [
-      criteria.district ? `الموقع: ${criteria.district}` : '',
-      criteria.budget_egp ? `الميزانية: ${formatPriceM(criteria.budget_egp)}` : '',
-      criteria.rooms ? `الغرف: ${criteria.rooms}` : '',
-    ]
-      .filter(Boolean)
-      .join(' | '),
+    wanted.length ? wanted.join(' | ') : 'مفيش مواصفات واضحة في الطلب — اكتب النوع والمنطقة والميزانية والمساحة والغرف.',
+    filterNote,
   ].filter(Boolean);
 
   if (matches.length === 0) {
@@ -273,10 +364,17 @@ function buildWhatsAppReplyText(params: {
 
   const lines = matches.map(({ res, unit }, idx) => {
     const line1 = `${idx + 1}) *${unit.code}* — تطابق *${res.total_score}%* (${res.match_tier})`;
-    const line2 = `${unit.title} | ${unit.district} | ${unit.finishing}`;
-    const line3 = `السعر: ${formatPriceM(unit.price_egp)} · ${unit.area_sqm > 0 ? `${unit.area_sqm}م² · ` : ''}${unit.rooms > 0 ? `${unit.rooms} غرف · ` : ''}${unit.floor || ''}`;
-    const line4 = `التقييم: سعر ${res.price_score}% · موقع ${res.location_score}% · غرف ${res.rooms_score}%`;
-    return [line1, line2, line3, line4].filter(Boolean).join('\n');
+    const line2 = `${unit.unit_type || unit.title} | ${unit.district} | ${unit.finishing}`;
+    const line3 = [
+      `السعر: ${formatPriceM(unit.price_egp)}`,
+      unit.area_sqm > 0 ? `${unit.area_sqm}م²` : '',
+      unit.rooms > 0 ? `${unit.rooms} غرف` : '',
+      unit.bathrooms > 0 ? `${unit.bathrooms} حمام` : '',
+      unit.floor || '',
+    ]
+      .filter(Boolean)
+      .join(' · ');
+    return [line1, line2, line3, res.tradeoff_note ? `⚠️ ${res.tradeoff_note}` : ''].filter(Boolean).join('\n');
   });
 
   return `${headerParts.join('\n')}\n\n${lines.join('\n\n')}`;
@@ -289,42 +387,56 @@ export async function runWhatsAppMatchingBot(
   const parsedWeights = parseInlineWeightsFromMessage(message, payload.weights);
   const weights = normalizeWeights(parsedWeights);
 
-  const parsedCriteria = {
-    budget_egp:
-      payload.budget_egp && payload.budget_egp > 0
-        ? payload.budget_egp
-        : parseBudgetFromText(message),
-    district: payload.district?.trim() || parseDistrictFromText(message),
-    rooms:
-      payload.rooms && payload.rooms > 0 ? payload.rooms : parseRoomsFromText(message),
+  const allUnits = Array.isArray(payload.units) ? payload.units : [];
+  const knownDistricts = [...new Set(allUnits.map((u) => String(u.district || '').trim()).filter(Boolean))];
+  const posNum = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : null);
+
+  const parsedCriteria: WhatsAppMatchBotResponse['parsed_criteria'] = {
+    budget_egp: posNum(payload.budget_egp) ?? parseBudgetFromText(message),
+    district: payload.district?.trim() || parseDistrictFromText(message, knownDistricts),
+    rooms: posNum(payload.rooms) ?? parseRoomsFromText(message),
     finishing: payload.finishing?.trim() || parseFinishingFromText(message),
     unit_type: payload.unit_type?.trim() || parseUnitTypeFromText(message),
+    area_sqm: posNum(payload.area_sqm) ?? parseAreaFromText(message),
+    bathrooms: posNum(payload.bathrooms) ?? parseBathroomsFromText(message),
+    location_category: payload.location_category?.trim() || parseCategoryFromText(message),
   };
+  const c = parsedCriteria;
 
-  const allUnits = Array.isArray(payload.units) ? payload.units : [];
-  const scoredList = allUnits.map((unit) => {
-    const p = scorePrice(unit.price_egp, parsedCriteria.budget_egp);
-    const l = scoreLocation(unit.district, unit.location_category, parsedCriteria.district);
-    const r = scoreRooms(unit.rooms, parsedCriteria.rooms);
+  // Unit type / finishing / category act as filters: units that don't match are dropped,
+  // unless that would leave fewer than 3 units (then they stay, ranked lower, as alternatives).
+  let pool = allUnits;
+  const relaxed: string[] = [];
+  const applyFilter = (label: string, active: unknown, pred: (u: AiMatchCandidateUnit) => boolean) => {
+    if (!active) return;
+    const kept = pool.filter(pred);
+    if (kept.length >= 3) pool = kept;
+    else relaxed.push(label);
+  };
+  applyFilter('النوع', c.unit_type, (u) => unitTypeMatches(u, c.unit_type!));
+  applyFilter('التشطيب', c.finishing, (u) => finishingMatches(u, c.finishing!));
+  if (!c.district) applyFilter('الفئة', c.location_category, (u) => categoryMatches(u, c.location_category!));
+  const filterNote = relaxed.length
+    ? `ℹ️ مفيش وحدات كفاية بنفس ${relaxed.join(' و')}، فظهرت بدائل قريبة.`
+    : '';
 
-    let weighted =
-      p.score * (weights.price_pct / 100) +
-      l.score * (weights.location_pct / 100) +
-      r.score * (weights.rooms_pct / 100);
+  const scoredList = pool.map((unit) => {
+    const parts: Array<{ w: number; s: Scored; key: string }> = [];
+    if (c.budget_egp) parts.push({ key: 'price', w: weights.price_pct, s: scorePrice(unit.price_egp, c.budget_egp) });
+    if (c.district) parts.push({ key: 'location', w: weights.location_pct, s: scoreLocation(unit.district, unit.location_category, c.district) });
+    if (c.rooms) parts.push({ key: 'rooms', w: weights.rooms_pct, s: scoreCount(unit.rooms, c.rooms, 'الغرف') });
+    if (c.unit_type)
+      parts.push({ key: 'unit_type', w: FIXED_WEIGHTS.unit_type, s: unitTypeMatches(unit, c.unit_type) ? { score: 100, note: '' } : { score: 0, note: `نوع مختلف (${unit.unit_type})` } });
+    if (c.finishing)
+      parts.push({ key: 'finishing', w: FIXED_WEIGHTS.finishing, s: finishingMatches(unit, c.finishing) ? { score: 100, note: '' } : { score: 30, note: `تشطيب مختلف (${unit.finishing})` } });
+    if (c.location_category && !c.district)
+      parts.push({ key: 'category', w: FIXED_WEIGHTS.category, s: categoryMatches(unit, c.location_category) ? { score: 100, note: '' } : { score: 30, note: `فئة مختلفة (${unit.location_category})` } });
+    if (c.area_sqm) parts.push({ key: 'area', w: FIXED_WEIGHTS.area, s: scoreArea(unit.area_sqm, c.area_sqm) });
+    if (c.bathrooms) parts.push({ key: 'bathrooms', w: FIXED_WEIGHTS.bathrooms, s: scoreCount(unit.bathrooms, c.bathrooms, 'الحمامات') });
 
-    // Subtle bonus for explicit finishing / unit type match
-    if (
-      parsedCriteria.finishing &&
-      normalizeAr(unit.finishing).includes(normalizeAr(parsedCriteria.finishing))
-    ) {
-      weighted += 3;
-    }
-    if (
-      parsedCriteria.unit_type &&
-      normalizeAr(`${unit.unit_type} ${unit.title}`).includes(normalizeAr(parsedCriteria.unit_type))
-    ) {
-      weighted += 4;
-    }
+    const wSum = parts.reduce((t, p) => t + p.w, 0);
+    let weighted = wSum > 0 ? parts.reduce((t, p) => t + p.s.score * p.w, 0) / wSum : 50;
+    const scoreOf = (key: string) => parts.find((p) => p.key === key)?.s.score;
 
     // Penalize unavailable units so active inventory leads
     const statusNorm = normalizeAr(unit.status);
@@ -341,7 +453,7 @@ export async function runWhatsAppMatchingBot(
     const matchTier: WeightedMatchedUnitResult['match_tier'] =
       totalScore >= 85 ? 'تطابق مثالي' : totalScore >= 68 ? 'تطابق قوي' : 'بديل قريب';
 
-    const positiveParts = [l.note, p.note, r.note].filter(Boolean);
+    const positiveParts = parts.map((p) => p.s.note).filter(Boolean);
     const whyMatch =
       positiveParts.length > 0
         ? positiveParts.join(' · ')
@@ -353,9 +465,13 @@ export async function runWhatsAppMatchingBot(
         unit_id: unit.id,
         unit_code: unit.code,
         total_score: totalScore,
-        price_score: p.score,
-        location_score: l.score,
-        rooms_score: r.score,
+        price_score: scoreOf('price') ?? 0,
+        location_score: scoreOf('location') ?? 0,
+        rooms_score: scoreOf('rooms') ?? 0,
+        unit_type_score: scoreOf('unit_type'),
+        finishing_score: scoreOf('finishing'),
+        area_score: scoreOf('area'),
+        bathrooms_score: scoreOf('bathrooms'),
         match_tier: matchTier,
         why_match: whyMatch,
         tradeoff_note: statusNote,
@@ -460,8 +576,8 @@ export async function runWhatsAppMatchingBot(
 
   const whatsappReplyText = buildWhatsAppReplyText({
     criteria: parsedCriteria,
-    weights,
-    matches: topCandidates.map((c) => ({ res: c.result, unit: c.unit })),
+    matches: topCandidates.map((t) => ({ res: t.result, unit: t.unit })),
+    filterNote,
   });
 
   return {

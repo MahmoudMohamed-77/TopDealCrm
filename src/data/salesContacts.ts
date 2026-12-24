@@ -35,7 +35,7 @@ export const SALES_CONTACTS: SalesContact[] = [
   { name: 'Hossam', phone: '201070739088', range_start: -1, range_end: -1, aliases: ['حسام'] },
   { name: 'Sara', phone: '201070738990', range_start: -1, range_end: -1, aliases: ['سارة', 'ساره'] },
   { name: 'م. بدوي', phone: '201011709984', range_start: -1, range_end: -1, aliases: ['بدوي', 'م. بدوي', 'داتا شركه', 'داتا شركة', 'وحدات إدارة', 'وحدات اداره'] },
-  { name: 'M.Ismail', phone: '201203215761', range_start: 1151, range_end: 1200, aliases: ['محمد إسماعيل', 'محمد اسماعيل'] },
+  { name: 'M.Ismail', phone: '201203215761', range_start: 1151, range_end: 1200, aliases: ['محمد إسماعيل', 'محمد اسماعيل', 'M.Ahmed', 'Mohamed Ahmed'] },
 ];
 
 export const COMPANY_SALES_CONTACT: SalesContact = {

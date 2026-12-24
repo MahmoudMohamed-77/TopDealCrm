@@ -138,8 +138,9 @@ export async function readWorkbookForRequest(
     try {
       const flags = await getMotherCellFlags(mother);
       wb.cellFlags = flags;
-    } catch {
+    } catch (err) {
       // colours are an extra — the values still sync
+      console.warn('[mother flags] no colour marks this sync:', err instanceof Error ? err.message : err);
     }
   }
   if (mother && id === mother && !isAdminEmail(email)) return redactOwnerColumns(wb);
@@ -152,10 +153,24 @@ let flagsInFlight: Promise<TabCellFlags[]> | null = null;
 async function getMotherCellFlags(id: string): Promise<TabCellFlags[]> {
   if (flagsCache && flagsCache.id === id && Date.now() - flagsCache.at < 45_000) return flagsCache.flags;
   if (flagsInFlight) return flagsInFlight;
+  // One retry (a 429 right after a burst of reads is common), then the last good marks — without
+  // them the app falls back to its own duplicate rule and the numbers stop matching the sheet.
   flagsInFlight = readCellBackgrounds(id)
+    .catch(async (err) => {
+      console.warn('[mother flags] read failed, retrying:', err instanceof Error ? err.message : err);
+      await new Promise((r) => setTimeout(r, 2_500));
+      return readCellBackgrounds(id);
+    })
     .then((flags) => {
       flagsCache = { at: Date.now(), id, flags };
       return flags;
+    })
+    .catch((err) => {
+      if (flagsCache && flagsCache.id === id) {
+        console.warn('[mother flags] using last good marks:', err instanceof Error ? err.message : err);
+        return flagsCache.flags;
+      }
+      throw err;
     })
     .finally(() => {
       flagsInFlight = null;

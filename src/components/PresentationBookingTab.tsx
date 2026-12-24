@@ -31,6 +31,8 @@ interface PresentationBookingTabProps {
   onCreateBooking: (payload: CreatePresentationBookingPayload) => Promise<PresentationBooking | void>;
   onUpdateBookingStatus: (bookingId: string, status: PresentationBookingStatus) => Promise<void>;
   onToast: (message: string, tone?: 'success' | 'info' | 'error') => void;
+  /** bookings come from the presentation Google Sheet: status = uploaded to Drive or not (no manual تمت/إلغاء) */
+  sheetMode?: boolean;
 }
 
 const WEEKDAYS_SAT_FIRST = [
@@ -154,6 +156,7 @@ export function PresentationBookingTab({
   onCreateBooking,
   onUpdateBookingStatus,
   onToast,
+  sheetMode = false,
 }: PresentationBookingTabProps) {
   const todayKey = useMemo(() => getTodayCairoKey(), []);
   const [initY, initM] = todayKey.split('-').map(Number);
@@ -173,6 +176,13 @@ export function PresentationBookingTab({
   const [statusFilter, setStatusFilter] = useState<'ALL' | PresentationBookingStatus>('ALL');
   const [employeeFilter, setEmployeeFilter] = useState<string>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
+
+  const badgeFor = (b: PresentationBooking) => {
+    if (!sheetMode) return STATUS_BADGE[b.status];
+    if (b.status === 'COMPLETED') return { ...STATUS_BADGE.COMPLETED, label: 'تم البرزنتيشن (اترفع)' };
+    if (b.date_key < todayKey) return { label: 'Missing', cls: STATUS_BADGE.CANCELLED.cls };
+    return STATUS_BADGE.CONFIRMED;
+  };
 
   const isManagerOrAdmin =
     currentUser.role === 'CEO' ||
@@ -817,7 +827,7 @@ export function PresentationBookingTab({
             {/* Mobile Cards (< md) */}
             <div className="grid grid-cols-1 gap-3 md:hidden">
               {visibleBookings.map((b) => {
-                const badge = STATUS_BADGE[b.status];
+                const badge = badgeFor(b);
                 const canModify =
                   isManagerOrAdmin ||
                   b.employee_email.toLowerCase() === currentUser.email.toLowerCase();
@@ -844,7 +854,8 @@ export function PresentationBookingTab({
                       </span>
                       <span className="text-slate-400">·</span>
                       <span className="font-mono-tabular">
-                        {b.date_key} · {b.time_slot}
+                        {b.date_key}
+                        {b.time_slot ? ` · ${b.time_slot}` : ''}
                       </span>
                     </div>
                     {b.client_name && (
@@ -867,7 +878,7 @@ export function PresentationBookingTab({
                         <Calendar className="w-3.5 h-3.5 text-[#D4AF37]" />
                         <span>التقويم</span>
                       </a>
-                      {canModify && b.status === 'CONFIRMED' && (
+                      {!sheetMode && canModify && b.status === 'CONFIRMED' && (
                         <>
                           <button
                             type="button"
@@ -909,7 +920,7 @@ export function PresentationBookingTab({
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                   {visibleBookings.map((b) => {
-                    const badge = STATUS_BADGE[b.status];
+                    const badge = badgeFor(b);
                     const canModify =
                       isManagerOrAdmin ||
                       b.employee_email.toLowerCase() === currentUser.email.toLowerCase();
@@ -918,7 +929,7 @@ export function PresentationBookingTab({
                         <td className="py-3 px-3 font-mono-tabular whitespace-nowrap">
                           <div className="font-bold text-slate-900 dark:text-white">{b.date_key}</div>
                           <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                            {b.time_slot} ({formatTime12hAr(b.time_slot)})
+                            {b.time_slot ? `${b.time_slot} (${formatTime12hAr(b.time_slot)})` : '—'}
                           </div>
                         </td>
                         <td className="py-3 px-3 font-mono-tabular font-extrabold text-[#9c7d1d] dark:text-[#D4AF37]" dir="ltr">
@@ -956,7 +967,7 @@ export function PresentationBookingTab({
                             >
                               <Calendar className="w-3.5 h-3.5 text-[#D4AF37]" />
                             </a>
-                            {canModify && b.status === 'CONFIRMED' && (
+                            {!sheetMode && canModify && b.status === 'CONFIRMED' && (
                               <>
                                 <button
                                   type="button"

@@ -21,6 +21,7 @@ import makeWASocket, {
 import pino from 'pino';
 import qrcode from 'qrcode-terminal';
 import { handleDataBotMessage } from './whatsappDataBot.ts';
+import { isMatchPhone, matchReplyFor } from './whatsappMatchReply.ts';
 
 const SESSION_DIR = path.resolve(process.cwd(), '.wa-session');
 
@@ -124,7 +125,18 @@ export async function startBaileysDataBot(): Promise<void> {
           const senderPhone = phoneJid.split('@')[0].split(':')[0];
 
           const result = await handleDataBotMessage({ text, senderPhone, dryRun });
-          if (!result) continue;
+          if (!result) {
+            // Not a unit template: allowed numbers get a matching reply for their client request.
+            if (isMatchPhone(senderPhone)) {
+              const reply = await matchReplyFor(text).catch((err) => `❌ مقدرتش أعمل مطابقة دلوقتي: ${err instanceof Error ? err.message : String(err)}`);
+              if (reply) {
+                status.handled += 1;
+                console.log(`[WhatsApp bot] ${senderPhone}: matching — ${reply.split('\n')[0]}`);
+                await sock.sendMessage(jid, { text: reply }, { quoted: msg });
+              }
+            }
+            continue;
+          }
           status.handled += 1;
           console.log(`[WhatsApp bot] ${senderPhone}: ${result.ok ? 'OK' : 'refused'} — ${result.reply.split('\n')[0]}`);
           await sock.sendMessage(jid, { text: result.reply }, { quoted: msg });

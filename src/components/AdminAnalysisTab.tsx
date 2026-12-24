@@ -55,6 +55,7 @@ import {
   matchesSearchText,
 } from '../utils/searchNormalize';
 import { DuplicateComparisonModal } from './DuplicateComparisonModal';
+import { MissingPhotosBySales } from './MissingPhotosBySales';
 
 interface AdminAnalysisTabProps {
   units: PropertyUnit[];
@@ -568,9 +569,18 @@ export function AdminAnalysisTab({
         {
           id: 'missing_photos_sales',
           label: 'جدول الصور الناقصة لكل سيلز',
-          count: m
-            ? m.missingPhotoCodes.length
-            : fallbackAnalysis.missingPhotosBySales.reduce((s, r) => s + r.missingPhotos, 0),
+          // every rep's on-market codes with no Drive photos (once the Drive catalog is loaded)
+          count:
+            driveSyncedUnits && driveSyncedUnits.length
+              ? units.filter(
+                  (u) =>
+                    u.code &&
+                    !/بيع|مباع|اتباع|ملغ|مسحوب|سحب|withdrawn|sold/i.test(String(u.status || '')) &&
+                    !(u.drive_photo_ids?.length || u.drive_video_ids?.length)
+                ).length
+              : m
+                ? m.missingPhotoCodes.length
+                : fallbackAnalysis.missingPhotosBySales.reduce((s, r) => s + r.missingPhotos, 0),
           tone: 'warn',
           icon: CameraOff,
         },
@@ -644,7 +654,7 @@ export function AdminAnalysisTab({
         },
       ],
     ];
-  }, [motherSnapshot, fallbackAnalysis, sheetDataset.tableAnalysis]);
+  }, [motherSnapshot, fallbackAnalysis, sheetDataset.tableAnalysis, units, driveSyncedUnits]);
 
   const activeTileMeta =
     indexRows.flat().find((t) => t.id === activeTable) || indexRows[2][1];
@@ -1488,46 +1498,12 @@ export function AdminAnalysisTab({
               {/* 7. جدول الصور الناقصة لكل سيلز */}
               {activeTable === 'missing_photos_sales' && (
                 <div className="space-y-5">
-                  <div className="rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden">
-                    <div className="bg-amber-700 text-white px-4 py-2.5 flex items-center justify-between text-xs font-extrabold">
-                      <span>أكواد ليس لها صور حسب السيلز (جدول Analysis Control)</span>
-                      <span className="font-mono-tabular">{filteredMissingPhotoCodes.length} كود</span>
-                    </div>
-                    <div className="overflow-x-auto">
-                      <table className="w-full text-right border-collapse text-xs">
-                        <thead>
-                          <tr className="bg-slate-900 text-white">
-                            <th className="py-2.5 px-4 font-bold">أكواد ليس لها صور</th>
-                            <th className="py-2.5 px-4 font-bold">رقم التواصل</th>
-                            <th className="py-2.5 px-4 font-bold">اسم السيلز</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                          {filteredMissingPhotoCodes.length === 0 ? (
-                            <tr>
-                              <td colSpan={3} className="py-8 text-center text-slate-500">
-                                لا توجد أكواد ناقصة الصور للسيلز المختار.
-                              </td>
-                            </tr>
-                          ) : (
-                            filteredMissingPhotoCodes.map((row) => (
-                              <tr key={row.code} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
-                                <td className="py-2.5 px-4 font-mono-tabular font-extrabold text-[#9c7d1d] dark:text-[#D4AF37]">
-                                  {row.code}
-                                </td>
-                                <td className="py-2.5 px-4 font-mono-tabular font-bold" dir="ltr">
-                                  {row.phone}
-                                </td>
-                                <td className="py-2.5 px-4 font-bold text-slate-900 dark:text-white">
-                                  {row.salesName}
-                                </td>
-                              </tr>
-                            ))
-                          )}
-                        </tbody>
-                      </table>
-                    </div>
-                  </div>
+                  <MissingPhotosBySales
+                    units={units}
+                    driveLoaded={Boolean(driveSyncedUnits && driveSyncedUnits.length)}
+                    searchQuery={searchQuery}
+                    onSelectUnit={onSelectUnit}
+                  />
 
                   <MatrixGridBlock
                     section={motherSnapshot.missingPhotosMatrix}

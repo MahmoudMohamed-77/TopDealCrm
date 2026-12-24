@@ -820,6 +820,11 @@ export interface WeightedMatchedUnitResult {
   price_score: number;
   location_score: number;
   rooms_score: number;
+  /** Only present when the request asked for that criterion. */
+  unit_type_score?: number;
+  finishing_score?: number;
+  area_score?: number;
+  bathrooms_score?: number;
   match_tier: 'تطابق مثالي' | 'تطابق قوي' | 'بديل قريب';
   why_match: string;
   tradeoff_note: string;
@@ -832,6 +837,9 @@ export interface WhatsAppMatchBotRequest {
   rooms?: number;
   finishing?: string;
   unit_type?: string;
+  area_sqm?: number;
+  bathrooms?: number;
+  location_category?: string;
   weights: MatchPriorityWeights;
   units?: AiMatchCandidateUnit[];
   use_ai?: boolean;
@@ -845,6 +853,9 @@ export interface WhatsAppMatchBotResponse {
     rooms: number | null;
     finishing: string | null;
     unit_type: string | null;
+    area_sqm: number | null;
+    bathrooms: number | null;
+    location_category: string | null;
   };
   normalized_weights: {
     price_pct: number;

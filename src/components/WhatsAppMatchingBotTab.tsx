@@ -101,6 +101,10 @@ export function WhatsAppMatchingBotTab({
   const [budgetMInput, setBudgetMInput] = useState('');
   const [districtInput, setDistrictInput] = useState('');
   const [roomsInput, setRoomsInput] = useState('');
+  const [typeInput, setTypeInput] = useState('');
+  const [finishingInput, setFinishingInput] = useState('');
+  const [areaInput, setAreaInput] = useState('');
+  const [bathsInput, setBathsInput] = useState('');
   const [showStructured, setShowStructured] = useState(false);
 
   const [showBotConfig, setShowBotConfig] = useState(false);
@@ -119,6 +123,21 @@ export function WhatsAppMatchingBotTab({
 
   const chatEndRef = useRef<HTMLDivElement | null>(null);
   const normWeights = useMemo(() => normalizeWeightsPct(weights), [weights]);
+
+  // Real district / type names from the inventory (sorted by how many units each has).
+  const districtOptions = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const u of units) {
+      const d = String(u.district || '').trim();
+      if (d) counts.set(d, (counts.get(d) || 0) + 1);
+    }
+    return [...counts.entries()].sort((a, b) => b[1] - a[1]).map(([d]) => d);
+  }, [units]);
+  const typeOptions = useMemo(() => {
+    const set = new Set<string>();
+    for (const u of units) if (u.unit_type) set.add(String(u.unit_type).trim());
+    return [...set];
+  }, [units]);
 
   const unitById = useMemo(() => {
     const map = new Map<number, PropertyUnit>();
@@ -160,7 +179,13 @@ export function WhatsAppMatchingBotTab({
   const handleSendToBot = async (overrideMessage?: string) => {
     const text = (overrideMessage ?? messageInput).trim();
     const hasStructured =
-      Boolean(budgetMInput.trim()) || Boolean(districtInput) || Boolean(roomsInput.trim());
+      Boolean(budgetMInput.trim()) ||
+      Boolean(districtInput) ||
+      Boolean(roomsInput.trim()) ||
+      Boolean(typeInput) ||
+      Boolean(finishingInput) ||
+      Boolean(areaInput.trim()) ||
+      Boolean(bathsInput.trim());
 
     if (text.length < 2 && !hasStructured) {
       setErrorMsg('اكتب مواصفات الطلب (السعر أو المنطقة أو عدد الغرف) قبل الإرسال للبوت.');
@@ -170,9 +195,13 @@ export function WhatsAppMatchingBotTab({
     const composedText =
       text ||
       [
+        typeInput || '',
         districtInput ? `المنطقة: ${districtInput}` : '',
+        finishingInput || '',
         budgetMInput ? `السعر: ${budgetMInput} مليون` : '',
+        areaInput ? `${areaInput} متر` : '',
         roomsInput ? `${roomsInput} غرف` : '',
+        bathsInput ? `${bathsInput} حمام` : '',
       ]
         .filter(Boolean)
         .join(' · ');
@@ -187,6 +216,10 @@ export function WhatsAppMatchingBotTab({
           : undefined,
         district: districtInput || undefined,
         rooms: roomsInput.trim() ? Number(roomsInput) : undefined,
+        unit_type: typeInput || undefined,
+        finishing: finishingInput || undefined,
+        area_sqm: areaInput.trim() ? Number(areaInput) : undefined,
+        bathrooms: bathsInput.trim() ? Number(bathsInput) : undefined,
         weights,
         units: units.map(toCompactUnit),
         use_ai: true,
@@ -225,6 +258,10 @@ export function WhatsAppMatchingBotTab({
       districtInput ? `الموقع: ${districtInput}` : '',
       budgetMInput ? `الميزانية: ${budgetMInput} مليون` : '',
       roomsInput ? `عدد الغرف: ${roomsInput}` : '',
+      typeInput ? `النوع: ${typeInput}` : '',
+      finishingInput ? `التشطيب: ${finishingInput}` : '',
+      areaInput ? `المساحة: ${areaInput} متر` : '',
+      bathsInput ? `الحمامات: ${bathsInput}` : '',
       `#سعر:${normWeights.price_pct} #موقع:${normWeights.location_pct} #غرف:${normWeights.rooms_pct}`,
     ]
       .filter(Boolean)
@@ -240,7 +277,7 @@ export function WhatsAppMatchingBotTab({
     return waNumber
       ? `https://wa.me/${waNumber}?text=${encodeURIComponent(body)}`
       : `https://wa.me/?text=${encodeURIComponent(body)}`;
-  }, [messageInput, districtInput, budgetMInput, roomsInput, normWeights, matchingBotPhone]);
+  }, [messageInput, districtInput, budgetMInput, roomsInput, typeInput, finishingInput, areaInput, bathsInput, normWeights, matchingBotPhone]);
 
   return (
     <div className="space-y-4">
@@ -603,6 +640,10 @@ export function WhatsAppMatchingBotTab({
                               <span>سعر: {m.price_score}%</span>
                               <span>موقع: {m.location_score}%</span>
                               <span>غرف: {m.rooms_score}%</span>
+                              {m.unit_type_score !== undefined && <span>نوع: {m.unit_type_score}%</span>}
+                              {m.finishing_score !== undefined && <span>تشطيب: {m.finishing_score}%</span>}
+                              {m.area_score !== undefined && <span>مساحة: {m.area_score}%</span>}
+                              {m.bathrooms_score !== undefined && <span>حمامات: {m.bathrooms_score}%</span>}
                             </div>
 
                             <p className="text-[11px] text-slate-700 dark:text-slate-200 leading-relaxed">
@@ -661,13 +702,38 @@ export function WhatsAppMatchingBotTab({
               <span>
                 {showStructured
                   ? 'إخفاء الحقول السريعة'
-                  : 'تحديد السعر والموقع وعدد الغرف يدوياً (اختياري)'}
+                  : 'فلاتر: النوع، الموقع، التشطيب، السعر، المساحة، الغرف، الحمامات (اختياري)'}
               </span>
             </button>
           </div>
 
           {showStructured && (
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+              <select
+                aria-label="نوع الوحدة"
+                value={typeInput}
+                onChange={(e) => setTypeInput(e.target.value)}
+                className="min-h-[42px] px-3 text-xs font-bold rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#0F172A] text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500"
+              >
+                <option value="">أي نوع</option>
+                {typeOptions.map((t) => (
+                  <option key={t} value={t}>
+                    {t}
+                  </option>
+                ))}
+              </select>
+
+              <select
+                aria-label="التشطيب"
+                value={finishingInput}
+                onChange={(e) => setFinishingInput(e.target.value)}
+                className="min-h-[42px] px-3 text-xs font-bold rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#0F172A] text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500"
+              >
+                <option value="">أي تشطيب</option>
+                <option value="متشطب">متشطب</option>
+                <option value="نصف تشطيب">نصف تشطيب</option>
+              </select>
+
               <select
                 aria-label="الموقع المطلوب"
                 value={districtInput}
@@ -675,7 +741,7 @@ export function WhatsAppMatchingBotTab({
                 className="min-h-[42px] px-3 text-xs font-bold rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#0F172A] text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500"
               >
                 <option value="">أي موقع في الشروق</option>
-                {EL_SHOROUK_DISTRICTS.map((d) => (
+                {(districtOptions.length ? districtOptions : EL_SHOROUK_DISTRICTS).map((d) => (
                   <option key={d} value={d}>
                     {d}
                   </option>
@@ -701,6 +767,27 @@ export function WhatsAppMatchingBotTab({
                 value={roomsInput}
                 onChange={(e) => setRoomsInput(e.target.value)}
                 placeholder="عدد الغرف (مثال 3)"
+                className="min-h-[42px] px-3 text-xs font-mono-tabular font-bold rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#0F172A] text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500"
+              />
+
+              <input
+                type="number"
+                min={1}
+                max={10}
+                dir="ltr"
+                value={bathsInput}
+                onChange={(e) => setBathsInput(e.target.value)}
+                placeholder="عدد الحمامات (مثال 2)"
+                className="min-h-[42px] px-3 text-xs font-mono-tabular font-bold rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#0F172A] text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500"
+              />
+
+              <input
+                type="number"
+                min={30}
+                dir="ltr"
+                value={areaInput}
+                onChange={(e) => setAreaInput(e.target.value)}
+                placeholder="المساحة م² (مثال 150)"
                 className="min-h-[42px] px-3 text-xs font-mono-tabular font-bold rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#0F172A] text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500"
               />
             </div>

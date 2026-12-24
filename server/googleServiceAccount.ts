@@ -306,6 +306,8 @@ export async function appendRowByHeaders(params: {
   dryRun?: boolean;
   /** values by 0-based column instead of by header (the in-app sheet mirror) — `fields` is ignored */
   byColumn?: Record<number, string>;
+  /** find the next free row by these columns only (when empty rows are pre-filled, e.g. with dates) */
+  anchorCols?: number[];
 }): Promise<{ updatedRange: string; matchedColumns: number; row: number; plan?: Record<string, unknown> }> {
   return withSheetLock(params.spreadsheetId, () => writeEntryRow(params));
 }
@@ -317,6 +319,7 @@ async function writeEntryRow(params: {
   dateKey?: string;
   dryRun?: boolean;
   byColumn?: Record<number, string>;
+  anchorCols?: number[];
 }): Promise<{ updatedRange: string; matchedColumns: number; row: number; plan?: Record<string, unknown> }> {
   const { spreadsheetId, tabTitle } = params;
   const sid = encodeURIComponent(spreadsheetId);
@@ -362,7 +365,9 @@ async function writeEntryRow(params: {
     : -1;
 
   // First empty row = after the last row that has data in any of the columns we fill.
-  const writeCols = out.map((v, i) => (v ? i : -1)).filter((i) => i !== -1);
+  const writeCols = params.anchorCols?.length
+    ? params.anchorCols
+    : out.map((v, i) => (v ? i : -1)).filter((i) => i !== -1);
   let last = headerIdx;
   for (let r = values.length - 1; r > headerIdx; r--) {
     if (writeCols.some((ci) => String(values[r]?.[ci] ?? '').trim())) {
