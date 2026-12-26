@@ -5,21 +5,21 @@
  *  - Admin Master Mother Database for non-admins: owner name / phone columns are removed here,
  *    on the server, so phones never reach a sales browser in bulk.
  */
-import { PRESENTATION_EMPLOYEES_DIRECTORY } from '../src/data/topdealDefaults.ts';
-import { REP_REPORT_SHEETS, SHEET_WRITE_ADMIN_EMAILS } from '../src/data/repReportSheets.ts';
-import { verifyFirebaseIdToken } from './firebaseTokenVerify.ts';
+import { PRESENTATION_EMPLOYEES_DIRECTORY } from '../src/data/topdealDefaults.js';
+import { REP_REPORT_SHEETS, SHEET_WRITE_ADMIN_EMAILS } from '../src/data/repReportSheets.js';
+import { verifyFirebaseIdToken } from './firebaseTokenVerify.js';
 import {
   isServiceAccountConfigured,
   normHeader,
   readCellBackgrounds,
   type TabCellFlags,
-} from './googleServiceAccount.ts';
+} from './googleServiceAccount.js';
 import {
   extractGoogleSpreadsheetId,
   fetchPublicGoogleWorkbook,
   PublicSheetHttpError,
   type PublicWorkbookResponse,
-} from './publicSheetsProxy.ts';
+} from './publicSheetsProxy.js';
 
 export function motherSheetId(): string {
   const raw = (process.env.MASTER_MOTHER_SHEET_ID || process.env.MASTER_MOTHER_SHEET_URL || '').trim();

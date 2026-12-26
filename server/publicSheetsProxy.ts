@@ -1,5 +1,5 @@
-import { parseCsvToGrid } from '../src/utils/adminMotherCsvParser.ts';
-import { isServiceAccountConfigured, readWorkbookWithServiceAccount } from './googleServiceAccount.ts';
+import { parseCsvToGrid } from '../src/utils/adminMotherCsvParser.js';
+import { isServiceAccountConfigured, readWorkbookWithServiceAccount } from './googleServiceAccount.js';
 
 const SHEET_FETCH_TIMEOUT_MS = 15_000;
 

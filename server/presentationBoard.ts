@@ -10,7 +10,7 @@
  * are written straight into it (booking fields: the rep who owns the booking + admin; montage
  * columns: admin).
  */
-import { isLoginEmailForSalesEmail, REPORT_MIRROR_EDIT_ADMINS, REPORT_MIRROR_VIEW_ONLY } from '../src/data/repReportSheets.ts';
+import { isLoginEmailForSalesEmail, REPORT_MIRROR_EDIT_ADMINS, REPORT_MIRROR_VIEW_ONLY } from '../src/data/repReportSheets.js';
 import {
   appendRowByHeaders,
   normHeader,
@@ -20,9 +20,9 @@ import {
   updateCellChecked,
   type ColumnValidation,
   type SheetTabInfo,
-} from './googleServiceAccount.ts';
-import { AuthError, verifyFirebaseIdToken } from './firebaseTokenVerify.ts';
-import { isAdminEmail, isStaffEmail } from './workbookAccess.ts';
+} from './googleServiceAccount.js';
+import { AuthError, verifyFirebaseIdToken } from './firebaseTokenVerify.js';
+import { isAdminEmail, isStaffEmail } from './workbookAccess.js';
 
 type Result = { status: number; json: Record<string, unknown> };
 

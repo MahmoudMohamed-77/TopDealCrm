@@ -5,7 +5,7 @@ import type {
   WeightedMatchedUnitResult,
   WhatsAppMatchBotRequest,
   WhatsAppMatchBotResponse,
-} from '../src/types.ts';
+} from '../src/types.js';
 
 const MATCHER_MODEL = 'gemini-4-hydrogen';
 

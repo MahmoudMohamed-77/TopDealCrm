@@ -9,9 +9,9 @@
  * The assignee is written in «تعيين يدوي» (a dropdown — only its own names are written); the
  * sheet's formula column «السيلز المسؤول (تلقائي)» follows it by itself and is never touched.
  */
-import { REP_REPORT_SHEETS, REPORT_MIRROR_EDIT_ADMINS, TEAM_LEADER_LOGIN_EMAILS, type RepReportSheet } from '../src/data/repReportSheets.ts';
-import { SALES_CONTACTS } from '../src/data/salesContacts.ts';
-import type { TeamId } from '../src/types.ts';
+import { REP_REPORT_SHEETS, REPORT_MIRROR_EDIT_ADMINS, TEAM_LEADER_LOGIN_EMAILS, type RepReportSheet } from '../src/data/repReportSheets.js';
+import { SALES_CONTACTS } from '../src/data/salesContacts.js';
+import type { TeamId } from '../src/types.js';
 import {
   appendRowByHeaders,
   normHeader,
@@ -21,8 +21,8 @@ import {
   SheetsAccessError,
   updateCellChecked,
   type ColumnValidation,
-} from './googleServiceAccount.ts';
-import { AuthError, verifyFirebaseIdToken } from './firebaseTokenVerify.ts';
+} from './googleServiceAccount.js';
+import { AuthError, verifyFirebaseIdToken } from './firebaseTokenVerify.js';
 
 type Result = { status: number; json: Record<string, unknown> };
 

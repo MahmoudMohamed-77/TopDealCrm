@@ -3,7 +3,7 @@
  * WhatsApp the rep responsible for it: the rep named in the sheet's «اسم السيلز» column, else the
  * rep whose code range holds the unit (100052 → 52 → Abdo Taha 51–100), else the company number.
  */
-import { TOPDEAL_WHATSAPP_BOT_WA } from '../utils/topdealCodePreview';
+import { TOPDEAL_WHATSAPP_BOT_WA } from '../utils/topdealCodePreview.js';
 
 export interface SalesContact {
   name: string;

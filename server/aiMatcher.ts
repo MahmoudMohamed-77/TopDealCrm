@@ -4,7 +4,7 @@ import type {
   AiMatchRequestPayload,
   AiMatchRequestResponse,
   AiMatchedUnitResult,
-} from '../src/types.ts';
+} from '../src/types.js';
 
 const MATCHER_MODEL = 'gemini-4-hydrogen';
 

@@ -6,7 +6,7 @@
  * Who may do what: see reportMirrorAccess (rep + admin edit; CEO / sales manager / team leader view).
  * Formula cells and whole-column formulas are never written (they would break the sheet).
  */
-import { REP_REPORT_SHEETS, reportMirrorAccess, type RepReportSheet } from '../src/data/repReportSheets.ts';
+import { REP_REPORT_SHEETS, reportMirrorAccess, type RepReportSheet } from '../src/data/repReportSheets.js';
 import {
   appendRowByHeaders,
   deleteRowChecked,
@@ -18,8 +18,8 @@ import {
   SheetsAccessError,
   updateCellChecked,
   type ColumnValidation,
-} from './googleServiceAccount.ts';
-import { AuthError, verifyFirebaseIdToken } from './firebaseTokenVerify.ts';
+} from './googleServiceAccount.js';
+import { AuthError, verifyFirebaseIdToken } from './firebaseTokenVerify.js';
 
 type Result = { status: number; json: Record<string, unknown> };
 

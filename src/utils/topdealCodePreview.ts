@@ -3,7 +3,7 @@ import type {
   LocationCategory,
   OrientationType,
   SalesRangeAllocation,
-} from '../types';
+} from '../types.js';
 
 export const TOPDEAL_WHATSAPP_BOT_DISPLAY = '+201099517779';
 export const TOPDEAL_WHATSAPP_BOT_WA = '201099517779';

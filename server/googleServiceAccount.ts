@@ -13,7 +13,7 @@
  */
 import crypto from 'node:crypto';
 import fs from 'node:fs';
-import type { PublicWorkbookResponse } from './publicSheetsProxy.ts';
+import type { PublicWorkbookResponse } from './publicSheetsProxy.js';
 
 const SHEETS_API = 'https://sheets.googleapis.com/v4/spreadsheets';
 const TOKEN_URL = 'https://oauth2.googleapis.com/token';

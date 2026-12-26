@@ -1,7 +1,7 @@
 import crypto from 'crypto';
-import type { DemoUserProfile, PageKey, UserRole } from '../src/types.ts';
-import { ROLE_DEFAULT_PAGES } from '../src/types.ts';
-import { DEFAULT_RESPONDER_FORM_URL } from './topdealCodes.ts';
+import type { DemoUserProfile, PageKey, UserRole } from '../src/types.js';
+import { ROLE_DEFAULT_PAGES } from '../src/types.js';
+import { DEFAULT_RESPONDER_FORM_URL } from './topdealCodes.js';
 
 const SESSION_SECRET =
   process.env.SESSION_SECRET && process.env.SESSION_SECRET.trim().length >= 16

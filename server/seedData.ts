@@ -4,8 +4,8 @@ import type {
   PhoneAccessRequest,
   PropertyUnit,
   SalesSqcMetric,
-} from '../src/types.ts';
-import { DEFAULT_RESPONDER_FORM_URL } from './topdealCodes.ts';
+} from '../src/types.js';
+import { DEFAULT_RESPONDER_FORM_URL } from './topdealCodes.js';
 
 const IMG_LIVING = '/src/assets/images/shorouk_luxury_living_1796560041409.jpg';
 const IMG_FACADE = '/src/assets/images/shorouk_compound_facade_1796560042065.jpg';

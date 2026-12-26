@@ -5,7 +5,7 @@
 import {
   canLoginEmailWriteRepSheet,
   REP_REPORT_SHEETS,
-} from '../src/data/repReportSheets.ts';
+} from '../src/data/repReportSheets.js';
 import {
   appendRowByHeaders,
   listTabTitles,
@@ -14,8 +14,8 @@ import {
   readTabValues,
   SheetsAccessError,
   updateCellChecked,
-} from './googleServiceAccount.ts';
-import { AuthError, verifyFirebaseIdToken } from './firebaseTokenVerify.ts';
+} from './googleServiceAccount.js';
+import { AuthError, verifyFirebaseIdToken } from './firebaseTokenVerify.js';
 
 export type RepSheetEntryKind = 'inspection' | 'lead';
 

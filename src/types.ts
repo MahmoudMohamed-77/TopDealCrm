@@ -1,4 +1,4 @@
-import { isLoginEmailForSalesEmail } from './data/repReportSheets.ts';
+import { isLoginEmailForSalesEmail } from './data/repReportSheets.js';
 
 export type UserRole = 'CEO' | 'ADMIN' | 'SALES' | 'VIEWER';
 

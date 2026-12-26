@@ -1637,7 +1637,7 @@ async function startServer() {
   // QR to link the bot number — only from this computer (http://localhost:PORT/api/whatsapp/data-bot-qr).
   app.get(['/api/whatsapp/data-bot-qr', '/api/whatsapp/data-bot-q', '/qr'], async (req, res) => {
     const ip = req.socket.remoteAddress || '';
-    const local = ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(ip) && !req.headers['x-forwarded-for'];
+    const local = ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(ip) && !req.headers['x-forwarded-for'] && !req.headers['cf-connecting-ip'];
     if (!local) {
       res.status(403).send('Open this page on the server computer only.');
       return;

@@ -3,9 +3,9 @@
  * Units come from the guest catalog (allow-listed columns, no owner data), cached for 5 minutes.
  * Allowed senders: WHATSAPP_MATCH_PHONES (comma-separated, any format; matched on the last 10 digits).
  */
-import { readGuestCatalogWorkbook } from './workbookAccess.ts';
-import { parseMasterMotherWorkbook } from '../src/services/masterMotherImporter.ts';
-import { runWhatsAppMatchingBot } from './whatsappMatchBot.ts';
+import { readGuestCatalogWorkbook } from './workbookAccess.js';
+import { parseMasterMotherWorkbook } from '../src/services/masterMotherImporter.js';
+import { runWhatsAppMatchingBot } from './whatsappMatchBot.js';
 
 const last10 = (p: string) => String(p || '').replace(/\D/g, '').slice(-10);
 

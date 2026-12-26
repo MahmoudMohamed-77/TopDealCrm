@@ -20,8 +20,8 @@ import makeWASocket, {
 } from '@whiskeysockets/baileys';
 import pino from 'pino';
 import qrcode from 'qrcode-terminal';
-import { handleDataBotMessage } from './whatsappDataBot.ts';
-import { isMatchPhone, matchReplyFor } from './whatsappMatchReply.ts';
+import { handleDataBotMessage } from './whatsappDataBot.js';
+import { isMatchPhone, matchReplyFor } from './whatsappMatchReply.js';
 
 const SESSION_DIR = path.resolve(process.cwd(), '.wa-session');
 

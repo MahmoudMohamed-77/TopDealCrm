@@ -1,4 +1,4 @@
-import type { LeadsPerSalesRow, SqcReportRow } from '../src/types.ts';
+import type { LeadsPerSalesRow, SqcReportRow } from '../src/types.js';
 
 export interface MonthlyDashboardDataset {
   month: number;

@@ -5,7 +5,7 @@ import type {
   OrientationType,
   PrefixLegendItem,
   SalesRangeAllocation,
-} from '../src/types.ts';
+} from '../src/types.js';
 
 export const DEFAULT_RESPONDER_FORM_URL =
   'https://docs.google.com/forms/d/e/1FAIpQLSeJLDzeVE_fBCmrzuPuLATTdf_j3-9TDUBzy2d94I0iq9vBPg/viewform?usp=sharing&ouid=100707890957697454037';

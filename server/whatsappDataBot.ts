@@ -10,7 +10,7 @@
  *
  * Transport-agnostic: the Baileys connection (server/whatsappBaileys.ts) calls handleDataBotMessage.
  */
-import { SALES_CONTACTS, type SalesContact } from '../src/data/salesContacts.ts';
+import { SALES_CONTACTS, type SalesContact } from '../src/data/salesContacts.js';
 import {
   appendRowCells,
   columnLetterToIndex,
@@ -19,7 +19,7 @@ import {
   readTabFormulas,
   readTabValues,
   SheetsAccessError,
-} from './googleServiceAccount.ts';
+} from './googleServiceAccount.js';
 
 const LANDING_TAB = 'Landing Page';
 const CACHE_MS = 10 * 60_000;

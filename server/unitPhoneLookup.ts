@@ -5,10 +5,10 @@
  *
  * Env: MASTER_MOTHER_SHEET_ID (or MASTER_MOTHER_SHEET_URL) = the Admin Master Mother Database.
  */
-import { AuthError, verifyFirebaseIdToken } from './firebaseTokenVerify.ts';
-import { normHeader, readWorkbookWithServiceAccount, SheetsAccessError } from './googleServiceAccount.ts';
-import type { PublicWorkbookResponse } from './publicSheetsProxy.ts';
-import { isStaffEmail, motherSheetId } from './workbookAccess.ts';
+import { AuthError, verifyFirebaseIdToken } from './firebaseTokenVerify.js';
+import { normHeader, readWorkbookWithServiceAccount, SheetsAccessError } from './googleServiceAccount.js';
+import type { PublicWorkbookResponse } from './publicSheetsProxy.js';
+import { isStaffEmail, motherSheetId } from './workbookAccess.js';
 
 let workbookCache: { at: number; wb: PublicWorkbookResponse } | null = null;
 

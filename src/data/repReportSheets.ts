@@ -6,7 +6,7 @@
  *
  * `login_emails` = the Google accounts the rep signs in with (Firebase Auth).
  */
-import type { TeamId } from '../types.ts';
+import type { TeamId } from '../types.js';
 
 export interface RepReportSheet {
   rep_key: string;
